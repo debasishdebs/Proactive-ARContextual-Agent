@@ -88,6 +88,8 @@ class SettingsDeps(
     val localModels: com.rokid.context.phone.ui.settings.ai.LocalModelGateway = com.rokid.context.phone.ui.settings.ai.LocalModelGateway.None,
     /** The page's "Allow mobile data" switch. */
     val localModelsMobileData: com.rokid.context.phone.ui.settings.ai.MobileDataSetting = com.rokid.context.phone.ui.settings.ai.InMemoryMobileData(),
+    /** v1.9: the "Photo search model" row of the Local models page. */
+    val photoSearch: com.rokid.context.orchestration.PhotoSearchControl = com.rokid.context.orchestration.PhotoSearchControl.None,
     /** Consecutive on-device load failures per model (spec section 6); the app wires [NativeLoadFailures]. */
     val localModelLoadFailures: com.rokid.context.phone.ui.settings.ai.LoadFailures = com.rokid.context.phone.ui.settings.ai.LoadFailures.None,
     /** D7c: the one-time ONNX text engine switch of the Local models page. */
@@ -185,6 +187,7 @@ class SettingsDeps(
             lazyActions = lazy { com.rokid.context.connectors.actions.ActionsGraph.get(app) },
             localModels = StoreLocalModels(com.rokid.context.data.models.LocalModelStore(app)),
             localModelsMobileData = AppConfigMobileData(app),
+            photoSearch = com.rokid.context.orchestration.AppPhotoSearchControl(app),
             localModelLoadFailures = NativeLoadFailures(com.rokid.context.data.models.LocalModelStore(app)),
             textEngineMigration = AppTextEngineMigration(app),
             exportSettings = { com.rokid.context.orchestration.ConfigExport.write(app) },

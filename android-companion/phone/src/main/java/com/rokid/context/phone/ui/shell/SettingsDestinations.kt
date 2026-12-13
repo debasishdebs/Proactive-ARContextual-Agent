@@ -254,6 +254,7 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
                 abiSupported = "arm64-v8a" in android.os.Build.SUPPORTED_ABIS, loadFailures = s.localModelLoadFailures,
                 swap = com.rokid.context.phone.ui.settings.ai.SpacesSwapRollback(s.spaces, com.rokid.context.phone.ui.settings.ai.AiEmbedRebinder(s.ai), s.onEmbedBindingChanged),
                 textEngine = s.textEngineMigration,
+                photoSearch = s.photoSearch,
             )
         }
         val app = LocalContext.current.applicationContext

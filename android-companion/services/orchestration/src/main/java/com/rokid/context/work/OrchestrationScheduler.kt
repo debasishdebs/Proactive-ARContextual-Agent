@@ -378,6 +378,7 @@ class OrchestrationScheduler(
         workManager.cancelUniqueWork(QUEUE_DRAIN_WORK)
         // Paused: no embedding calls either. A requested Rebuild is already persisted as pending (EmbeddingWorker.enqueue).
         workManager.cancelUniqueWork(com.rokid.context.orchestration.EmbeddingWorker.NAME)
+        workManager.cancelUniqueWork(com.rokid.context.orchestration.PhotoSpaceWorker.NAME) // the SigLIP photo index; the next index wake after resume restarts it
         workManager.cancelUniqueWork(com.rokid.context.orchestration.EmbeddingWorker.NAME_CHARGER_WAIT) // Codex P2-5: the text re-embedding's own charger wait runs the same worker under its own name
         workManager.cancelUniqueWork(com.rokid.context.orchestration.forget.NightIndexWorker.NAME) // it makes AI calls; resume re-ensures it
         workManager.cancelUniqueWork(com.rokid.context.orchestration.forget.NightIndexWorker.CATCH_UP_NAME)

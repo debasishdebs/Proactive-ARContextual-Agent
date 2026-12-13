@@ -1,12 +1,18 @@
 package com.rokid.context.ai.embed.siglip
 
-import com.rokid.context.memory.ImageTextEmbedder
 import java.io.File
+
+/** The two towers as the photo-search layer uses them: one [ImageTextEmbedder] plus a way to free each tower on its own. */
+interface SigLipTowers : com.rokid.context.memory.ImageTextEmbedder {
+    suspend fun embedImages(images: List<ByteArray>): List<FloatArray>
+    fun releaseVision()
+    fun releaseText()
+}
 
 /**
  * The SigLIP 2 B/16-224 image-text space (milestone Y of plan 2026-11-20-siglip2-integration-spike): the vision tower (milestone V, [SigLipImageEmbedder]) and the text
  * tower (milestone X, [SigLipTextEmbedder]) behind the memory layer's [ImageTextEmbedder]. A photo and a text land in the SAME 768-wide space, both L2-normalised, so their cosine
- * means "this text describes that photo". STANDALONE: NOT registered in LocalModels, the catalog, EmbeddingSpec, PlaceSamplers or any flag. Nothing instantiates it in production.
+ * means "this text describes that photo". Opened by [SigLipBundle.open] for the photo-search space ([PhotoSearch], wrapped in [BudgetedSigLip]) and for the shadow code; it never goes in `embedding_space`.
  *
  * Memory note: the towers load INDEPENDENTLY and lazily (a tower's ORT session is created by its first use). Resident cost once loaded, from the file sizes: vision about 95 MB
  * of weights, text about 283 MB of weights plus the tokenizer vocabulary (about 9 MB), so both towers together are roughly 380 MB (on a device expect more for ORT arenas; UNVERIFIED,
@@ -33,7 +39,7 @@ import java.io.File
 class SigLipImageTextEmbedder(
     private val vision: SigLipImageEmbedder,
     private val text: SigLipTextEmbedder,
-) : ImageTextEmbedder, AutoCloseable {
+) : SigLipTowers, AutoCloseable {
     override val dim: Int get() = DIM
     override val spaceId: String get() = fingerprint(vision.variant, text.variant, text.spaceId)
 
@@ -44,13 +50,13 @@ class SigLipImageTextEmbedder(
     override suspend fun embedTexts(texts: List<String>): List<FloatArray> = text.embedTexts(texts)
 
     /** Several photos (one ORT run each); a convenience beside the interface for pin-reference and backfill callers. */
-    suspend fun embedImages(images: List<ByteArray>): List<FloatArray> = vision.embedImages(images)
+    override suspend fun embedImages(images: List<ByteArray>): List<FloatArray> = vision.embedImages(images)
 
     /** Free the vision session; the next [embedImage] reloads it. The text tower is untouched. */
-    fun releaseVision() = vision.close()
+    override fun releaseVision() = vision.close()
 
     /** Free the text session and the tokenizer vocabulary; the next [embedText] reloads them. The vision tower is untouched. */
-    fun releaseText() = text.close()
+    override fun releaseText() = text.close()
 
     override fun close() { releaseVision(); releaseText() }
 

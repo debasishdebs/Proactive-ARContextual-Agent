@@ -66,6 +66,7 @@ class EmbeddingWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
             bulkReason = gate::reason, // log only: what `allowed` just saw, never a second read
             migrationAllowed = migration::allowed,
             migrationBlocked = migration::blocked,
+            nomicPhotoBackfill = { com.rokid.context.ai.embed.siglip.PhotoSearch.get(applicationContext).model.effective() != com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2 },
         )
         // D7c C7 (Codex P2 "charger admission"): while the text vectors are being re-embedded the run is MIGRATION work. It is routed BEFORE the legacy battery deferral: that outer gate (on-device model: charging or a battery
         // level) would set `batteryPaused`, which throttles the enqueues of ordinary memory saves, and a migration needs a CHARGER, not a level. The maintenance admits the work itself and answers WAIT_CHARGER.
@@ -219,6 +220,7 @@ class EmbeddingWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
                 return
             }
             WorkManager.getInstance(context).enqueueUniqueWork(NAME, if (rebuild) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, req)
+            PhotoSpaceWorker.enqueue(context) // v1.9: the SigLIP photo index follows every index wake (a no-op unless SigLIP 2 is the active photo-search model)
         }
 
         /** Round-2 P2 (Codex): every observed engine change gets its OWN unique work ([NAME_ENGINE_CHANGE] + the change number). It is chained behind nothing, so a running, failing or cancelled predecessor (the index run, the battery wait) cannot lose it. */

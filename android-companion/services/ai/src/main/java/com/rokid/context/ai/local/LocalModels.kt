@@ -98,20 +98,21 @@ object LocalModels {
             ),
             bindable = false,
         ),
-        // SigLIP 2 (1.4.4 shadow embedder): opt-in only, never the default and never bound as Embeddings ([LocalModel.bindable] = false). The three file names are the ones SigLipBundle opens; url/sha256/bytes are the
+        // SigLIP 2 (photo search, v1.9): downloaded here, never bound as Embeddings ([LocalModel.bindable] = false); it becomes the photo-search model only when all three files verify (PhotoSearchModel). The three file names are the ones SigLipBundle opens; url/sha256/bytes are the
         // values recorded in SigLipImageEmbedder / SigLipTextEmbedder / SigLipTokenizer. The tokenizer is pinned to the google repo commit its sha256 was recorded against (same 4,241,003 bytes as the ONNX export).
         LocalModel(
             id = "siglip2-base-p16-224",
-            title = "SigLIP 2 base (photo matching, experimental)",
+            title = "SigLIP 2 base (photo search)",
             file = "siglip2-base-p16-224.vision_model_quantized.onnx",
             url = "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/ba1f3b0843f24bc5417d38e19c37b287d719b2f4/onnx/vision_model_quantized.onnx",
             sha256 = "5f2b401c1a4fc095702a5d45348e17ad46c4f87064085365b43c6e8eaa5c0070",
             bytes = 94_553_333L,
             languages = "Images + text",
             dims = 768,
-            ramEstimateMb = 380,
+            // v1.9: the photo-search model (Settings > On-device models > Photo search). Vision about 400 MB while it embeds, text about 620 MB for one question; the budget never loads them together, so the estimate is the larger tower.
+            ramEstimateMb = 620,
             license = "Apache-2.0",
-            note = "Developer shadow only",
+            note = "Photo search",
             files = listOf(
                 ModelFile(
                     file = "siglip2-base-p16-224.vision_model_quantized.onnx",

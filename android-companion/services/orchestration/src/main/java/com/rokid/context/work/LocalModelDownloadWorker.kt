@@ -67,7 +67,7 @@ class LocalModelDownloadWorker(appContext: Context, params: WorkerParameters) : 
             Outcome.Retry.also { modelEvent(id, "io") }
         }
         return when (outcome) {
-            Outcome.Done -> Result.success().also { modelEvent(id, "done"); if (id == com.rokid.context.ai.local.TextEngineFiles.CATALOG_ID) engineDownloaded() }
+            Outcome.Done -> Result.success().also { modelEvent(id, "done"); if (id == com.rokid.context.ai.local.TextEngineFiles.CATALOG_ID) engineDownloaded(); if (id == SIGLIP_CATALOG_ID) com.rokid.context.orchestration.PhotoSpaceWorker.enqueue(applicationContext) }
             Outcome.Closed -> waitForWifiNow(model)
             Outcome.Retry -> if (runAttemptCount + 1 >= MAX_ATTEMPTS) fail(id, MSG_FAILED, "gave_up") else Result.retry()
             is Outcome.Fail -> fail(id, outcome.message, outcome.reason)
@@ -245,6 +245,7 @@ class LocalModelDownloadWorker(appContext: Context, params: WorkerParameters) : 
     private fun modelEvent(catalogId: String, reason: String) = PcLog.i(TAG, "model $catalogId: $reason")
 
     companion object {
+        private const val SIGLIP_CATALOG_ID = "siglip2-base-p16-224"
         const val KEY_MODEL_ID = "model_id"
         /** Progress data: Float 0..1. */
         const val KEY_PROGRESS = "progress"

@@ -64,6 +64,8 @@ class BackupRulesTest {
         "head_up_tip",
         // v1.7.0: the master switch "Use on-device models": a per-device decision, OFF again after a restore (on-device models raise RAM use).
         com.rokid.context.orchestration.forget.OnDeviceModels.PREFS,
+        // v1.9: the Photo search model choice and the verified-file stamps: per-device (the model files and the SigLIP 2 photo index they point at never travel).
+        com.rokid.context.ai.embed.siglip.PrefsPhotoSearchStore.PREFS,
         // v1.3: the owner's registered vehicles (personal data) and the detection worker's cursor (derived state): never restored onto another phone.
         com.rokid.context.work.frames.detect.OwnedVehiclesStore.PREFS, "detection_progress",
         // v1.4.1: the opt-in "Recognise people by name" (biometric matching) is per-device consent: OFF again after a restore.

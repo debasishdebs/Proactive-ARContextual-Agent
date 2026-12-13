@@ -22,6 +22,9 @@ object AskPhotoPolicy {
     const val MIN_SCORE = 0.22
     /** v1.6.4: the cosine at which a text-to-image hit counts as "this window holds a matching photo" (window decision only). Calibrated on the owner's photos for SigLIP 2 base p16-224; not meaningful for Nomic. */
     const val IMAGE_MATCH_FLOOR = 0.13
+
+    /** The floor of the ACTIVE photo space: [IMAGE_MATCH_FLOOR] for SigLIP 2, none for Nomic (null = "never relevant by image"; the window decision rests on the other dimensions). */
+    fun imageFloor(siglipActive: Boolean): Double? = if (siglipActive) IMAGE_MATCH_FLOOR else null
     /** Provisional: a photo must be within this of the top hit (to be calibrated on device). */
     const val MARGIN = 0.05
     /** At most this many photos per ask. */

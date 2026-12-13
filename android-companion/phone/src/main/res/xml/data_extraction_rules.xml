@@ -70,6 +70,8 @@
     <exclude domain="sharedpref" path="device_capabilities.xml" />
     <exclude domain="sharedpref" path="fusion_settings.xml" />
     <exclude domain="sharedpref" path="on_device_models.xml" />
+    <!-- v1.9: the Photo search model choice (SigLIP 2 or Nomic) and the "files verified" stamps are per-device: the files and the photo index they point at never travel. -->
+    <exclude domain="sharedpref" path="photo_search_model.xml" />
     <exclude domain="sharedpref" path="owned_vehicles.xml" />
     <exclude domain="sharedpref" path="face_names.xml" />
     <exclude domain="sharedpref" path="detection_progress.xml" />
@@ -184,6 +186,8 @@
     <exclude domain="sharedpref" path="device_capabilities.xml" />
     <exclude domain="sharedpref" path="fusion_settings.xml" />
     <exclude domain="sharedpref" path="on_device_models.xml" />
+    <!-- v1.9: the Photo search model choice (SigLIP 2 or Nomic) and the "files verified" stamps are per-device: the files and the photo index they point at never travel. -->
+    <exclude domain="sharedpref" path="photo_search_model.xml" />
     <exclude domain="sharedpref" path="owned_vehicles.xml" />
     <exclude domain="sharedpref" path="face_names.xml" />
     <exclude domain="sharedpref" path="detection_progress.xml" />

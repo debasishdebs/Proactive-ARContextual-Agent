@@ -189,6 +189,8 @@ class RagCore(
      * named, and the window's result. Default [WindowRelevance.relevant]: a hit alone is not enough (an unrelated vector match must not hide the relevant memory outside the window).
      */
     private val windowRelevant: (String, String?, com.rokid.context.memory.retrieval.RetrievalResult) -> Boolean = WindowRelevance::relevant,
+    /** The image-match floor of the ACTIVE photo space ([AskPhotoPolicy.imageFloor]); null = never relevant by image (Nomic). The default is SigLIP 2's, which the app overrides with the real space. */
+    private val imageFloor: () -> Double? = { AskPhotoPolicy.IMAGE_MATCH_FLOOR },
 ) {
     /**
      * Runs every [sources] entry against [query] with [params]. Whatever a source returns is fenced (a memory or photo that was forgotten is dropped)
@@ -339,6 +341,7 @@ class RagCore(
         // v1.6.1: a question that named a time never leaks into other days: with SAME_DAY and nothing relevant in the window or its day, no memory stands in, and the note says so.
         val strict = asked != null && src.widen == "SAME_DAY"
         val imageCache = HashMap<Long, List<PhotoHit>>()
+        val floor = imageFloor() // the active photo space, read once per question
         suspend fun imagesFor(w: TimeWindow?): List<PhotoHit> {
             val key = if (w == null) Long.MIN_VALUE else w.fromMs * 31 + w.toMs
             imageCache[key]?.let { return it }
@@ -354,7 +357,7 @@ class RagCore(
             if (r != null && probe != null && probe != search)
                 retriever?.retrieveWindowed(probe, s.copy(mode = com.rokid.context.memory.retrieval.RetrievalMode.LEXICAL), nowMs, pool, src.notAfterMs, ev)?.let { r = withProbe(r!!, it, pool ?: s.topK) }
             // the image embedding (v1.6.3): a photo in this window that matches the question keeps the window even when no memory text does
-            lastRelevant = w == null || (r != null && windowRelevant(search, asked?.phrase, r)) || (w != null && imageRelevant(imagesFor(w)))
+            lastRelevant = w == null || (r != null && windowRelevant(search, asked?.phrase, r)) || (w != null && imageRelevant(imagesFor(w), floor))
             if (lastRelevant) break
         }
         // v1.6.3: recall gate -> trim and rank. The candidates are the retriever's hits plus the memories of the photos the IMAGE embedding matched; the question's keywords, tags, synonyms and a registered vehicle then rank them,
@@ -564,10 +567,10 @@ class RagCore(
 
     companion object {
         /**
-         * Some recalled photo is at or above [AskPhotoPolicy.IMAGE_MATCH_FLOOR]; the image scan always returns its nearest photos, so presence alone proves nothing. The floor is calibrated for SigLIP 2 (Mac replay on the owner's
+         * Some recalled photo is at or above [floor] (the active photo space's, [AskPhotoPolicy.imageFloor]; null = never); the image scan always returns its nearest photos, so presence alone proves nothing. The floor is calibrated for SigLIP 2 (Mac replay on the owner's
          * photos: relevant mean 0.105, others 99th percentile 0.121); Nomic text-to-image did not separate (relevant 0.004, others 0.009), so with Nomic this decision rarely fires and the window decision rests on the other dimensions.
          */
-        internal fun imageRelevant(hits: List<PhotoHit>, floor: Double = AskPhotoPolicy.IMAGE_MATCH_FLOOR): Boolean = hits.any { it.score.isFinite() && it.score >= floor }
+        internal fun imageRelevant(hits: List<PhotoHit>, floor: Double? = AskPhotoPolicy.IMAGE_MATCH_FLOOR): Boolean = floor != null && hits.any { it.score.isFinite() && it.score >= floor }
 
 
     /** T10: [first] with the hits of the own-language word search added, alternating by rank (first's best, probe's best, ...), no memory twice, at most [topK]. R12: the probe's `fused`/`score` are scaled so its best equals first's best (one scale, so the relevance floor of `OrderRules.relevant` is the single-query one); the raw lexical/semantic stay. */

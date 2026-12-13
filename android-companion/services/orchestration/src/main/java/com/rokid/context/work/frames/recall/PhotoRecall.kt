@@ -10,6 +10,7 @@ import com.rokid.context.memory.retrieval.ScoredMemory
 import com.rokid.context.memory.retrieval.VectorMath
 import com.rokid.context.work.frames.scene.ImageSpaceTarget
 import com.rokid.context.work.frames.scene.ImageSpaces
+import com.rokid.context.work.frames.scene.PhotoSearchSpaces
 import com.rokid.context.work.frames.scene.SpaceImageSpaces
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -159,7 +160,9 @@ class PhotoRecall(
             val mem = MemoryGraph.get(app)
             val ai = AiGraph.get(app)
             val store = RetrievalSettingsStore.get(app)
-            return PhotoRecall(mem.db, SpaceImageSpaces(mem.spaces, ai.embedders), { q, pool, now -> ai.retriever.retrieve(q, store.settings.value, now, poolOverride = pool).hits },
+            val photoSearch = com.rokid.context.ai.embed.siglip.PhotoSearch.get(app)
+            // v1.9: the photo space is the active photo-search model's (SigLIP 2 when its files verify, else the text space's Nomic image tower, as before)
+            return PhotoRecall(mem.db, PhotoSearchSpaces(SpaceImageSpaces(mem.spaces, ai.embedders), photoSearch::active), { q, pool, now -> ai.retriever.retrieve(q, store.settings.value, now, poolOverride = pool).hits },
                 captionsAsOf = { q, pool, now, notAfter -> ai.retriever.retrieve(q, store.settings.value, now, poolOverride = pool, notAfterMs = notAfter).hits },
                 suspended = { mem.spaces.searchSuspended() })
         }

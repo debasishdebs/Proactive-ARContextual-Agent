@@ -207,6 +207,8 @@ class IndexMaintenance(
     /** Log only: the rate limit of the progress lines and what was already said (shared by the process; tests pass their own). */
     private val progress: ProgressLimiter = IndexLogShared.progress,
     private val logState: IndexLogState = IndexLogShared.state,
+    /** v1.9: false while SigLIP 2 is the active photo-search model: the text space's own (Nomic) image tower is retired from photo search, so the ACTIVE space's photo backfill stops (a BUILDING space still needs its images to swap). */
+    private val nomicPhotoBackfill: () -> Boolean = { true },
 ) {
     /** RETRY: a pre-swap canary check could not run; the worker retries with backoff (bounded) and never swaps unchecked. */
     enum class Outcome { IDLE, DONE, MORE, RETRY,
@@ -303,9 +305,10 @@ class IndexMaintenance(
             if (e != null) {
                 try {
                     budget = fill(current, e, budget, "active")
-                    fillImages(current, e, images, "active") // catch-up after downtime; the ACTIVE space is read for routing, so its photos come first
+                    val nomicPhotos = nomicPhotoBackfill()
+                    if (nomicPhotos) fillImages(current, e, images, "active") // catch-up after downtime; the ACTIVE space is read for routing, so its photos come first
                     activeLeft = spaces.missing(current.id, 1).isNotEmpty() // re-checked so a memory written meanwhile is not left behind
-                    activeImagesLeft = Modality.IMAGE in e.modalities && !images.paused && spaces.missingImages(current.id, 1).isNotEmpty()
+                    activeImagesLeft = nomicPhotos && Modality.IMAGE in e.modalities && !images.paused && spaces.missingImages(current.id, 1).isNotEmpty()
                     activeChecked = true
                     activeImageCapable = Modality.IMAGE in e.modalities
                 } catch (c: CancellationException) { throw c } catch (c: IndexConfigException) { throw c } catch (t: Exception) {

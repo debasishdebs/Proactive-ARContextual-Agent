@@ -74,6 +74,8 @@ class LocalModelsTest {
         assertEquals(listOf("siglip2-base-p16-224.vision_model_quantized.onnx", "siglip2-base-p16-224.text_model_quantized.onnx", "siglip2-base-p16-224.tokenizer.model"), m.files.map { it.file })
         assertEquals(m.file, m.files.first().file)
         assertEquals(94_553_333L + 283_438_275L + 4_241_003L, m.totalBytes)
+        assertEquals("the estimate is the larger tower (text, about 620 MB); the budget never loads the two together", 620, m.ramEstimateMb)
+        assertEquals("tokenizer sha in the catalog is the one the photo-search model checks", m.files[2].sha256, com.rokid.context.ai.embed.siglip.SigLipBundle.TOKENIZER_SHA256)
         assertEquals("5f2b401c1a4fc095702a5d45348e17ad46c4f87064085365b43c6e8eaa5c0070", m.files[0].sha256)
         assertEquals("3a0603d3a00c05a80a6ded4743c16aaac7b1e62cdcc7e362e7ce418659b96400", m.files[1].sha256)
         assertEquals("61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2", m.files[2].sha256)

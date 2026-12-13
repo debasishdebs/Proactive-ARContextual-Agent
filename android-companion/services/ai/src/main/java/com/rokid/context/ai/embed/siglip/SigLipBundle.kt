@@ -3,8 +3,8 @@ package com.rokid.context.ai.embed.siglip
 import java.io.File
 
 /**
- * Where the SigLIP 2 files live on the phone and how a shadow-only caller opens them (1.4.4). The files are NOT downloaded by any code: there is no catalog entry, no download worker and no
- * network call. They are sideloaded by hand into the app's `files/models/` folder (the same folder the Local models page uses), under the names below:
+ * Where the SigLIP 2 files live on the phone and how a caller opens them. The Local models page downloads the three files (catalog entry `siglip2-base-p16-224`, sizes and sha256 checked there) into
+ * the app's `files/models/` folder; they can also be sideloaded by hand, under the names below:
  *   [VISION_FILE]    = vision_model_quantized.onnx     (94,553,333 B, sha256 [SigLipImageEmbedder.MODEL_SHA256])
  *   [TEXT_FILE]      = text_model_quantized.onnx       (283,438,275 B, sha256 [SigLipTextEmbedder.MODEL_SHA256]; optional, without it only the image channel scores)
  *   [TOKENIZER_FILE] = tokenizer.model                 (4,241,003 B; needed with the text file)
@@ -16,6 +16,10 @@ object SigLipBundle {
     const val TEXT_FILE = "siglip2-base-p16-224.text_model_quantized.onnx"
     const val TOKENIZER_FILE = "siglip2-base-p16-224.tokenizer.model"
     const val TOKENIZER_BYTES = 4_241_003L
+    const val TOKENIZER_SHA256 = "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2"
+
+    /** The id the photo vectors are stored under in `frame_vector`: the fingerprint of the vision + text variants [open] builds (a constant, so it is known before any file is read). */
+    val PHOTO_SPACE_ID: String = SigLipImageTextEmbedder.fingerprint("vision_quantized", "text_quantized", SigLipTextEmbedder.fingerprint("text_quantized"))
 
     /** Which of the three files are present with the right size. */
     class Presence(val vision: Boolean, val text: Boolean, val tokenizer: Boolean) {

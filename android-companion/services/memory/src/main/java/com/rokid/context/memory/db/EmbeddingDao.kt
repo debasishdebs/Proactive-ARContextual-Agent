@@ -222,6 +222,26 @@ abstract class EmbeddingDao {
         return putImageVector(frameId, spaceId, blob, expectedDims)
     }
 
+    /**
+     * [putImageVector] for the PHOTO-SEARCH space (SigLIP 2), which has no `embedding_space` row (it is not a text space and never becomes `current()`): the same live-photo fence as [putImageChecked]
+     * (the photo exists and has no Forget tombstone, so a vector embedded before a Forget and written after it is dropped), minus the space-row check.
+     */
+    @Transaction
+    open suspend fun putPhotoSpaceVector(frameId: String, spaceId: String, blob: ByteArray, expectedDims: Int): ImagePut {
+        if (frameRows(frameId) == 0 || tombstoneRows(frameId) > 0) return ImagePut.DROPPED
+        return putImageVector(frameId, spaceId, blob, expectedDims)
+    }
+
+    /**
+     * Frees the vectors of [oldSpaceId] for the stored photos captured before [beforeTs] that already have one in [photoSpaceId] (the old image tower is retired from photo search). Recent photos (the Place Guide glance
+     * reads them) and photos without a SigLIP vector keep theirs. Returns how many rows went.
+     */
+    @Query(
+        "DELETE FROM frame_vector WHERE spaceId = :oldSpaceId AND frameId IN " +
+            "(SELECT v.frameId FROM frame_vector v JOIN frame f ON f.id = v.frameId WHERE v.spaceId = :photoSpaceId AND f.ts < :beforeTs)",
+    )
+    abstract suspend fun deleteCoveredBy(oldSpaceId: String, photoSpaceId: String, beforeTs: Long): Int
+
     /** Marks a photo that cannot be decoded; a legacy frame without a `frame_meta` row gets a minimal one. */
     @Transaction
     open suspend fun markUnembeddable(frameId: String, at: Long) {

@@ -40,6 +40,8 @@ class NewestPhotoVector(
             for (part in frames) {
                 val meta = db.frameMetaDao().byIds(listOf(part.refId)).firstOrNull() ?: continue
                 val space = meta.imageVectorSpace ?: continue
+                // The photo space may be one the scene indexer never routed in (SigLIP 2): its vector is read straight from the active space, still never from another one.
+                if (space != active && active != null && db.frameVectorDao().get(meta.frameId, active) != null) return vectorOf(meta.frameId, active)
                 if (space != active) { onSkip("image_space_mismatch"); return null } // incompatible embeddings of equal size would match wrongly: skip, never guess
                 val blob = db.frameVectorDao().get(meta.frameId, space)?.blob ?: continue
                 runCatching { VectorCodec.decode(blob) }.getOrNull()?.let { return TriggerPhoto(meta.frameId, space, it) }
@@ -47,6 +49,9 @@ class NewestPhotoVector(
         }
         return null
     }
+
+    private suspend fun vectorOf(frameId: String, space: String): TriggerPhoto? =
+        db.frameVectorDao().get(frameId, space)?.let { row -> runCatching { VectorCodec.decode(row.blob) }.getOrNull()?.let { TriggerPhoto(frameId, space, it) } }
 
     private companion object { const val MAX_MOMENTS = 5 }
 }
@@ -58,7 +63,7 @@ object NudgeSeamsFactory {
         return TriggerSeams(
             meta = DaoTriggerMeta(mem.db.canvasSlice3Dao()), signals = SceneSignalValues(mem.db), images = NewestPhotoVector(
                 mem.db,
-                activeSpace = { com.rokid.context.work.frames.scene.SpaceImageSpaces(mem.spaces, com.rokid.context.ai.AiGraph.get(app).embedders).targets().firstOrNull { it.active }?.spaceId },
+                activeSpace = { com.rokid.context.work.frames.scene.PhotoSearchSpaces(com.rokid.context.work.frames.scene.SpaceImageSpaces(mem.spaces, com.rokid.context.ai.AiGraph.get(app).embedders), com.rokid.context.ai.embed.siglip.PhotoSearch.get(app)::active).targets().firstOrNull { it.active }?.spaceId },
                 onSkip = { r -> val t = System.currentTimeMillis(); mem.traces.upsert(com.rokid.context.memory.db.SummaryTraceEntity("nudge_image_$t", "NUDGE_IMAGE_SKIPPED", t, r)) },
             ),
             paused = { mem.db.pauseDao().countCovering(System.currentTimeMillis()) > 0 || (app.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true },
@@ -68,5 +73,6 @@ object NudgeSeamsFactory {
     /** The core a Nudge retrieves through: the photo store is searched by a trigger's image vector, behind the same photo gate as an Ask; no image is decrypted or attached to a Nudge (no endpoint is given). */
     fun ragCore(app: Context): RagCore = RagCore(
         MemoryGraph.get(app), photosByVector = RagCore.photosByVectorFrom(app), photosAllowed = { AnswerService.photosAllowedNow(app) },
+        imageFloor = { com.rokid.context.orchestration.AskPhotoPolicy.imageFloor(com.rokid.context.ai.embed.siglip.PhotoSearch.get(app).model.effective() == com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2) },
     )
 }

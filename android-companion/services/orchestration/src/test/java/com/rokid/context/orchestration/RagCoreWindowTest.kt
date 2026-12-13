@@ -151,4 +151,34 @@ class RagCoreWindowTest {
         assertFalse(RagCore.imageRelevant(listOf(hit(0.05), hit(0.12))))
         assertFalse(RagCore.imageRelevant(emptyList()))
     }
+
+    // ---- v1.9: the image-match floor belongs to the ACTIVE photo space ----
+
+    private fun serviceWithPhoto(score: Double, floor: () -> Double?) = AnswerService(
+        MemoryGraph.get(ctx), AiGraph.get(ctx).runner, AiGraph.get(ctx).retriever, { RetrievalSettings(mode = RetrievalMode.LEXICAL) },
+        zone = { zone },
+        photosWindowed = { _, _, _, _ -> listOf(com.rokid.context.work.frames.recall.PhotoHit("f1", com.rokid.context.work.frames.recall.PhotoSource.IMAGE, score, at("2026-11-10T21:10:00"), at("2026-11-10T21:10:00"), true, false, null, null, null)) },
+        imageFloor = floor,
+    )
+
+    @Test fun aSigLipPhotoAboveTheFloorKeepsTheWindowEvenWhenNoMemoryTextMatches() = runBlocking<Unit> {
+        mem("m10", "Zebra crossing", "2026-11-10T21:10:00", frame = "f1")
+        val r = serviceWithPhoto(0.2) { AskPhotoPolicy.imageFloor(siglipActive = true) }.retrieve("What milk did I see on 10 Nov?", now)
+        assertEquals(listOf("m10"), r.memories.map { it.id })
+        assertTrue(lines(r).first(), lines(r).first().startsWith("note: time window"))
+    }
+
+    @Test fun withNomicActiveThereIsNoFloorSoAPhotoNeverMakesTheWindowRelevant() = runBlocking<Unit> {
+        mem("m10", "Zebra crossing", "2026-11-10T21:10:00", frame = "f1")
+        val r = serviceWithPhoto(0.9) { AskPhotoPolicy.imageFloor(siglipActive = false) }.retrieve("What milk did I see on 10 Nov?", now)
+        assertTrue(lines(r).first(), lines(r).first().contains("nothing matched"))
+    }
+
+    @Test fun theFloorComesFromTheActiveSpace() {
+        assertEquals(AskPhotoPolicy.IMAGE_MATCH_FLOOR, AskPhotoPolicy.imageFloor(true)!!, 0.0)
+        assertEquals(null, AskPhotoPolicy.imageFloor(false))
+        fun hit(score: Double) = com.rokid.context.work.frames.recall.PhotoHit("f", com.rokid.context.work.frames.recall.PhotoSource.IMAGE, score, 1L, 1L, true, false, null, null, null)
+        assertFalse("null floor = never relevant by image", RagCore.imageRelevant(listOf(hit(0.99)), null))
+        assertTrue(RagCore.imageRelevant(listOf(hit(0.14)), 0.13))
+    }
 }

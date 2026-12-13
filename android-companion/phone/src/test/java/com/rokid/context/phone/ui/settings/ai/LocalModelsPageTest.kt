@@ -483,4 +483,68 @@ class LocalModelsPageTest {
         assertTrue(s.useForEmbeddings(engine) is ActionResult.Failed)
         assertNull(ai.bindings.get(Role.EMBED)); assertEquals(0, reindexes)
     }
+
+    // ---- v1.9: the "Photo search model" row ----
+
+    private class FakePhotoSearch(var state: com.rokid.context.orchestration.PhotoSearchState, var freed: Int = 0) : com.rokid.context.orchestration.PhotoSearchControl {
+        val chosen = mutableListOf<com.rokid.context.ai.embed.siglip.PhotoSearchChoice>(); var frees = 0
+        override suspend fun state() = state
+        override suspend fun choose(choice: com.rokid.context.ai.embed.siglip.PhotoSearchChoice): Boolean {
+            if (choice == com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2 && !state.filesVerified) return false
+            chosen += choice; state = state.copy(selected = choice, effective = choice); return true
+        }
+        override suspend fun freeOld(): Int { frees++; return freed }
+    }
+    private fun photoState(effective: com.rokid.context.ai.embed.siglip.PhotoSearchChoice, verified: Boolean = true, indexed: Int = 0, total: Int = 0, canFree: Boolean = false) =
+        com.rokid.context.orchestration.PhotoSearchState(effective, effective, filesPresent = verified, filesVerified = verified, indexed = indexed, total = total, canFreeOld = canFree)
+
+    /** The header is the first list item; with these extra lines the first model row can sit below the fold, so wait for the photo row itself. */
+    private fun showHeader(s: LocalModelsSource) {
+        pageShown = true
+        compose.setContent { if (shown.value) PcTheme { LocalModelsRoute(s, onBack = {}) } }
+        compose.waitUntil(5_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("local_models_photo_model")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun withPhoto(p: FakePhotoSearch) = LocalModelsSource(listOf(bge), gateway, ai, { reindexes++ }, mobile, abiSupported = true, photoSearch = p)
+
+    @Test fun thePhotoRowShowsTheChoiceTheFilesAndTheIndexProgress() = runBlocking<Unit> {
+        val p = FakePhotoSearch(photoState(com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2, indexed = 1200, total = 5000))
+        val s = withPhoto(p); s.load()
+        assertEquals("Photo index: 1,200 of 5,000 with SigLIP 2", s.header.value.photoSearch.progressLine())
+        showHeader(s)
+        compose.onNodeWithTag("local_models_photo_model").assertExists()
+        compose.onNodeWithText("Photo search model: SigLIP 2").assertExists()
+        compose.onNodeWithText("SigLIP 2 files: present and verified").assertExists()
+        compose.onNodeWithText("Photo index: 1,200 of 5,000 with SigLIP 2").assertExists()
+        compose.onNodeWithTag("local_models_photo_use_siglip").assertDoesNotExist()
+        compose.onNodeWithTag("local_models_photo_free_old").assertDoesNotExist()
+    }
+
+    @Test fun withoutTheFilesTheRowSaysNomicAndOffersNoSwitchToSigLip() = runBlocking<Unit> {
+        val p = FakePhotoSearch(photoState(com.rokid.context.ai.embed.siglip.PhotoSearchChoice.NOMIC, verified = false))
+        showHeader(withPhoto(p))
+        compose.onNodeWithText("Photo search model: Nomic").assertExists()
+        compose.onNodeWithText("SigLIP 2 files: not downloaded (download SigLIP 2 below)").assertExists()
+        compose.onNodeWithTag("local_models_photo_use_siglip").assertDoesNotExist()
+        compose.onNodeWithTag("local_models_photo_index").assertDoesNotExist()
+        assertTrue("a switch to SigLIP 2 without its files is refused", withPhoto(p).choosePhotoSearch(com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2) is ActionResult.Failed)
+    }
+
+    @Test fun theSwitchChangesTheChoiceAndTheRowFollows() = runBlocking<Unit> {
+        val p = FakePhotoSearch(photoState(com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2))
+        showHeader(withPhoto(p))
+        compose.onNodeWithTag("local_models_photo_use_nomic").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Photo search model: Nomic")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf(com.rokid.context.ai.embed.siglip.PhotoSearchChoice.NOMIC), p.chosen)
+        compose.onNodeWithTag("local_models_photo_use_siglip").assertExists()
+    }
+
+    @Test fun freeingOldVectorsIsOfferedOnlyWhenTheControlSaysSo() = runBlocking<Unit> {
+        val p = FakePhotoSearch(photoState(com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2, indexed = 9, total = 9, canFree = true), freed = 7)
+        val s = withPhoto(p)
+        showHeader(s)
+        compose.onNodeWithTag("local_models_photo_free_old").assertExists()
+        assertEquals("Freed 7 old photo vectors", (s.freeOldPhotoVectors() as ActionResult.Message).text)
+        assertEquals(1, p.frees)
+    }
 }
