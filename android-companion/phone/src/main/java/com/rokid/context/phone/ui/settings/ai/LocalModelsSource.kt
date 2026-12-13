@@ -1,5 +1,7 @@
 package com.rokid.context.phone.ui.settings.ai
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import com.rokid.context.ai.local.LocalModel
 import com.rokid.context.data.models.LocalModelState
 import androidx.compose.foundation.layout.Box
@@ -61,6 +63,8 @@ import java.io.File
 /** What the page header shows besides the rows. */
 data class LocalModelsHeader(
     val allowMetered: Boolean = false,
+    /** v1.7: the catalog estimate of the downloaded vision and language models (the ones behind "Use on-device models"), in MB: what they would use if all were loaded at once; the app runs one at a time. */
+    val heavyInstalledMb: Int = 0,
     val loadFailed: Boolean = false,
     /** A retired index is still inside its 7-day grace: Roll back is offered (spec §F.2). */
     val rollbackAvailable: Boolean = false,
@@ -176,7 +180,8 @@ class LocalModelsSource(
         val (rollback, impact) = withContext(io) { swap.available() to swap.impact() }
         val button = withContext(io) { try { textEngine.button() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { TextEngineButtonState.Hidden } }
         rows = loaded.associateBy { it.model.id }
-        headerState.value = LocalModelsHeader(metered, loaded.any { it.state == LocalModelState.Ready && it.failures > 0 }, rollback, impact, button)
+        val heavyMb = loaded.filter { it.state == LocalModelState.Ready && isVision(it.model) }.sumOf { it.model.ramEstimateMb }
+        headerState.value = LocalModelsHeader(metered, heavyMb, loaded.any { it.state == LocalModelState.Ready && it.failures > 0 }, rollback, impact, button)
         return loaded.map(::item)
     }
 
@@ -378,13 +383,22 @@ class LocalModelsSource(
             if (i.lost > 0) append("${i.lost} photos will no longer be findable at all\n")
             append(RECOVERABLE)
         }
+        /** The vision and language bundles behind "Use on-device models" (not the retrieval embedders, whose estimates are not part of that switch). */
+        fun isVision(m: LocalModel) = VISION_PREFIXES.any { m.id.startsWith(it) }
+        private val VISION_PREFIXES = listOf("smolvlm2", "yolox", "ppocr", "face-")
+
+        /** v1.7: what the memory limit means for the user. Vision and language models (captions, vehicles, text, faces) load one at a time, unload when idle, and the whole app stays under 1.5 GB; they only run while "Use on-device models" is on (Settings > Model privacy). */
+        fun memoryNote(heavyInstalledMb: Int) = "Vision models run one at a time and unload when idle; the app stays under 1.5 GB." +
+            (if (heavyInstalledMb > 0) " Downloaded vision models: about $heavyInstalledMb MB if all were loaded together." else "") + " They only run while \"Use on-device models\" is on (Settings > Model privacy)."
+
         fun size(m: LocalModel) = "${(m.totalBytes + 500_000) / 1_000_000} MB"
     }
 }
 
 /** The `settings/local-models` destination body. */
 @Composable
-fun LocalModelsRoute(source: LocalModelsSource, onBack: () -> Unit) {
+fun LocalModelsRoute(source: LocalModelsSource, onBack: () -> Unit, selfTest: (suspend () -> List<String>)? = null) {
+    var selfTestLines by remember { mutableStateOf<List<String>>(emptyList()) }; var selfTestRunning by remember { mutableStateOf(false) }
     val header by source.header.collectAsState()
     val rebuildLine by source.progressLine.collectAsState(null)
     val snack = remember { SnackbarHostState() }
@@ -396,6 +410,11 @@ fun LocalModelsRoute(source: LocalModelsSource, onBack: () -> Unit) {
                 if (header.loadFailed) NoticeText(LocalModelsSource.LOAD_BANNER, error = true, tag = "local_models_load_failed")
                 rebuildLine?.let { NoticeText(it, tag = "local_models_reembed") }
                 (header.textEngine as? TextEngineButtonState.Disabled)?.let { NoticeText("ONNX text engine: ${it.reason.text}", tag = "local_models_text_engine") }
+                NoticeText(LocalModelsSource.memoryNote(header.heavyInstalledMb), tag = "local_models_memory")
+                if (selfTest != null) {
+                    SecondaryAction(if (selfTestRunning) "Testing..." else "Test speed and memory", { if (!selfTestRunning) { selfTestRunning = true; scope.launch { selfTestLines = try { selfTest() } finally { selfTestRunning = false } } } }, tag = "local_models_selftest")
+                    selfTestLines.forEachIndexed { i, line -> NoticeText(line, tag = "local_models_selftest_$i") }
+                }
                 NoticeText(if (header.allowMetered) "Downloads can use mobile data" else "Downloads use Wi-Fi only", tag = "local_models_network")
                 if (header.rollbackAvailable) SecondaryAction(LocalModelsSource.ROLL_BACK, { scope.launch { snack.showSnackbar(source.rollBack().let { (it as? ActionResult.Message)?.text ?: (it as ActionResult.Failed).message }) } }, tag = "local_models_roll_back")
                 SwitchRow("Allow mobile data", "Models are large; mobile data may cost you", header.allowMetered, source::setAllowMetered, tag = "local_models_mobile_data")

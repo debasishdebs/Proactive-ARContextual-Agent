@@ -256,7 +256,19 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
                 textEngine = s.textEngineMigration,
             )
         }
-        LocalModelsRoute(source, onBack = back)
+        val app = LocalContext.current.applicationContext
+        LocalModelsRoute(source, onBack = back, selfTest = {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {   // memory sampling and model loading never run on the main thread
+                val t = com.rokid.context.work.frames.detect.ModelSelfTest({ com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app) }, { android.os.Debug.getPss().toInt() / 1024 }, android.os.SystemClock::elapsedRealtime)
+                val caption = com.rokid.context.work.frames.detect.Probe("Captions (SmolVLM2)", { com.rokid.context.phone.vision.OfflineCaptionerHolder.modelFiles(app) != null }) {
+                    val f = java.io.File(app.cacheDir, "selftest.jpg")
+                    android.graphics.Bitmap.createBitmap(480, 640, android.graphics.Bitmap.Config.ARGB_8888).also { b -> b.eraseColor(0xFF808080.toInt()); f.outputStream().use { o -> b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, o) }; b.recycle() }
+                    try { com.rokid.context.phone.vision.OfflineCaptionerHolder.get(app).caption(f.path).getOrThrow() } finally { f.delete() }
+                }
+                val lines = t.run(com.rokid.context.work.frames.detect.ModelSelfTest.probes(app) + caption)
+                lines.map { it.text() } + t.verdict(lines)
+            }
+        })
     }
 
     composable(Routes.SETTINGS_FLOWS_VIEW, arguments = listOf(navArgument("ids") { type = NavType.StringType; defaultValue = "" })) { entry ->
