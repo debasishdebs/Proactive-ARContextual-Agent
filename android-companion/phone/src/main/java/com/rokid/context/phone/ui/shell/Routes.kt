@@ -69,6 +69,8 @@ object Routes {
     const val SETTINGS_MODEL_PRIVACY = "settings/model-privacy"
     /** Settings -> My details (v1.4.2): import the owner's encrypted details pack, counts, remove, wipe. */
     const val SETTINGS_MY_DETAILS = "settings/my-details"
+    /** Settings -> People (v1.4.1): "Recognise people by name", the enrolled people, add and remove. */
+    const val SETTINGS_PEOPLE = "settings/people"
     const val SETTINGS_SOURCES = "settings/sources"
     const val SETTINGS_ACTIONS = "settings/actions"
     const val SETTINGS_SHOPPING = "settings/shopping"
@@ -88,7 +90,7 @@ object Routes {
         SETTINGS_GLASSES, SETTINGS_PHONE_INPUTS, SETTINGS_DEVICE_CAPABILITIES, SETTINGS_CAPTURE, SETTINGS_ENDPOINTS, SETTINGS_ROLES, SETTINGS_PROMPTS, SETTINGS_RETRIEVAL,
         SETTINGS_FLOWS, SETTINGS_LOCAL_MODELS, SETTINGS_NEARBY, SETTINGS_CANVAS,
         SETTINGS_PERSONA, SETTINGS_MEMORY, SETTINGS_DIAGNOSTICS, SETTINGS_PRIVACY, SETTINGS_SOURCES, SETTINGS_ACTIONS, SETTINGS_SHOPPING,
-        SETTINGS_NOTES, SETTINGS_PLACE_GUIDE, SETTINGS_PLACE_CARDS, SETTINGS_NEXUS, SETTINGS_SUGGESTIONS, SETTINGS_DATA_SAVER, SETTINGS_MODEL_PRIVACY, SETTINGS_MY_DETAILS,
+        SETTINGS_NOTES, SETTINGS_PLACE_GUIDE, SETTINGS_PLACE_CARDS, SETTINGS_NEXUS, SETTINGS_SUGGESTIONS, SETTINGS_DATA_SAVER, SETTINGS_MODEL_PRIVACY, SETTINGS_MY_DETAILS, SETTINGS_PEOPLE,
     )
 
     enum class Tab(val route: String, val label: String) { HOME("home", "Home"), ACTIVITY("activity", "Activity"), SETTINGS("settings", "Settings") }

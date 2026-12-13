@@ -85,4 +85,11 @@ class FaceDetectionTest {
         val out = FaceDetection.alignCrop(rgb, w, h, FaceDetection.TEMPLATE)    // identity placement of a 30x30 image: the rest of the 112x112 is outside
         assertEquals(0f, out[100 * 112 + 100], 1e-3f)
     }
+
+    @Test fun aWholeImageCropAlignsToTheIdentityForASquareAndScalesForAnyOtherSize() {
+        val sq = FaceDetection.similarity(FaceDetection.wholeImageLandmarks(112, 112))
+        assertEquals(1f, sq[0], 1e-4f); assertEquals(0f, sq[1], 1e-4f); assertEquals(0f, sq[2], 1e-3f); assertEquals(0f, sq[5], 1e-3f)
+        val big = FaceDetection.similarity(FaceDetection.wholeImageLandmarks(224, 224))
+        assertEquals(0.5f, big[0], 1e-4f)
+    }
 }

@@ -2,6 +2,9 @@ package com.rokid.context.work.frames.detect
 
 import com.rokid.context.ai.detect.DetectionTag
 import com.rokid.context.ai.detect.DetectionTags
+import com.rokid.context.ai.detect.EnrolledPerson
+import com.rokid.context.ai.detect.FaceMatcher
+import com.rokid.context.ai.detect.FaceResult
 import com.rokid.context.ai.detect.OcrLine
 import com.rokid.context.ai.detect.PlateMatch
 import com.rokid.context.ai.detect.VehicleBox
@@ -10,7 +13,10 @@ import com.rokid.context.ai.detect.VehicleBox
 data class OwnedVehicle(val label: String, val type: String, val registration: String)
 
 /** What one photo produced, as tags ready for [DetectionTagWriter]; [vehicles] and [text] come from different producers (detector, OCR). */
-class PhotoAnalysis(val vehicles: List<DetectionTag>, val text: List<DetectionTag>, val people: List<DetectionTag> = emptyList())
+class PhotoAnalysis(val vehicles: List<DetectionTag>, val text: List<DetectionTag>, val people: List<DetectionTag> = emptyList(), /** v1.4.1: enrolled people found in the photo, each with the id the tag is written under. */ val names: List<NamedTag> = emptyList())
+
+/** A "Asha is in the photo" tag and the enrolled person it names (the writer's source is per person). */
+class NamedTag(val personId: String, val tag: DetectionTag)
 
 /**
  * One photo through the vehicle detector and OCR (v1.3.0 and v1.3.1): every vehicle box is read for a plate INSIDE that box only (so a plate is never credited to a neighbouring car), the verdict for the owner's registered
@@ -23,6 +29,11 @@ class DetectionPipeline(
     private val owned: () -> List<OwnedVehicle>,
     /** v1.4.0: the faces in the photo (counted, never named); the default finds none. */
     private val faces: suspend (rgb: ByteArray, w: Int, h: Int) -> List<com.rokid.context.ai.detect.FaceBox> = { _, _, _ -> emptyList() },
+    /** v1.4.1: the people the owner enrolled and whether "Recognise people by name" is in force. With it off (or nobody enrolled) the pipeline is exactly the v1.4.0 one: faces are only counted. */
+    private val people: suspend () -> List<EnrolledPerson> = { emptyList() },
+    private val nameFaces: () -> Boolean = { false },
+    /** The faces WITH templates, asked instead of [faces] when naming is in force (one detector pass serves the count and the names). */
+    private val faceTemplates: suspend (rgb: ByteArray, w: Int, h: Int) -> List<FaceResult> = { _, _, _ -> emptyList() },
 ) {
     suspend fun analyse(rgb: ByteArray, w: Int, h: Int): PhotoAnalysis {
         val mine = owned()
@@ -44,8 +55,12 @@ class DetectionPipeline(
         }
         val text = ocr(rgb, w, h).mapNotNull { DetectionTags.ocr(it.text, it.confidence) }
         // people are COUNTED: faces narrower than 40 px are too small to be reliable and are not counted
-        val people = listOfNotNull(DetectionTags.people(faces(rgb, w, h).count { it.w >= com.rokid.context.ai.detect.FaceThresholds.MIN_FACE_WIDTH_PX }))
-        return PhotoAnalysis(vehicles, text, people)
+        val enrolled = if (nameFaces()) people() else emptyList()
+        val templates = if (enrolled.isNotEmpty()) faceTemplates(rgb, w, h) else null
+        val faceBoxes = templates?.map { it.box } ?: faces(rgb, w, h)
+        val counted = listOfNotNull(DetectionTags.people(faceBoxes.count { it.w >= com.rokid.context.ai.detect.FaceThresholds.MIN_FACE_WIDTH_PX }))
+        val names = templates?.let { t -> FaceMatcher.match(t, enrolled).mapNotNull { m -> DetectionTags.personNamed(m.person.name, m.tier, m.score)?.let { NamedTag(m.person.id, it) } } } ?: emptyList()
+        return PhotoAnalysis(vehicles, text, counted, names)
     }
 
     /** The vehicle box grown by 8 % each side (as the Python spike), as its own RGB image: for the OCR call. */

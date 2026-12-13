@@ -42,6 +42,17 @@ object DetectionTags {
     fun people(count: Int): DetectionTag? =
         if (count <= 0) null else DetectionTag(PERSON, if (count == 1) "1 person is in the photo" else "$count people are in the photo", "src:face count:$count", 1.0, highTier = false)
 
+    /**
+     * v1.4.1: an ENROLLED person is named ("Asha is in the photo"; "Possibly Asha is in the photo" for a possible match); null for an unknown tier or a name that has no searchable form. The tags `person:<slug>` are what Ask
+     * finds by token and what removing the person deletes by. Only [FaceMatcher] results reach here: names come from the owner's enrolment.
+     */
+    fun personNamed(name: String, tier: FaceThresholds.Tier, score: Float = 0f): DetectionTag? {
+        val n = name.trim(); val s = slug(n)
+        if (s.isEmpty() || tier == FaceThresholds.Tier.UNKNOWN) return null
+        val confident = tier == FaceThresholds.Tier.CONFIDENT
+        return DetectionTag(PERSON, if (confident) "$n is in the photo" else "Possibly $n is in the photo", "src:face person:$s tier:${if (confident) "confident" else "possible"}", score.coerceIn(0f, 1f).toDouble(), highTier = confident)
+    }
+
     /** The searchable form of a text read: lowercase letters and digits of any script, runs of anything else become one dash, at most 30 characters (a `text:b204` token matches the whole word "B204"). */
     internal fun slug(t: String): String = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFC).lowercase(java.util.Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}\\p{M}]+"), "-").trim('-').take(30)
 
