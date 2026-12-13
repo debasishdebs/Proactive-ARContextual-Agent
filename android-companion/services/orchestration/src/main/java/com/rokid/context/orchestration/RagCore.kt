@@ -330,6 +330,8 @@ class RagCore(
             if (src.widen != "NONE") TimeWindowRules.widened(asked, nowMs, zone())?.let { add(it) }
             if (src.widen == "DAY_THEN_ALL") add(null)
         }
+        // marks rescue a window only for the questions where a mark is the answer (a state / "where is my X" question: the same test `withMarked` uses), never for every question that happens to have a mark in range
+        val marksMatter = decision?.row == OrderRules.Row.STATE || NAMES_MARKS.containsMatchIn(q.lowercase(Locale.ROOT))
         var r: com.rokid.context.memory.retrieval.RetrievalResult? = null
         var step = 0
         for ((i, w) in steps.withIndex()) {
@@ -339,7 +341,7 @@ class RagCore(
             // T10: the question in its own language is a second WORD search (a voice transcript may be in it); only the first search says what ran.
             if (r != null && probe != null && probe != search)
                 retriever?.retrieveWindowed(probe, s.copy(mode = com.rokid.context.memory.retrieval.RetrievalMode.LEXICAL), nowMs, pool, src.notAfterMs, ev)?.let { r = withProbe(r!!, it, pool ?: s.topK) }
-            if (w == null || (r != null && windowRelevant(search, asked?.phrase, r))) break
+            if (w == null || (r != null && keepWindow(windowRelevant(search, asked?.phrase, r), r.hits.isNotEmpty() && marksMatter, markInWindow = { markIn(w) }))) break
         }
         val fallback = r == null || r.hits.isEmpty()
         // No hits: the newest trusted memories, under the same minConfidence and top-k the retriever applies.
@@ -351,6 +353,9 @@ class RagCore(
             decision, spec, asked, s.topK, s.minConfidence, q,
         )
     }
+
+    /** True when the user marked a moment inside [w]: a marked moment is what the user said matters, so a window that holds one is relevant whatever words the question used (v1.6.3). A failing lookup counts as no mark. */
+    private suspend fun markIn(w: TimeWindow): Boolean = try { memory.db.retrievalDao().markTimes(w.fromMs, w.toMs, 1).isNotEmpty() } catch (c: CancellationException) { throw c } catch (e: Exception) { false }
 
     /** The first line of the memories block (spec section 4). [used]: the window that ran (null = none, the memories are from other dates). Fixed words plus the window's own label and phrase. */
     internal fun windowNote(asked: TimeWindow, used: TimeWindow?, step: Int): String = when {
@@ -493,6 +498,12 @@ class RagCore(
             "frame=${m.frameId ?: "none"} · ${AskText.clip(AskText.collapse(m.text), MAX_MEMORY_CHARS)}"
 
     companion object {
+        /**
+         * v1.6.3 (owner call, 13 Dec 2026, reversible): a window step stops the widening when its result is relevant by the question's words OR, for a question where a mark is the answer (state, "where is my X"), when it has hits and the user marked a moment inside the window. Known limit: with lexical-only retrieval a window whose only memory is the mark can have zero word hits and still widens (the owner uses hybrid retrieval, where the mark's memory is a semantic hit). Without the second
+         * rule "where did I park my car in the last 2 hours" widened to the whole history because the parked-car mark ("gray Tata SUV at pillar E 91") holds neither "park" nor "car". No hits still widens.
+         */
+        internal suspend fun keepWindow(relevantByWords: Boolean, hasHits: Boolean, markInWindow: suspend () -> Boolean): Boolean = relevantByWords || (hasHits && markInWindow())
+
     /** T10: [first] with the hits of the own-language word search added, alternating by rank (first's best, probe's best, ...), no memory twice, at most [topK]. R12: the probe's `fused`/`score` are scaled so its best equals first's best (one scale, so the relevance floor of `OrderRules.relevant` is the single-query one); the raw lexical/semantic stay. */
     internal fun withProbe(first: com.rokid.context.memory.retrieval.RetrievalResult, probe: com.rokid.context.memory.retrieval.RetrievalResult, topK: Int): com.rokid.context.memory.retrieval.RetrievalResult {
         val seen = HashSet<String>()
