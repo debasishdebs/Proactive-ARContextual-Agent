@@ -41,6 +41,10 @@ interface MemoryDao {
     )
     suspend fun tagged(type: String, token: String, beforeAt: Long, beforeId: String, limit: Int): List<MemoryEntity>
 
+    /** v1.6.3: the live memories (captions, detection tags) of the photos the image embedding matched, newest first. */
+    @Query("SELECT m.* FROM memory m WHERE m.frameId IN (:frameIds) AND ${ProvenanceSql.LIVE_DERIVED} ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit")
+    suspend fun forFrames(frameIds: List<String>, limit: Int): List<MemoryEntity>
+
     @Query("SELECT COUNT(*) FROM memory WHERE id = :id") suspend fun exists(id: String): Int
 
     /** Rows whose id starts with [prefix] (no wildcard characters: a plain substring compare), for write-once checks. */

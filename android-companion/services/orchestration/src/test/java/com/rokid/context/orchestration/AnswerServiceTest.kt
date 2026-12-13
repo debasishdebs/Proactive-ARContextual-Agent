@@ -318,7 +318,8 @@ class AnswerServiceTest {
         moment("f1")
         var scans = 0; val calls = mutableListOf<List<String>>()
         val r = service(photoFn = { _, _ -> scans++; listOf(hit("f1")) }, images = mapOf("f1" to img("A")), imageCalls = calls, allowed = false).answerOrThrow("milk?", "phone_typed", nowMs = 5)
-        assertEquals(0, scans); assertEquals(emptyList<List<String>>(), calls); assertEquals(emptyList<ModelImageInput>(), seen.images)
+        // v1.6.3: the local image-embedding search always runs (it never leaves the phone); the switch only controls sending an image to the model
+        assertTrue("the image search runs even with photos off", scans >= 1); assertEquals(emptyList<List<String>>(), calls); assertEquals(emptyList<ModelImageInput>(), seen.images)
         assertTrue(seen.prompt, "photo \u00b7" !in seen.prompt && "image=" !in seen.prompt)
         assertEquals(null, r.photoFrameId)
     }
@@ -365,7 +366,7 @@ class AnswerServiceTest {
         moment("f1"); var scans = 0
         AnswerService(MemoryGraph.get(ctx), ai.runner, ai.retriever, { RetrievalSettings() }, photos = { _, _ -> scans++; listOf(hit("f1")) },
             photoImages = { ids -> ids.associateWith { img("A") } }).answerOrThrow("milk", "phone_typed", nowMs = 5)
-        assertEquals(0, scans); assertEquals(emptyList<ModelImageInput>(), seen.images)
+        assertTrue("the local image search still runs (v1.6.3)", scans >= 1); assertEquals("but no image is sent while the gate is closed", emptyList<ModelImageInput>(), seen.images)
     }
 
     /** m2: images go only to the endpoint the gate checked; if the router falls back to another, they are dropped (the text still goes). */

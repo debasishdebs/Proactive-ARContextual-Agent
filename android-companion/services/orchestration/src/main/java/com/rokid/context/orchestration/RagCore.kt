@@ -1,5 +1,6 @@
 package com.rokid.context.orchestration
 
+import com.rokid.context.orchestration.retrieval.AskRerank
 import android.content.Context
 import com.rokid.context.core.log.PcLog
 import com.rokid.context.memory.MemoryGraph
@@ -202,7 +203,7 @@ class RagCore(
         // A windowed memory store runs first: the window that survives its widening is the one the photos are searched in (otherwise the order below is unchanged).
         var store: MemoryStoreResult? = null
         val windowedSrc = sources.filterIsInstance<RagSource.MemoryStore>().firstOrNull()?.takeIf { it.window != null && query.text != null }
-        if (windowedSrc != null) store = memoryStore(query.text!!, windowedSrc, s, params, nowMs, query.search ?: query.text, query.probe, photoProbe = windowPhotoProbe(photoSrc, query, nowMs))
+        if (windowedSrc != null) store = memoryStore(query.text!!, windowedSrc, s, params, nowMs, query.search ?: query.text, query.probe)
         val photoWin = store?.windowUsed
         val recalled = if (photoSrc == null) emptyList() else when {
             query.vector != null -> recalledByVector(query.vector, query.vectorSpace, nowMs, photoSrc.notAfterMs, photoSrc.windowMs?.let { nowMs - it })
@@ -237,7 +238,6 @@ class RagCore(
                 note = if (m.note == null) "note: ${ordered.note}" else "${m.note}; ${ordered.note}"
                 if (compact && params.maxChars == null) left += m.order!!.maxChars - DEFAULT_CHARS // the one-hit-per-day budget replaces the 5,000 default (spec section 5)
             }
-            if (ordered == null && m.windowUsed != null) pool = markFirst(pool, times, m.windowUsed)   // v1.6.2: marked moments come first inside the window
             left -= note?.let { it.length + 1 } ?: 0
             val lines = AskText.bounded(pool.map { if (compact) compactLine(it, times[it.id] ?: it.createdAt) else line(it, times[it.id] ?: it.createdAt) }, left)
             left -= lines.sumOf { it.length + 1 }
@@ -318,13 +318,14 @@ class RagCore(
         return OrderRules.Picked(marked + picked?.items.orEmpty().filter { it.memory.id !in ids }, false, note)
     }
 
-    private suspend fun memoryStore(q: String, src: RagSource.MemoryStore, s: RetrievalSettings, params: RagParams, nowMs: Long, search: String = q, probe: String? = null, photoProbe: (suspend (TimeWindow) -> Boolean)? = null): MemoryStoreResult {
+    private suspend fun memoryStore(q: String, src: RagSource.MemoryStore, s: RetrievalSettings, params: RagParams, nowMs: Long, search: String = q, probe: String? = null): MemoryStoreResult {
         val asked = src.window
         // Spec section 5: the question's words pick an ordering; a row that needs many candidates asks the retriever for a bigger pool.
         val stateDefault = src.order == null && src.stateNewest && OrderRules.isStateQuestion(q)
         val spec = src.order ?: if (stateDefault) com.rokid.context.ai.canvas.OrderSpec() else null
         val decision = (if (stateDefault) OrderRules.Decision(OrderRules.Row.STATE, "NEWEST", "TOP_K") else src.order?.let { OrderRules.decide(q, it, asked) })?.takeUnless { it.isNoop }
-        val pool = if (decision == null || decision.ignoreRelevance) params.poolSize else maxOf(params.poolSize ?: 0, ORDER_POOL)
+        // v1.6.3: without an order row the retriever is the wide RECALL gate (text embedding + words, and below the image embedding); the trim to top-k happens after the metadata step
+        val pool = if (decision == null) maxOf(params.poolSize ?: 0, GATE_POOL) else if (decision.ignoreRelevance) params.poolSize else maxOf(params.poolSize ?: 0, ORDER_POOL)
         // Spec section 4: the window, then a day wider, then no window (`rag.window` can shorten this). The first step with a relevant result wins; the last step always does.
         val steps: List<TimeWindow?> = if (asked == null) listOf(null) else buildList {
             add(asked)
@@ -337,6 +338,12 @@ class RagCore(
         }
         // v1.6.1: a question that named a time never leaks into other days: with SAME_DAY and nothing relevant in the window or its day, no memory stands in, and the note says so.
         val strict = asked != null && src.widen == "SAME_DAY"
+        val imageCache = HashMap<Long, List<PhotoHit>>()
+        suspend fun imagesFor(w: TimeWindow?): List<PhotoHit> {
+            val key = if (w == null) Long.MIN_VALUE else w.fromMs * 31 + w.toMs
+            imageCache[key]?.let { return it }
+            return searchImages(search, nowMs, if (w == null) src.notAfterMs else minOf(src.notAfterMs ?: Long.MAX_VALUE, w.toMs - 1), w?.fromMs).also { imageCache[key] = it }
+        }
         var r: com.rokid.context.memory.retrieval.RetrievalResult? = null
         var step = 0; var lastRelevant = false
         for ((i, w) in steps.withIndex()) {
@@ -346,36 +353,58 @@ class RagCore(
             // T10: the question in its own language is a second WORD search (a voice transcript may be in it); only the first search says what ran.
             if (r != null && probe != null && probe != search)
                 retriever?.retrieveWindowed(probe, s.copy(mode = com.rokid.context.memory.retrieval.RetrievalMode.LEXICAL), nowMs, pool, src.notAfterMs, ev)?.let { r = withProbe(r!!, it, pool ?: s.topK) }
-            // the fifth dimension (v1.6.2): a photo in this window that matches the question by IMAGE embedding keeps the window even when no memory text does
-            lastRelevant = w == null || (r != null && windowRelevant(search, asked?.phrase, r)) || (w != null && photoProbe?.invoke(w) == true)
+            // the image embedding (v1.6.3): a photo in this window that matches the question keeps the window even when no memory text does
+            lastRelevant = w == null || (r != null && windowRelevant(search, asked?.phrase, r)) || (w != null && imageRelevant(imagesFor(w)))
             if (lastRelevant) break
         }
-        val fallback = r == null || r.hits.isEmpty() || (strict && !lastRelevant)
+        // v1.6.3: recall gate -> trim and rank. The candidates are the retriever's hits plus the memories of the photos the IMAGE embedding matched; the question's keywords, tags, synonyms and a registered vehicle then rank them,
+        // marked moments first, and only then is the list cut to top-k.
+        val usable = r != null && (!strict || lastRelevant)
+        var rankedHits: List<com.rokid.context.memory.retrieval.ScoredMemory>? = null
+        val reranked: List<MemoryEntity>? = if (usable && decision == null) {
+            val win = steps[step]
+            val imgs = imagesFor(win); val frames = imgs.map { it.frameId }.toSet()
+            val have = r!!.hits.mapNotNull { it.memory.frameId }.toSet()
+            val extra = if (frames.isEmpty()) emptyList() else memory.db.memoryDao().forFrames((frames - have).toList(), IMAGE_EXTRA_MAX).filter { it.reviewState == ReviewState.OK }
+                .map { com.rokid.context.memory.retrieval.ScoredMemory(it, null, null, 0.0, 0.0) }
+            val all = r.hits + extra
+            val times = eventTimes(all.map { it.memory })
+            AskRerank.rank(all, search, asked?.phrase, frames, markTimesFor(win, nowMs), MARK_SPAN_MS, { times[it.memory.id] ?: it.memory.createdAt }, s.topK).also { rankedHits = it }.map { it.memory }
+        } else null
+        // what the Ask debug view shows is the final trimmed list, not the wide recall set
+        val shown = rankedHits?.let { h -> r!!.copy(hits = h) } ?: if (decision == null && r != null) r.copy(hits = r.hits.take(s.topK)) else r
+        val base = reranked ?: if (usable) r!!.hits.map { it.memory } else emptyList()
+        val fallback = base.isEmpty()
         // No hits: the newest trusted memories, under the same minConfidence and top-k the retriever applies.
-        val poolAll = if (!fallback) r!!.hits.map { it.memory } else if (strict) newestInWindow(steps[step]!!, s.minConfidence, minOf(FALLBACK, s.topK)) else
+        val poolAll = if (!fallback) base else if (strict) newestInWindow(steps[step]!!, s.minConfidence, minOf(FALLBACK, s.topK)) else
             memory.memories.recent(30, src.notAfterMs).filter { it.reviewState == ReviewState.OK && it.confidence >= s.minConfidence }.take(minOf(FALLBACK, s.topK))
         val used = if (asked == null || (fallback && !strict)) null else steps[step]
         return MemoryStoreResult(
-            fence(poolAll), fallback, r, if (asked == null) null else if (strict && !lastRelevant) (if (poolAll.isEmpty()) emptyNote(asked, steps[step] ?: asked) else newestNote(asked, steps[step] ?: asked)) else windowNote(asked, if (fallback && !strict) null else steps[step], step), used,
+            fence(poolAll), fallback, shown, if (asked == null) null else if (strict && !lastRelevant) (if (poolAll.isEmpty()) emptyNote(asked, steps[step] ?: asked) else newestNote(asked, steps[step] ?: asked)) else windowNote(asked, if (fallback && !strict) null else steps[step], step), used,
             decision, spec, asked, s.topK, s.minConfidence, q,
         )
     }
 
-    /** v1.6.2: asks "does a photo in this window match the question by image embedding" (null when photos are not part of this ask or are bounded by a rolling window). */
-    private fun windowPhotoProbe(photoSrc: RagSource.PhotoStore?, query: RagQuery, nowMs: Long): (suspend (TimeWindow) -> Boolean)? {
-        val ps = photoSrc?.takeIf { it.windowMs == null } ?: return null
-        val q = query.search ?: query.text ?: return null
-        val probe: suspend (TimeWindow) -> Boolean = { w -> imageRelevant(recalledPhotos(q, nowMs, minOf(ps.notAfterMs ?: Long.MAX_VALUE, w.toMs - 1), w.fromMs).map { it.first }) }
-        return probe
+    /**
+     * v1.6.3: the IMAGE embedding as a recall gate. A text-to-image search over the phone's own image vectors, filtered by the image floor ([AskPhotoPolicy.MIN_SCORE]) and capped at [IMAGE_RECALL_MAX]. This is a LOCAL search that returns frame ids and
+     * scores only, never image bytes, so it does not depend on the "send photos" switch ([photosAllowed], which still guards sending an image to the answer model). Forgotten frames are dropped when their memories are fenced.
+     */
+    private suspend fun searchImages(q: String, nowMs: Long, notAfterMs: Long?, notBeforeMs: Long?): List<PhotoHit> = try {
+        val raw = when {
+            notBeforeMs != null -> photosWindowed?.invoke(q, nowMs, notAfterMs, notBeforeMs) ?: emptyList()
+            notAfterMs != null -> photosAsOf(q, notAfterMs)
+            else -> photos(q, nowMs)
+        }
+        raw.filter { it.score.isFinite() && it.score >= AskPhotoPolicy.MIN_SCORE }.sortedByDescending { it.score }.take(IMAGE_RECALL_MAX)
+    } catch (c: CancellationException) { throw c } catch (e: Exception) {
+        PcLog.i(TAG, "image recall failed (${e.javaClass.simpleName})"); emptyList()
     }
 
-    /** v1.6.2: inside the asked window the memories of a MARKED moment (within [MARK_SPAN_MS] of a mark the user tapped) come before the ordinary ones; the order inside each group is kept. */
-    private suspend fun markFirst(pool: List<MemoryEntity>, times: Map<String, Long>, w: TimeWindow): List<MemoryEntity> = try {
-        val marks = memory.db.retrievalDao().markTimes(w.fromMs, w.toMs, MARKS_IN_WINDOW)
-        if (marks.isEmpty()) pool else pool.sortedBy { m -> val at = times[m.id] ?: m.createdAt; if (marks.any { kotlin.math.abs(at - it) <= MARK_SPAN_MS }) 0 else 1 }   // sortedBy is stable
-    } catch (c: CancellationException) { throw c } catch (e: Exception) {
-        PcLog.i(TAG, "marks unavailable (${e.javaClass.simpleName})"); pool
-    }
+    /** The user's mark times inside [w] (or the recent marks when no window was asked). A failing lookup means no marks. */
+    private suspend fun markTimesFor(w: TimeWindow?, nowMs: Long): List<Long> = try {
+        if (w != null) memory.db.retrievalDao().markTimes(w.fromMs, w.toMs, MARKS_IN_WINDOW)
+        else memory.db.retrievalDao().markTimes(nowMs - MARK_DAYS * 86_400_000L, nowMs + 1, MARKS_IN_WINDOW)
+    } catch (c: CancellationException) { throw c } catch (e: Exception) { PcLog.i(TAG, "marks unavailable (${e.javaClass.simpleName})"); emptyList() }
 
     /** v1.6.1: with nothing matching, the newest trusted memories INSIDE the searched window (the asked time and the rest of that day) stand in: a broad "what happened today" still lists the day, and never another day. */
     private suspend fun newestInWindow(w: TimeWindow, minConfidence: Double, limit: Int): List<MemoryEntity> = try {
@@ -534,11 +563,8 @@ class RagCore(
             "frame=${m.frameId ?: "none"} · ${AskText.clip(AskText.collapse(m.text), MAX_MEMORY_CHARS)}"
 
     companion object {
-        /** The image-embedding floor for "this photo matches the question" (cosine of the text and image vectors). A first value: to be calibrated on the owner's own photos before it is trusted. */
-        const val IMAGE_FLOOR = 0.15
-
-        /** v1.6.2: some recalled photo is at or above [IMAGE_FLOOR]; the image scan always returns its nearest photos, so presence alone proves nothing. */
-        internal fun imageRelevant(hits: List<PhotoHit>, floor: Double = IMAGE_FLOOR): Boolean = hits.any { it.score >= floor }
+        /** Some recalled photo is at or above the image floor ([AskPhotoPolicy.MIN_SCORE], provisional, to be calibrated on the owner's photos); the image scan always returns its nearest photos, so presence alone proves nothing. */
+        internal fun imageRelevant(hits: List<PhotoHit>, floor: Double = AskPhotoPolicy.MIN_SCORE): Boolean = hits.any { it.score.isFinite() && it.score >= floor }
 
 
     /** T10: [first] with the hits of the own-language word search added, alternating by rank (first's best, probe's best, ...), no memory twice, at most [topK]. R12: the probe's `fused`/`score` are scaled so its best equals first's best (one scale, so the relevance floor of `OrderRules.relevant` is the single-query one); the raw lexical/semantic stay. */
@@ -560,6 +586,9 @@ class RagCore(
         private const val TAG = "RagCore"
         private const val MAX_MEMORY_CHARS = 500
         private const val FALLBACK = 10
+        private const val GATE_POOL = 40 // v1.6.3: the candidates asked of the retriever before the trim (top-k is applied after the metadata step)
+        private const val IMAGE_RECALL_MAX = 12 // v1.6.3: photos kept from the image-embedding search
+        private const val IMAGE_EXTRA_MAX = 24 // v1.6.3: memories of those photos joined to the candidates
         private const val MARKS_IN_WINDOW = 12 // v1.6.2: the marks inside an asked window that put their memories first
         private const val MARKS = 2 // the newest marks whose memories an Ask lists first
         private const val MARK_DAYS = 14L

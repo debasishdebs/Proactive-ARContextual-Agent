@@ -37,13 +37,23 @@ object WindowRelevance {
         val semantic = mode != RetrievalMode.LEXICAL && (h.semantic ?: 0.0) >= SEMANTIC_FLOOR
         if (semantic) return true
         if (mode == RetrievalMode.SEMANTIC) return false
-        // the caption, the tags and the memory type are all words of the memory (tags are stored as `cls:car verdict:verified plate:...`)
+        return metadataMatch(h, terms, question)
+    }
+
+    /**
+     * The non-embedding dimensions of one memory against the question (v1.6.1): caption words, tag words and memory type, synonyms, and "my car" meeting a registered vehicle (a VERIFIED or PROBABLE ownership tag).
+     * Used by the window check and by the trim and rank step ([AskRerank]).
+     */
+    internal fun metadataMatch(h: ScoredMemory, terms: List<String>, question: String): Boolean {
         val owned = ownedVehicleAsked(question)
         // for "my car" a stranger's vehicle tag must not count, so only the caption words are read; the registered vehicle is matched by its ownership tag below
         val words = SearchNormalizer.normalize(if (owned) h.memory.text else h.memory.text + " " + h.memory.tags.replace(':', ' ') + " " + h.memory.type).split(' ')
-        if (owned && h.memory.type == "VEHICLE" && (" verdict:verified " in " ${h.memory.tags} " || " verdict:probable " in " ${h.memory.tags} ")) return true
+        if (owned && isOwnedVehicleTag(h)) return true
         return terms.any { t -> groupOf(t).any { g -> words.any { it.startsWith(g) } } }
     }
+
+    internal fun isOwnedVehicleTag(h: ScoredMemory): Boolean =
+        h.memory.type == "VEHICLE" && (" verdict:verified " in " ${h.memory.tags} " || " verdict:probable " in " ${h.memory.tags} ")
 
     /** Plain synonym groups (editable): a question word matches any word of its group in a memory's caption, tags or type. */
     internal val GROUPS: List<Set<String>> = listOf(
