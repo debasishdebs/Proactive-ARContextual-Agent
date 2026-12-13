@@ -131,4 +131,24 @@ class RagCoreWindowTest {
         assertEquals(listOf("morning"), r.memories.map { it.id })
         assertTrue(lines(r).first(), lines(r).first().contains("widened to"))
     }
+
+    private suspend fun markAt(id: String, atMs: Long) {
+        val e = com.rokid.context.memory.db.DeletionEpoch("i", 1, 0)
+        MemoryGraph.get(ctx).db.canvasSlice3Dao().insertLabelFenced(com.rokid.context.memory.db.CanvasLabelEntity(id, "MOMENT", "tap", "X", atMs, createdAt = 1), com.rokid.context.memory.db.DaoFence(0, e, { 0 }, { e }))
+    }
+
+    /** v1.6.2: inside the asked window the memory next to the user's mark comes before an ordinary one, even when the ordinary one is newer. */
+    @Test fun aMarkedMomentComesFirstInsideTheWindow() = runBlocking<Unit> {
+        mem("core", "Milk carton on the table", "2026-11-10T21:10:00"); mem("marked", "Milk jug on the shelf", "2026-11-10T09:00:00")
+        markAt("mk1", at("2026-11-10T09:00:10"))
+        val r = service().retrieve("What milk did I see on 10 Nov?", now)
+        assertEquals(listOf("marked", "core"), r.memories.map { it.id })
+    }
+
+    @Test fun anImageHitNeedsTheFloorBecauseTheScanAlwaysReturnsItsNearestPhotos() {
+        fun hit(score: Double) = com.rokid.context.work.frames.recall.PhotoHit("f", com.rokid.context.work.frames.recall.PhotoSource.IMAGE, score, 1L, 1L, true, false, null, null, null)
+        assertTrue(RagCore.imageRelevant(listOf(hit(0.05), hit(0.31))))
+        assertFalse(RagCore.imageRelevant(listOf(hit(0.05), hit(0.14))))
+        assertFalse(RagCore.imageRelevant(emptyList()))
+    }
 }
