@@ -1,0 +1,67 @@
+# Python
+__pycache__/
+*.pyc
+
+# OS/editor
+.DS_Store
+.vscode/
+.idea/
+
+# Secrets / local tooling
+.env
+.superpowers/
+
+# Android / Gradle
+**/build/
+**/.gradle/
+local.properties
+*.apk
+# Local debug artefacts
+/*.png
+/window-*.xml
+/.tmp_*
+/latest_rokid_frame.jpg
+
+# Legacy dev captures moved out of the repo root (no reference value)
+/docs/screens/legacy/
+
+# Native (CMake/NDK) build output
+.cxx/
+
+# JVM crash dumps (contain local paths and environment)
+hs_err_pid*.log
+replay_pid*.log
+
+# Kotlin compiler session logs
+android-companion/.kotlin/
+
+# local tooling and stray files
+.claude/
+window.xml
+
+# Signing material and release artefacts (never commit)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.aab
+*.idsig
+keystore.properties
+signing/
+.env*
+
+# QnA eval runs hold personal answers and photo thumbnails: never committed
+tools/testdata/qna-eval/runs/
+
+# personal trip analysis (kept locally, never pushed)
+docs/superpowers/plans/handoffs/pin-moment-candidates-*.md
+docs/superpowers/plans/handoffs/trip-analysis-*.md
+docs/superpowers/plans/handoffs/trip-gap-analysis-*.md
+docs/superpowers/plans/handoffs/retention-redaction-analysis-*.md
+local.properties
+
+# Release signing secrets (never tracked)
+keystore.properties
+*.jks
+*.keystore
+*.p12

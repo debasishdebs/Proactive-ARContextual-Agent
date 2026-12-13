@@ -1,0 +1,4 @@
+# Raw platform log references per production file (android.util.Log import or Log.x( call). The scan RawLogScanTest lets a file's count only go DOWN and a file not listed have 0.
+# Migrate a file to PcLog, then delete its line here. Do not add lines.
+glasses/src/main/java/com/rokid/context/glasses/log/GlassesLogSink.kt 5
+phone/src/main/java/com/rokid/context/phone/log/PhoneLogSink.kt 5

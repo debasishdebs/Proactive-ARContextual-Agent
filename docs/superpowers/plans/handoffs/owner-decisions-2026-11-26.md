@@ -1,0 +1,90 @@
+# Owner decisions 26 Nov 2026 (embeddings, names, canvas)
+
+Embeddings
+1. Default space: Nomic with a centroid reference. SigLIP 2 is selectable through the model catalog (resumable verified downloader). Catalog download must show the size and check free space (phone storage is about 90 percent full).
+2. Accept target precision 95 percent or higher; compare 95 against 98 offline before finalising.
+3. Score margin over the runner-up: experiment offline first; decide defaults from numbers (none measured yet).
+4. SigLIP 2 resident memory (about 380 MB RAM) is OK; Nomic stays the default.
+5. SigLIP 2 is Apache-2.0: show the licence/NOTICE in the app; verify the tokenizer checksum (integrity only).
+6. Text-channel pass from phone logs after one walk: yes.
+7. Second calibration pass with Camera photos: NO (not possible for months).
+
+Place names and prompts
+8. Resolved place names in AI prompts: controlled by a Settings switch; the normal gates always apply (never under Offline only, never inside a pause zone). Coordinates never.
+9. Resolved place names in app logs: yes allowed (Detailed log, local). Coordinates never.
+
+Canvas
+10. Location sensor node feeding the context hub node (glasses, watch, phone sensors merged): wanted. Reduced outputs only toward remote, export, logs.
+11. Presets default to the centroid reference, but every reference mode stays selectable per node.
+12. Thresholds ARE editable from the canvas: a Test run can enter a new threshold and Save writes the live setting (Developer mode, confirm, reset-to-calibrated-default available).
+13. place.match: clarified; see the conversation. Live coords -> candidates -> match flow is real in the app.
+14. model.vision is the VLM description node; vision.describe is the same idea under the new name.
+15-21: re-asked in plain English.
+
+Dump API: gate is Developer mode plus pairing (fingerprint, code, paired host); vectors optional (--vectors); location coordinates and resolved names included.
+
+## Round 2 (26 Nov, later)
+- CANVAS MODEL (owner, binding): the canvas is a no-code authoring and calibration tool like Azure ML designer: design a pipeline, run Test runs and experiments, calibrate thresholds, then SAVE/PUBLISH, which deploys the pipeline to the phone as the live flow (settings, thresholds and node graph). Real-time events (mark, pin, moment, scene, signal, schedule) run the DEPLOYED pipeline; nothing "invokes the canvas". This supersedes the earlier "canvas runs are tests only / nothing live in 1.9.x" framing in the catalogue design; the existing publish mechanism (v0.9.8 live pipelines) is the base.
+- trigger.mark is a normal trigger node in a pipeline (customisable, editable), in scope.
+- Per-node and per-port "exportable" checkbox (what may leave the node: remote model, export, log, run results). Defaults come from the privacy label. Coordinates stay locked off for remote, AI, logs and run results (owner's own rule); everything else toggleable.
+- Node naming: general describe and compare nodes with a modality attribute (text or vision); vision model node = vision_model; image_describe, image_compare.
+- No fallback built into nodes: the owner wires an offline model node and an online model node and a branch himself. Settings (Automatic / Offline only) remain the hard gate: an online node is refused under Offline only.
+- seed.plan: a preview (what would be downloaded, how big) usable in experiments; real seeding stays on the Map seed screen.
+- Stored-location test runs: re-check today's pause zones; drop the MOMENT from the test (not the location row), and record the drop reason (pause zone vs paused/auto-pause) with counts only, so the drop can be audited.
+- gate.datasaver: advisory; the router enforces.
+- SigLIP 2 licence text in the app: NOT needed (Apache-2.0, no redistribution); keep the checksum only.
+- Centroid: owner wants it stored as metadata of the Scene (scene = collection of Moments). Needs a side table (schema change): open question v18 now vs v19 after Sikkim.
+- Wire location-first candidate retrieval plus cluster centroid plus dedup into the matcher in SHADOW mode; the dump API lets the owner test offline in parallel.
+- Dump API: model/modelVersion are not recorded per caption (schema change, v19); questions 1-5 in dump-api-2026-11-26.md pending.
+
+## Round 3 (26 Nov, evening)
+- Schedule compressed: finish builds overnight; Fri 27 afternoon to midnight = single bundle build, full verification, emulator rehearsal (encrypted DBs, places.db v3), installer dry run, fresh backup, install on "go". Sat/Sun buffer and field test; Mon 30 go/no-go.
+- Scene centroid table goes into v18 (WP10), producer and shadow matcher wiring next (WP11).
+- GitHub release candidate (APKs, changelog, task list) before canvas deploy work; canvas deploy is a non-blocker pre-Sikkim.
+- MapTiler key: owner will accept an exposed key in a public release (rotate if misused) BUT prefers entering API keys in Settings (a Maps key field) so the APK carries no key. Build: Settings key field, secure storage, APK without compiled key; local.properties stays only as a dev fallback.
+- Nexus only wanted for voice commands via Hi Rokid (ROADMAP v1.6 assist and v1.8 action skills: status, pause, resume, mark); not for HUD. Post-trip.
+- Glasses card wake-up: reuse the phone-driven AutoOpen (pc_auto_open) mechanism that reopens the glasses app (starting the app wakes the screen for the normal timeout); never after a UserExit, never while paused, rate limited. Feasibility note then test on the glasses in the Friday session.
+- Dump API: add query params (date range, num_items, object_type[], metadatas_to_fetch[], batch_size, order). Vectors LOCKED: remove the vectors endpoint (owner generates vectors on the fly with the same model). Photos stay available through the dump only. Defaults accepted: model name in v19, 60 req/s, no refusal during Pause, pins keep coordinates, counts line in Diagnostics.
+- Canvas: photos and vectors locked out of logs and exports; Publish gate: a pipeline may be published only after it has been proven on N items (default 30; moments, pins, marks), N configurable; trigger.pin: both "pin saved" and "arrived near" as separate nodes, composable (arrived = location lock + moment/pin proximity).
+
+## Round 4 (26 Nov, evening) pack Moments, map zones, retention
+- Pack Moments: text only for now. NO reference image for pack places, ever (green-screen glasses make images useless): the v19 pack-image table is CANCELLED. The packMoments toggle stays Developer-only and is superseded by canvas publish once that exists.
+- Schema folding (owner): do all pending schema changes NOW inside v18 so there is a single migration: (a) record the model name and version per caption/summary/description (side table, needed for his offline experiments and the dump), (b) places.db v3 -> v4 `name` column for seed-area rename (places.db is encrypted: emulator rehearsal only). scene_centroid already in. No pack image vectors.
+- Map: "Show my Moments on the map" is NOT a Settings > Privacy item: it becomes a view mode of Activity (Moments on a map, heat-map like Google Photos; owner will re-send the reference screenshot). Zone reshape block: only INSIDE (not approaching); UI matches the controller. Zoom: pinch AND double-tap both.
+- Retention P2: no default-ON when an explicit phone pause is on; exempt photos still count toward the Storage cap; place memories: explained, default yes; Settings reorganised into semantic first-level groups (proposal first).
+
+## Round 5 (26 Nov night): place-match tiers (owner)
+- The 95% precision target applies ONLY to the image-embedding accept step (Nomic centroid). If two or more places score at or above the accept level they become candidates; if none is accepted, fall back to the vision-model tier.
+- Fallback online = the direct online vision-model call (as now). Fallback offline = SmolVLM2-500M caption of the photo, then rank against candidates (medium-score places plus nearby seeded PoIs) by comparing the caption with each candidate's text (name + description for pack PoIs; stored caption for own pins) using the configured text-embedding model (bge-small default). Measured on 14 real pin probes: top-1 of 7 = 7/14, best of 3 = 10/14 (photo caption vs reference-photo caption; photo caption vs pack-PoI text NOT yet tested). Not gated by the 95% target. Open product choice: show offline-tier results as "maybe" / with a confidence cut-off (owner decides). Build is post-trip (1.10), nothing in the Sikkim build.
+- Decided (owner, 26 Nov night): offline-tier results are shown as "Maybe <place>" so the user can tell a confident (embedding-accepted) card from a non-confident (caption-match) one. Design detail still to settle at build time (1.10): the wording and look of the Maybe label on phone and glasses, and a minimum caption-match score below which no card is shown.
+- Round 5 answers (owner): (2) offline-tier cut-off score starts at a default, configurable in Settings during calibration, later in canvas v2 (canvas not now). (3) The "Maybe" label is explicit wording. (4) The medium-score band (candidates) uses defaults decided now, configurable in Settings and later canvas v2. (5) Text embedder: bge-small is fine if its accuracy is acceptable (Nomic text is the stronger alternative, to be compared in the Mac test). (6) Averaging several reference captions per place: test it together with the pack-PoI text test (Mac, overnight). (7) Release the caption model right after captioning so the phone cools down.
+- Overnight order set by owner: A) Mac test (pack-PoI text match + averaged reference captions), report ready in the morning; then WP12 -> Maps key in Settings -> Dump API params -> Activity map view of Moments, one Sonnet agent at a time. SigLIP 2 catalog entry is done (9d6f6b8c); glasses wake-up is built (5bc43acb), device test Friday.
+
+## Round 6 (26 Nov morning): offline tier moves INTO the pre-Sikkim build (owner)
+- Reason: Sikkim/Darjeeling border hill areas can lose network, so the offline place fallback must ship before the trip (it was planned for 1.10 post-trip). Flag-gated OFF by default; enabled for the trip after the device session.
+- Order today (Thu 26 Nov): (1) Codex round 2 fix round (9 findings, 6 P1; review doc codex-v18-round2.md); (2) V1 offline captioner module (flag offlineCaption, SmolVLM2-500M via llama.cpp, model in the catalog, released after use); (3) V2 offline tier (caption -> bge-small text rank against medium-score places + nearby pack PoIs + pin captions, "Maybe <place>" label, Settings fields for cut-off and candidate band; defaults: cut-off 0.55, bge-small name-only candidate text); (4) Codex round 3 on the new commits only; (5) Friday: clean verify, bundle, emulator rehearsal, installer dry run, backup, install on "go", device sessions for captioner timing/heat and the glasses wake; Monday go/no-go.
+- Owner away roughly 10:00-16:30 on 26 Nov and watching from the Rokid-Coder app; no installs without an explicit go.
+- Also to check before leaving for Sikkim: network-dependent features while offline (street map tiles need network and offline tile download was cancelled -> plain grid; place seeding and Wikipedia/OSM fetch need network -> pre-seed the Sikkim/Darjeeling areas on wifi and check trip-seed coverage).
+
+## Round 6b (26 Nov morning): owner rulings after the overnight review (owner)
+- Place seeding for Sikkim/Darjeeling: the owner seeds on wifi with the map-based selector before leaving; I check trip-seed coverage afterwards.
+- Forget v2: multi-select Forget (Activity lists) and the date-range selector for the Moment view are NEEDED for the owner's use. Multi-select is BUILT behind Developer flag `forgetV2` (default OFF, never device-checked); the Range chip is built and ON. Do: make multi-select Forget available for the trip build (default ON with a Settings switch to turn it off) after the Codex fix round, with device checks.
+- Place as its own object: NOT tied to Nexus (earlier handoff grouped it under "after"); do it NOW, folded into the unshipped v18 schema (design first: docs/superpowers/plans/2026-11-26-place-object-design.md). Delete Place = "only place + its caption" or "full cascade to Moments/Scenes/children".
+- Dump API: the owner's full spec (num_items, object_type[], metadatas_to_fetch[], batch_size, order, date range) must be built; the first pass skipped order, object_type[] and batch_size: finish it (after the fix round, which touches the dump files).
+- Activity map: offline map download (area selector with size estimate, like the Google Maps "Download a map of this area?" screen) and a "Centre on me" button are wanted; the Moments heat-map view itself is built (18f56bf9). Design first: docs/superpowers/plans/2026-11-26-offline-maps-design.md (tile source licence options need the owner's ruling).
+- Glasses app closing on its own: deferred.
+- GPS backfill import: only after the maps and Place-object schema changes are done and installed.
+- Round 6c (owner clarification, 26 Nov): NO offline tile storage and no tile-licence ruling needed. Tiles are only a live selector tool while the user picks an area; the app stores only coordinates (seed areas / zones) and the PoIs plus meta fetched for that region, never tiles. Real-time Moment/Scene building uses phone GPS. So the "offline map" feature = a Google-Maps-style seed-area selector with an estimate before fetching, a seeded-areas list with size and delete, and a Centre on me button; map screens show the plain grid plus an offline notice when there is no network. Check that every seeded place stores what a card needs offline.
+- Round 6d (owner, 26 Nov): public reference images for PoIs ARE wanted, as ONE extra matching level in dense sites (monuments): offline = photo caption vs the PoI's stored caption. Design (proposal, owner to confirm): at seed time fetch one public image per PoI transiently (Wikimedia/Wikipedia lead image), caption it once with the available backend (online vision model if allowed, else the offline captioner; model recorded in model_attribution), store ONLY the caption text plus source/attribution/licence, delete the image (so no image storage, and the "no stored pack-place images" ruling keeps its storage intent). Needs: a text table in the unshipped v18 (e.g. pack_place_caption), seed dialog estimate includes captioning time, run on charging + wifi. Untested: caption-vs-caption for public images against glasses photos (Mac test with llama.cpp mtmd planned after the V1 native build frees the Mac).
+- Round 6e (owner, 26 Nov): accepted gap: with no network the map screens have no basemap. Interaction with map tiles (seeding, pause zones) is expected only on a network. Do: a red banner at the top of each map screen (zones/seed map, Activity map view) when there is no network ("No network: the map background is unavailable. Seeding and pause zones need a connection."). Small task, after the Place slices; existing zones-map offline notice is reused if it covers this.
+- Round 6f (owner, 26 Nov): seeding runs in the BACKGROUND (survives leaving the screen) and shows % progress. Defaults accepted for the maps design questions: reference-caption table now, captioning later; offline captioner writes them; no drawing zones offline; deleting a seeded area asks each time with "area and its places" preselected. Offline cards must show the stored intro text (new, in V2). V1 offline captioner module done (ac8a32ec, flag offlineCaption OFF).
+- Round 6g (owner answers to the maps design questions, 26 Nov): (Q1) build the `place_ref` table now; reference captioning is NOT automatic: the owner confirms it explicitly at seed time (an explicit option in the seed dialog with its time estimate), nothing runs otherwise. (Q2) the backend that writes reference captions follows the existing model resolver flow (online / offline / online with offline fallback per Settings and network), NOT hard-coded to the offline captioner; the model that wrote each caption is recorded in model_attribution. Caveat to calibrate later: reference captions from an online model and photo captions from the offline model differ in style; the 0.55 cut-off was tuned on offline-vs-offline captions. (Q3) offline, map screens show the plain blank background (no tiles) as now, plus the red no-network banner; drawing rules unchanged (zones/seeding are done online). (Q4) deleting a seeded area asks each time, "area and its places" preselected.
+
+## Round 7 (26 Nov, afternoon): Developer import API
+Owner wants a Developer-only, token-paired import API that takes the same format as the dump/items stream, so a dump can be re-imported and recreate Moments (with photos, memories, marks, pins, scenes rebuilt) on the phone.
+- Rulings: (1) keep the ORIGINAL date AND original location of each Moment, never "now". (2) keep original ids; if an id exists, `dedup=true` skips it, without the parameter the import answers 409 (dedup only when the parameter is passed). (3) captions and notes are imported as written, no model call, attribution "imported".
+- Owner accepts: vectors are rebuilt on the phone under the battery gate; hidden and stale content is not re-imported.
+- Owner rules: write through the normal write path only (no raw DB insert, injection risk); Forget coverage comes with the normal path (no new tables expected). The dump already includes photos (`/api/dump/frames/<id>/photo`); there is no audio flow yet.
+- Defaults chosen by Claude, NOT yet ruled by owner: retention treats imported photos like normal ones; zone guard does not re-check imported rows. Flag these in the design.
+- Build: flag-gated, OFF by default, Developer mode only, dry-run mode, size caps, strict validation. Queued after Place S3; covered by the single Codex pass.
+- Round 7b (26 Nov): owner wants ALL restored by the import: Pins, Scenes, standalone Marks and place cards (not only Moments). Save-location switch: import follows it as built (switch OFF = location empty in metadata, so export and import both carry null). Queued after the release-signing agent.

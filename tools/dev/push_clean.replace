@@ -1,0 +1,4 @@
+regex:/Users/[A-Za-z0-9_.-]+==>/Users/<user>
+regex:Documents/pca-release-key[s]==>.pca
+regex:\.pca-signin[g]==><signing dir>
+regex:Desktop/rokid/backups/key[s]==><private backup dir>/keys

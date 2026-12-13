@@ -1,0 +1,169 @@
+# Final admitted place class ids, 27 Nov 2026 (generated from PlaceCellSource.MONUMENT_CLASSES and ExtraPlaceTypes.ALL; also the curated QID Q5285886 is separate and not a class).
+# Format: QID,label,category(kind),area(area-like 5 km tolerance)/point,toggle-name or 'always'
+Q4989906,monument,monument,point,always
+Q44539,temple,temple,point,always
+Q842402,Hindu temple,temple,point,always
+Q5393308,Buddhist temple,temple,point,always
+Q180987,stupa,stupa,point,always
+Q12539846,dagoba,stupa,point,always
+Q57821,fortification,fort,point,always
+Q1785071,fort,fort,point,always
+Q16560,palace,palace,point,always
+Q10500763,prison museum,prison_museum,point,always
+Q839954,archaeological site,archaeological_site,point,always
+Q5003624,memorial,memorial,point,always
+Q16970,church building,church,point,always
+Q2977,cathedral,church,point,always
+Q32815,mosque,mosque,point,always
+Q39715,lighthouse,lighthouse,point,always
+Q358,heritage site,heritage_building,point,always
+Q1081138,historic site,historic_site,point,always
+Q33506,museum,museum,point,always
+Q381885,tomb,tomb,point,always
+Q207694,art museum,museum,point,always
+Q17431399,national museum,museum,point,always
+Q2416723,theme park,attraction,point,always
+Q844619,vihara,temple,point,always
+Q54074585,Tibetan Buddhist monastery,temple,point,always
+Q1456873,peace pagoda,stupa,point,always
+Q109607,ruins,archaeological_site,point,always
+Q167346,botanical garden,attraction,point,always
+Q23397,lake,attraction,area,always
+Q211302,glacial lake,attraction,area,always
+Q34038,waterfall,attraction,area,always
+Q133056,mountain pass,attraction,area,always
+Q1559394,gompa,temple,point,always
+Q46169,national park,attraction,area,always
+Q1377575,wildlife refuge,attraction,area,always
+Q473972,protected area,attraction,area,always
+Q537127,road bridge,attraction,point,always
+Q22698,park,attraction,area,always
+Q1139682,Tibet museum,museum,point,always
+Q2613100,Jain temple,temple,point,always
+Q337986,gurdwara,temple,point,always
+Q697295,shrine,temple,point,always
+Q44613,monastery,temple,point,always
+Q34627,synagogue,temple,point,always
+Q24398318,religious building,temple,point,always
+Q2639699,dargah,tomb,point,always
+Q162875,mausoleum,tomb,point,always
+Q23413,castle,fort,point,always
+Q57831,fortress,fort,point,always
+Q1473950,stepwell,heritage_building,point,always
+Q7882520,haveli,heritage_building,point,always
+Q321053,cenotaph,memorial,point,always
+Q936941,chhatri,monument,point,always
+Q179700,statue,monument,point,always
+Q53060,gate,monument,point,always
+Q2785355,gate building,monument,point,always
+Q853854,clock tower,monument,point,always
+Q1091037,chorten,stupa,point,always
+Q9096832,paleontological site,archaeological_site,area,always
+Q1010155,ghat,attraction,area,always
+Q12323,dam,attraction,point,always
+Q3497167,gravity dam,attraction,point,always
+Q131681,reservoir,attraction,area,always
+Q3215290,artificial lake,attraction,area,always
+Q55470036,intermittent reservoir,attraction,area,always
+Q43501,zoo,attraction,point,always
+Q29553,sanctuary,attraction,area,always
+Q2714144,bird sanctuary,attraction,area,always
+Q1320719,proglacial lake,attraction,area,always
+Q188025,salt lake,attraction,area,always
+Q22746,urban park,attraction,area,always
+Q787934,automobile museum,museum,point,always
+Q420962,heritage railway,attraction,point,always
+Q1497019,mountain railway,attraction,point,always
+Q1395089,horseshoe curve,attraction,point,always
+Q13409250,ropeway,attraction,point,always
+Q40080,beach,attraction,point,always
+Q35509,cave,attraction,point,always
+Q23442,island,attraction,area,always
+Q58621988,temple complex,temple,point,always
+Q56242215,Catholic cathedral,church,point,always
+Q120560,minor basilica,church,point,always
+Q15135589,pilgrimage site,attraction,point,always
+Q194195,amusement park,attraction,point,always
+Q1107656,garden,attraction,area,always
+Q1244922,embankment dam,attraction,point,always
+Q350495,barrage,attraction,point,always
+Q736917,geological formation,attraction,area,always
+Q12280,bridge,attraction,point,always
+Q1210334,railway bridge,attraction,point,always
+Q1088552,Catholic church building,church,point,always
+Q56242250,Anglican/Episcopal cathedral,church,point,always
+Q466449,ashram,temple,point,always
+Q21550442,cave temple,temple,point,always
+Q105889895,religious site,temple,point,always
+Q4588528,sacred place,temple,point,always
+Q7698769,temple tank,temple,point,always
+Q141140,husayniyya,temple,point,always
+Q7426457,satra,temple,point,always
+Q744099,hillfort,fort,point,always
+Q35112127,historic building,heritage_building,point,always
+Q2319498,architectural landmark,heritage_building,point,always
+Q5739200,heritage structures in Hyderabad,heritage_building,point,always
+Q5739135,heritage centre,heritage_building,point,always
+Q481289,official residence,heritage_building,point,always
+Q24354,theatre building,heritage_building,point,always
+Q1329623,cultural center,heritage_building,point,always
+Q1200957,tourist destination,attraction,point,always
+Q570116,tourist attraction,attraction,point,always
+Q12518,tower,monument,point,always
+Q1779653,colossal statue,monument,point,always
+Q1584134,archaeological mound,archaeological_site,point,always
+Q740326,water park,attraction,point,always
+Q588140,science museum,museum,point,always
+Q3329412,archaeological museum,museum,point,always
+Q2772772,military museum,museum,point,always
+Q1254933,astronomical observatory,attraction,point,always
+Q62832,observatory,attraction,point,always
+Q148319,planetarium,attraction,point,always
+Q132510,market,attraction,point,always
+Q330284,marketplace,attraction,point,always
+Q158555,cable-stayed bridge,attraction,point,always
+Q1068842,footbridge,attraction,point,always
+Q7315273,forest reserve,attraction,area,always
+Q179049,nature reserve,attraction,area,always
+Q5533772,tiger reserve,attraction,area,always
+Q158454,biosphere reserve,attraction,area,always
+Q5162999,conservation reserve,attraction,area,always
+Q1533036,animal sanctuary,attraction,area,always
+Q162602,river island,attraction,area,always
+Q1402592,island group,attraction,area,always
+Q33837,archipelago,attraction,area,always
+Q187223,lagoon,attraction,area,always
+Q170321,wetland,attraction,area,always
+Q55818,impact crater,attraction,area,always
+Q47521,stream,attraction,area,toggle:rivers (default ON)
+Q4022,river,attraction,area,toggle:rivers (default ON)
+Q35666,glacier,attraction,area,toggle:glaciers (default ON)
+Q54050,hill,viewpoint,area,toggle:hills (default ON)
+Q1827414,tea garden,attraction,point,toggle:tea_gardens (default ON)
+Q55488,railway station,attraction,point,toggle:railway (default ON)
+Q22808404,station located on surface,attraction,point,toggle:railway (default ON)
+Q494829,bus station,attraction,point,toggle:bus_stops (default ON)
+Q1411996,hydroelectric power station,attraction,point,toggle:power (default ON)
+Q15911738,hydroelectric power station (design doc id),attraction,point,toggle:power (default ON)
+Q483110,stadium,attraction,point,toggle:stadiums (default ON)
+Q682943,cricket field,attraction,point,toggle:stadiums (default ON)
+Q641226,arena,attraction,point,toggle:stadiums (default ON)
+Q1049757,multi-purpose stadium,attraction,point,toggle:stadiums (default ON)
+Q178561,battle,historic_site,point,toggle:battles (default OFF)
+Q188055,siege,historic_site,point,toggle:battles (default OFF)
+Q39816,valley,viewpoint,area,toggle:valleys (default OFF)
+Q75520,plateau,viewpoint,area,toggle:valleys (default OFF)
+Q515,city,attraction,area,toggle:cities (default OFF)
+Q3957,town,attraction,area,toggle:cities (default OFF)
+Q1549591,big city,attraction,area,toggle:cities (default OFF)
+Q1248784,airport,attraction,point,toggle:airports (default OFF)
+Q94993988,commercial traffic aerodrome,attraction,point,toggle:airports (default OFF)
+Q17350442,venue,attraction,point,toggle:venues (default ON)
+Q1076486,sports venue,attraction,point,toggle:venues (default ON)
+Q44782,port,attraction,point,toggle:venues (default ON)
+Q11822917,horse racing venue,attraction,point,toggle:venues (default ON)
+Q8502,mountain,viewpoint,area,toggle:mountains (default ON)
+Q207326,summit,viewpoint,area,toggle:mountains (default ON)
+Q1595289,sacred mountain,viewpoint,area,toggle:mountains (default ON)
+Q740445,mountain ridge,viewpoint,area,toggle:mountains (default ON)
+Q46831,mountain range,viewpoint,area,toggle:mountains (default ON)
