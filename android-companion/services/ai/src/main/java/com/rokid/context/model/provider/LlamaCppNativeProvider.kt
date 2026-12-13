@@ -100,7 +100,12 @@ internal class EmbedModelCache(
  * On-device llama.cpp provider over `libllama_jni` (arm64-v8a only). Every failure is a [ProviderConfigException] with a
  * user-safe message, so retrieval falls back to lexical search and nothing crashes.
  */
-class LlamaCppNativeProvider internal constructor(private val modelPath: String, private val native: LlamaNative) : ModelProvider {
+class LlamaCppNativeProvider internal constructor(
+    private val modelPath: String, private val native: LlamaNative,
+    private val budget: com.rokid.context.ai.budget.ModelBudget = com.rokid.context.ai.budget.ModelBudgets.shared,
+    /** The master switch for on-device generative models (owner ruling 13 Dec): asked on entry to every generation (last parameter, so a trailing lambda is the gate). */
+    private val gate: () -> com.rokid.context.core.model.ModelGate = { com.rokid.context.core.model.ModelGates.onDevice },
+) : ModelProvider {
     constructor(modelPath: String) : this(modelPath, Jni)
 
     override suspend fun generate(prompt: String): String = complete(ModelRequest(prompt)).text
@@ -115,11 +120,19 @@ class LlamaCppNativeProvider internal constructor(private val modelPath: String,
     }
 
     private suspend fun completeText(request: ModelRequest): ModelReply = withContext(Dispatchers.Default) {
-        withModel(native, modelPath, forEmbedding = false) { handle ->
-            val grammar = (request.format as? WireFormat.Grammar)?.gbnf
-            val text = if (grammar == null) native.generate(handle, request.prompt) else native.generateWithGrammar(handle, request.prompt, grammar)
-            ModelReply(text ?: throw ProviderConfigException(GENERATE_FAILED))
-        }
+        if (!gate().allowed()) throw ProviderConfigException(SWITCHED_OFF) // nothing loads while "On-device models" is off
+        try {
+            // one heavy model at a time: the lease spans load, context allocation, inference and release (budget Task 3)
+            budget.lease(com.rokid.context.ai.budget.ModelBudgets.generation) {
+                // the switch is asked again with the lease in hand: OFF while this call waited for the budget must stop it before any native load
+                if (!gate().allowed()) throw ProviderConfigException(SWITCHED_OFF)
+                withModel(native, modelPath, forEmbedding = false) { handle ->
+                    val grammar = (request.format as? WireFormat.Grammar)?.gbnf
+                    val text = if (grammar == null) native.generate(handle, request.prompt) else native.generateWithGrammar(handle, request.prompt, grammar)
+                    ModelReply(text ?: throw ProviderConfigException(GENERATE_FAILED))
+                }
+            }
+        } catch (e: com.rokid.context.ai.budget.BudgetRefused) { throw ProviderConfigException(BUSY) }
     }
 
     companion object {
@@ -127,6 +140,8 @@ class LlamaCppNativeProvider internal constructor(private val modelPath: String,
         private const val LOAD_FAILED = "On-device model couldn't load"
         private const val EMBED_FAILED = "On-device model couldn't embed this text"
         private const val GENERATE_FAILED = "On-device model couldn't answer"
+        private const val BUSY = "On-device models are busy"
+        private const val SWITCHED_OFF = "On-device models are switched off in Settings"
 
         private val nativeLoaded: Boolean = try { System.loadLibrary("llama_jni"); true } catch (_: Throwable) { false }
 

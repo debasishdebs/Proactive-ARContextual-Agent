@@ -15,6 +15,6 @@ interface OfflineCaptioner {
 }
 
 /** Why a caption was not produced. Fixed names, safe to log. */
-enum class CaptionRefusal { DISABLED, MODEL_MISSING, THERMAL, BATTERY_SAVER, BATTERY_LOW, MAIN_THREAD, BAD_IMAGE, ENGINE_FAILED }
+enum class CaptionRefusal { DISABLED, MODEL_MISSING, THERMAL, BATTERY_SAVER, BATTERY_LOW, MAIN_THREAD, BAD_IMAGE, ENGINE_FAILED, BUSY }
 
 class CaptionRefused(val reason: CaptionRefusal) : Exception(reason.name)

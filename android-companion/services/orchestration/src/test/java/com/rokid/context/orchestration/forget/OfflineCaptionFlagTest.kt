@@ -19,16 +19,16 @@ class OfflineCaptionFlagTest {
     @Test fun onByDefaultAndSwitchable() {
         assertEquals("offlineCaption", DeveloperFlags.OFFLINE_CAPTION)
         ctx.getSharedPreferences(DeveloperFlags.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
-        assertTrue(DeveloperFlags.offlineCaption(ctx))
+        assertTrue(DeveloperFlags.offlineCaptionRaw(ctx))
         DeveloperFlags.setOfflineCaption(ctx, false)
-        assertFalse(DeveloperFlags.offlineCaption(ctx))
+        assertFalse(DeveloperFlags.offlineCaptionRaw(ctx))
         DeveloperFlags.setOfflineCaption(ctx, true)
-        assertTrue(DeveloperFlags.offlineCaption(ctx))
+        assertTrue(DeveloperFlags.offlineCaptionRaw(ctx))
     }
 
     @Test fun theSourceDefaultsToTrueAndAFailedReadIsOff() {
         val src = listOf("src/main/java/com/rokid/context/orchestration/forget/ForgetShadow.kt", "services/orchestration/src/main/java/com/rokid/context/orchestration/forget/ForgetShadow.kt")
             .map { java.io.File(it) }.first { it.exists() }.readText()
-        assertTrue(Regex("""fun offlineCaption\(.*getBoolean\(OFFLINE_CAPTION, true\).*getOrDefault\(false\)""").containsMatchIn(src))
+        assertTrue(Regex("""fun offlineCaptionRaw\(.*getBoolean\(OFFLINE_CAPTION, true\).*getOrDefault\(false\)""").containsMatchIn(src))
     }
 }

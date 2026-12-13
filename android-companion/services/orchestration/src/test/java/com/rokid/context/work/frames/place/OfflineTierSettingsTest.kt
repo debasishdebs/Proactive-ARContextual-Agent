@@ -21,14 +21,14 @@ class OfflineTierSettingsTest {
     @Test fun theDeveloperFlagIsOnByDefaultAndSwitchable() {
         assertEquals("offlineTier", DeveloperFlags.OFFLINE_TIER)
         ctx.getSharedPreferences(DeveloperFlags.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
-        assertTrue(DeveloperFlags.offlineTier(ctx)) // ON by default since 27 Nov (layered confirmation, D13); the model download still gates it
-        DeveloperFlags.setOfflineTier(ctx, false); assertFalse(DeveloperFlags.offlineTier(ctx))
-        DeveloperFlags.setOfflineTier(ctx, true); assertTrue(DeveloperFlags.offlineTier(ctx))
+        assertTrue(DeveloperFlags.offlineTierRaw(ctx)) // ON by default since 27 Nov (layered confirmation, D13); the model download still gates it
+        DeveloperFlags.setOfflineTier(ctx, false); assertFalse(DeveloperFlags.offlineTierRaw(ctx))
+        DeveloperFlags.setOfflineTier(ctx, true); assertTrue(DeveloperFlags.offlineTierRaw(ctx))
     }
 
     @Test fun theSourceDefaultsToTrueAndAFailedReadIsOff() {
         val src = listOf("src/main/java/com/rokid/context/orchestration/forget/ForgetShadow.kt", "services/orchestration/src/main/java/com/rokid/context/orchestration/forget/ForgetShadow.kt").map { java.io.File(it) }.first { it.exists() }.readText()
-        assertTrue(Regex("""fun offlineTier\(.*getBoolean\(OFFLINE_TIER, true\).*getOrDefault\(false\)""").containsMatchIn(src))
+        assertTrue(Regex("""fun offlineTierRaw\(.*getBoolean\(OFFLINE_TIER, true\).*getOrDefault\(false\)""").containsMatchIn(src))
     }
 
     @Test fun theUserSwitchIsOnAndTheDefaultsAreTheOwnersNumbers() {

@@ -1,5 +1,6 @@
 package com.rokid.context.phone.ui.shell
 
+import kotlinx.coroutines.launch
 import com.rokid.context.core.model.carriesData
 import com.rokid.context.core.model.normalized
 import com.rokid.context.ai.local.LocalModels
@@ -345,8 +346,8 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
         var devImportOn by remember { androidx.compose.runtime.mutableStateOf(com.rokid.context.orchestration.forget.DeveloperFlags.devImport(app)) }
         var bulkSeedOn by remember { androidx.compose.runtime.mutableStateOf(com.rokid.context.orchestration.forget.DeveloperFlags.bulkSeed(app)) }
         var packMomentsOn by remember { androidx.compose.runtime.mutableStateOf(com.rokid.context.orchestration.forget.DeveloperFlags.packMoments(app)) }
-        var offlineCaptionOn by remember { androidx.compose.runtime.mutableStateOf(com.rokid.context.orchestration.forget.DeveloperFlags.offlineCaption(app)) }
-        var offlineTierOn by remember { androidx.compose.runtime.mutableStateOf(com.rokid.context.orchestration.forget.DeveloperFlags.offlineTier(app)) }
+        var offlineCaptionOn by remember { androidx.compose.runtime.mutableStateOf(com.rokid.context.orchestration.forget.DeveloperFlags.offlineCaptionRaw(app)) }
+        var offlineTierOn by remember { androidx.compose.runtime.mutableStateOf(com.rokid.context.orchestration.forget.DeveloperFlags.offlineTierRaw(app)) }
         var canvasModelNodesOn by remember { androidx.compose.runtime.mutableStateOf(com.rokid.context.orchestration.forget.DeveloperFlags.canvasModelNodes(app)) }
         var canvasTestRunOn by remember { androidx.compose.runtime.mutableStateOf(com.rokid.context.orchestration.forget.DeveloperFlags.canvasTestRun(app)) }
         val glassesLink = deps.glasses.status.collectAsStateWithLifecycle().value.link
@@ -464,7 +465,17 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
     }
     composable(Routes.SETTINGS_MODEL_PRIVACY) {
         val app = LocalContext.current.applicationContext
-        com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(remember { com.rokid.context.phone.ui.settings.modelprivacy.AndroidModelPrivacyControl(app) }, back)
+        com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(
+            remember { com.rokid.context.phone.ui.settings.modelprivacy.AndroidModelPrivacyControl(app) }, back,
+            onDeviceModels = remember { com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app) },
+            onOnDeviceModels = { on ->
+                com.rokid.context.orchestration.forget.OnDeviceModels.setEnabled(app, on)
+                if (!on) {
+                    com.rokid.context.phone.vision.OfflineCaptionerHolder.releaseIfCreated() // a resident model goes now; work in flight finishes first
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { runCatching { com.rokid.context.ai.budget.ModelBudgets.shared.trim() } } // detectors, OCR and the rest unload too (a model in use unloads when its call ends)
+                }
+            },
+        )
     }
     composable(Routes.SETTINGS_NEXUS) {
         val app = LocalContext.current.applicationContext

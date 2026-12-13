@@ -57,7 +57,10 @@ object DeveloperFlags {
      * no network); V2 will rank captions as text. OFF by default (also OFF when the prefs cannot be read); the model files are a separate catalog download and nothing loads at app start. Turning it OFF releases the model.
      */
     const val OFFLINE_CAPTION = "offlineCaption" // ON by default since 27 Nov (layered confirmation, D13): nothing loads until a caption is asked for and the model files are downloaded
-    fun offlineCaption(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(OFFLINE_CAPTION, true) }.getOrDefault(false)
+    /** The stored Developer flag alone (what its switch shows). */
+    fun offlineCaptionRaw(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(OFFLINE_CAPTION, true) }.getOrDefault(false)
+    /** What the app acts on: the flag AND the master switch [OnDeviceModels] (OFF by default), so nothing loads until the owner turns on-device models on. */
+    fun offlineCaption(context: Context): Boolean = offlineCaptionRaw(context) && OnDeviceModels.enabled(context)
     fun setOfflineCaption(context: Context, on: Boolean) { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(OFFLINE_CAPTION, on).apply() }
 
     /**
@@ -65,7 +68,9 @@ object DeveloperFlags {
      * user switch "Offline place guess (Maybe)" (Settings > Place Guide, default OFF) AND the `offlineCaption` flag AND the captioner download. OFF by default (also OFF when the prefs cannot be read).
      */
     const val OFFLINE_TIER = "offlineTier" // ON by default since 27 Nov (layered confirmation, D13)
-    fun offlineTier(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(OFFLINE_TIER, true) }.getOrDefault(false)
+    fun offlineTierRaw(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(OFFLINE_TIER, true) }.getOrDefault(false)
+    /** The flag AND the master switch [OnDeviceModels]. */
+    fun offlineTier(context: Context): Boolean = offlineTierRaw(context) && OnDeviceModels.enabled(context)
     fun setOfflineTier(context: Context, on: Boolean) { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(OFFLINE_TIER, on).apply() }
 
     /**

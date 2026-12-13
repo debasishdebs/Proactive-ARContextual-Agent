@@ -1,6 +1,8 @@
 package com.rokid.context.model.provider
 
 import com.rokid.context.ai.ProviderConfigException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -152,5 +154,45 @@ class LlamaCppNativeProviderTest {
         val gen = FakeNative(embedContextFails = true)
         kotlinx.coroutines.runBlocking { assertEquals("ok", LlamaCppNativeProvider("/a.gguf", gen).generate("q")) }
         assertEquals(listOf(false), gen.loadedForEmbedding)
+    }
+
+    /** v1.7.0: with the on-device switch OFF a generation loads nothing; embeddings are not behind the switch. */
+    @Test fun generationDoesNotLoadWhileTheSwitchIsOffButEmbeddingStillDoes() = runTest {
+        val n = FakeNative()
+        val p = LlamaCppNativeProvider("/m.gguf", n) { com.rokid.context.core.model.ModelGate { false } }
+        val e = runCatching { p.generate("hi") }.exceptionOrNull()
+        assertTrue(e is ProviderConfigException); assertEquals(0, n.loads)
+        assertEquals(1, LlamaCppNativeProvider.embed("/m.gguf", listOf("a"), n).size)
+        assertEquals(1, n.loads)
+    }
+
+    /** Budget Task 3: a generation is refused (busy) while another heavy model holds a lease, and it runs once that lease ends. */
+    @Test fun generationWaitsForAnotherHeavyModelAndIsRefusedAfterTheTimeout() = runTest {
+        val n = FakeNative()
+        val budget = com.rokid.context.ai.budget.ModelBudget(System::currentTimeMillis, 60_000, 1_500_000_000L, waitTimeoutMs = 200)
+        val other = com.rokid.context.ai.budget.ModelBudgets.Named("caption", heavy = true, estimatedBytes = 600_000_000L)
+        val hold = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val holder = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { budget.lease(other) { hold.await() } }
+        Thread.sleep(100)
+        val p = LlamaCppNativeProvider("/m.gguf", n, budget) { com.rokid.context.core.model.ModelGate { true } }
+        val busy = runCatching { p.generate("hi") }.exceptionOrNull()
+        assertTrue(busy is ProviderConfigException); assertEquals(0, n.loads)
+        hold.complete(Unit); holder.join()
+        assertEquals("ok", p.generate("hi")); assertEquals(1, n.loads)
+    }
+
+    /** Review: OFF while a generation waited for the budget stops it before any native load. */
+    @Test fun aGenerationQueuedForTheBudgetDoesNotLoadIfTheSwitchGoesOffMeanwhile() = runTest {
+        val n = FakeNative()
+        val budget = com.rokid.context.ai.budget.ModelBudget(System::currentTimeMillis, 60_000, 1_500_000_000L, waitTimeoutMs = 5_000)
+        val other = com.rokid.context.ai.budget.ModelBudgets.Named("caption", heavy = true, estimatedBytes = 600_000_000L)
+        val hold = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val holder = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { budget.lease(other) { hold.await() } }
+        Thread.sleep(100)
+        val on = java.util.concurrent.atomic.AtomicBoolean(true)
+        val p = LlamaCppNativeProvider("/m.gguf", n, budget) { com.rokid.context.core.model.ModelGate { on.get() } }
+        val result = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async { runCatching { p.generate("hi") } }
+        Thread.sleep(200); on.set(false); hold.complete(Unit); holder.join()
+        assertTrue(result.await().exceptionOrNull() is ProviderConfigException); assertEquals(0, n.loads)
     }
 }

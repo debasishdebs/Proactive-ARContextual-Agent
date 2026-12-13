@@ -41,11 +41,13 @@ class SmolVlmCaptioner(
     private var loaded = false // guarded by [mutex]
 
     override suspend fun caption(jpegPath: String): Result<String> {
-        if (!enabled()) return refused(CaptionRefusal.DISABLED)
+        if (!enabled()) { release(); return refused(CaptionRefusal.DISABLED) } // OFF: a call in flight finishes first (release waits for the mutex), then the resident model goes
         return withContext(dispatcher) {
             if (mainThread()) return@withContext refused(CaptionRefusal.MAIN_THREAD)
             mutex.withLock {
                 idle?.cancel(); idle = null
+                // the switch is asked again on entry to the native work (a call queued before it went OFF, or served by a warm model, must not run); a resident model is released
+                if (!enabled()) { releaseLocked(); return@withLock refused(CaptionRefusal.DISABLED) }
                 try { runOne(jpegPath) } finally { if (loaded) scheduleIdleRelease() }
             }
         }

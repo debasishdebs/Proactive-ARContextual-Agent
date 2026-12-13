@@ -95,9 +95,11 @@ class AndroidPlaceGuideControl(
         get() = com.rokid.context.orchestration.forget.DeveloperFlags.placeL2Vision(app)
         set(v) { com.rokid.context.orchestration.forget.DeveloperFlags.setPlaceL2Vision(app, v) }
 
+    override val onDeviceModelsOn: Boolean get() = com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app)
+
     /** Layer 3 = the tier flag and the captioner flag together (the user switch and the model still apply). */
     override var layerOffline: Boolean
-        get() = com.rokid.context.orchestration.forget.DeveloperFlags.offlineTier(app) && com.rokid.context.orchestration.forget.DeveloperFlags.offlineCaption(app)
+        get() = com.rokid.context.orchestration.forget.DeveloperFlags.offlineTierRaw(app) && com.rokid.context.orchestration.forget.DeveloperFlags.offlineCaptionRaw(app) // the stored switches, not the master-gated effective values
         set(v) {
             com.rokid.context.orchestration.forget.DeveloperFlags.setOfflineTier(app, v); com.rokid.context.orchestration.forget.DeveloperFlags.setOfflineCaption(app, v)
             if (!v) com.rokid.context.phone.vision.OfflineCaptionerHolder.releaseIfCreated()

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rokid.context.ai.resolve.ModelPrivacyStore
 import com.rokid.context.core.net.ModelPrivacy
@@ -53,6 +54,8 @@ object ModelPrivacyModel {
     const val SAVING = "Saving…"
     const val RESET_NOTICE = "Model privacy settings were reset: check them. Offline only is used until you choose."
     const val PLACE_NEEDS_MODEL = "Place Guide: needs an on-device model. None is available yet, so matching is paused."
+    const val ON_DEVICE_TITLE = "Use on-device models"
+    const val ON_DEVICE_NOTE = "Lets the phone run its own vision and language models (offline place guesses, object detection). They use more memory while they run and are unloaded when idle. Off by default; search and indexing are not affected."
     const val DOWNLOAD_NOTE = "Downloading an on-device model still uses the internet once; nothing of yours is sent."
 
     /** One line about Place Guide under Offline only; null when there is nothing to say. */
@@ -101,15 +104,21 @@ class AndroidModelPrivacyControl(
 }
 
 @Composable
-fun ModelPrivacyRoute(control: ModelPrivacyControl, back: () -> Unit) {
+fun ModelPrivacyRoute(
+    control: ModelPrivacyControl, back: () -> Unit, onDeviceModels: Boolean = false, onOnDeviceModels: (Boolean) -> Unit = {},
+) {
     val state by control.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { control.refresh() }
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidModelPrivacyControl)?.close() } }
-    ModelPrivacyScreen(state, back, control::setMode)
+    var on by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(onDeviceModels) }
+    ModelPrivacyScreen(state, back, control::setMode, onDeviceModels = on) { v -> on = v; onOnDeviceModels(v) }
 }
 
 @Composable
-fun ModelPrivacyScreen(state: ModelPrivacyUiState, back: () -> Unit, onMode: (ModelPrivacy) -> Unit) {
+fun ModelPrivacyScreen(
+    state: ModelPrivacyUiState, back: () -> Unit, onMode: (ModelPrivacy) -> Unit,
+    onDeviceModels: Boolean = false, onOnDeviceModels: (Boolean) -> Unit = {},
+) {
     SettingsPage(ModelPrivacyModel.TITLE, back, tag = "model_privacy_settings") {
         item {
             SettingsCard {
@@ -125,6 +134,11 @@ fun ModelPrivacyScreen(state: ModelPrivacyUiState, back: () -> Unit, onMode: (Mo
                     ModelPrivacyModel.placeLine(state)?.let { NoticeText(it, tag = "model_privacy_place") }
                     NoticeText(ModelPrivacyModel.DOWNLOAD_NOTE, tag = "model_privacy_download")
                 }
+            }
+        }
+        item {
+            SettingsCard {
+                com.rokid.context.phone.ui.settings.SwitchRow(ModelPrivacyModel.ON_DEVICE_TITLE, ModelPrivacyModel.ON_DEVICE_NOTE, onDeviceModels, onOnDeviceModels, tag = "on_device_models_switch")
             }
         }
     }

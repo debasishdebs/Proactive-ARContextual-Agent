@@ -28,10 +28,12 @@ class SmolVlmCaptionerTest {
     private class FakeEngine(val loadError: String? = null, val failRun: Boolean = false, val text: String = "  A fort with stone walls.  ", val runMs: Long = 0) : CaptionEngine {
         val loads = AtomicInteger(); val runs = AtomicInteger(); val releases = AtomicInteger()
         private val running = AtomicInteger(); val maxConcurrent = AtomicInteger()
+        val started = java.util.concurrent.CountDownLatch(1); var hold: java.util.concurrent.CountDownLatch? = null
         var lastPrompt: String? = null; var lastMaxTokens = 0; var lastThreads = 0
         override fun load(files: CaptionModelFiles, threads: Int): String? { loads.incrementAndGet(); lastThreads = threads; return loadError }
         override fun run(frame: RgbFrame, prompt: String, maxTokens: Int): String {
             val now = running.incrementAndGet(); maxConcurrent.updateAndGet { maxOf(it, now) }
+            started.countDown(); hold?.await()
             try { if (runMs > 0) Thread.sleep(runMs); lastPrompt = prompt; lastMaxTokens = maxTokens; runs.incrementAndGet(); if (failRun) error("native boom"); return text } finally { running.decrementAndGet() }
         }
         override fun release() { releases.incrementAndGet() }
@@ -43,9 +45,9 @@ class SmolVlmCaptionerTest {
     private fun files() = CaptionModelFiles(tmp.newFile(), tmp.newFile())
 
     private fun captioner(
-        engine: FakeEngine, enabled: Boolean = true, device: () -> DeviceState = { ok }, models: (() -> CaptionModelFiles?)? = null,
+        engine: FakeEngine, enabled: Boolean = true, enabledFn: (() -> Boolean)? = null, device: () -> DeviceState = { ok }, models: (() -> CaptionModelFiles?)? = null,
         loader: FrameLoader = FrameLoader { _, _ -> frame }, dispatcher: kotlinx.coroutines.CoroutineDispatcher, main: Boolean = false, idleMs: Long = 5_000,
-    ): SmolVlmCaptioner { val f = files(); return SmolVlmCaptioner(engine, models ?: { f }, { enabled }, device, loader, dispatcher, { main }, idleReleaseMs = idleMs) }
+    ): SmolVlmCaptioner { val f = files(); return SmolVlmCaptioner(engine, models ?: { f }, enabledFn ?: { enabled }, device, loader, dispatcher, { main }, idleReleaseMs = idleMs) }
 
     private fun reason(r: Result<String>) = (r.exceptionOrNull() as CaptionRefused).reason
 
@@ -54,6 +56,39 @@ class SmolVlmCaptionerTest {
         val c = captioner(e, enabled = false, dispatcher = StandardTestDispatcher(testScheduler))
         assertEquals(CaptionRefusal.DISABLED, reason(c.caption("/x.jpg")))
         assertEquals(0, e.loads.get()); assertEquals(0, e.runs.get())
+    }
+
+    /** v1.7.0: the switch is asked again on entry to the native work: a warm model is released and the call refused once it goes OFF. */
+    @Test fun aWarmModelIsReleasedAndRefusedOnceTheSwitchGoesOff() = runTest {
+        val e = FakeEngine(); var on = true
+        val c = captioner(e, enabledFn = { on }, dispatcher = StandardTestDispatcher(testScheduler))
+        assertTrue(c.caption("/x.jpg").isSuccess); assertEquals(1, e.loads.get())
+        on = false
+        assertEquals(CaptionRefusal.DISABLED, reason(c.caption("/x.jpg")))
+        assertEquals("the resident model was released", 1, e.releases.get()); assertEquals(1, e.runs.get())
+    }
+
+    /** v1.7.0: a call queued behind a running one is refused when the switch goes OFF meanwhile (the inner check), the running one drains, and the model is released. */
+    @Test fun aQueuedCallIsRefusedAndTheRunningOneDrainsWhenTheSwitchGoesOff() = kotlinx.coroutines.runBlocking {
+        val e = FakeEngine(); e.hold = java.util.concurrent.CountDownLatch(1)
+        var on = true
+        val c = captioner(e, enabledFn = { on }, dispatcher = kotlinx.coroutines.Dispatchers.Default)
+        val first = async(kotlinx.coroutines.Dispatchers.Default) { c.caption("/x.jpg") }
+        e.started.await()
+        val second = async(kotlinx.coroutines.Dispatchers.Default) { c.caption("/y.jpg") } // queued behind the mutex
+        Thread.sleep(100)
+        on = false
+        e.hold!!.countDown()
+        assertTrue("the running call drains", first.await().isSuccess)
+        assertEquals(CaptionRefusal.DISABLED, reason(second.await()))
+        assertEquals("one run only", 1, e.runs.get()); assertEquals("the model was released", 1, e.releases.get())
+    }
+
+    /** v1.7.0: turning the switch OFF with no further caption request releases the resident model (the Settings route calls release()). */
+    @Test fun releaseWithoutAnotherRequestDropsTheResidentModel() = runTest {
+        val e = FakeEngine(); val c = captioner(e, dispatcher = StandardTestDispatcher(testScheduler))
+        assertTrue(c.caption("/x.jpg").isSuccess); assertTrue(c.isLoaded())
+        c.release(); assertFalse(c.isLoaded()); assertEquals(1, e.releases.get())
     }
 
     @Test fun capturesTheCaptionWithTheOwnerPromptTokensAndThreads() = runTest {

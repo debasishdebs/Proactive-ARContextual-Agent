@@ -62,7 +62,7 @@ class PlaceLayerSettingsTest {
 
     @Test fun theLayerSwitchesAreOnByDefaultAndSwitchable() {
         ctx.getSharedPreferences(DeveloperFlags.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
-        assertTrue(DeveloperFlags.placeL1Photo(ctx)); assertTrue(DeveloperFlags.placeL2Vision(ctx)); assertTrue(DeveloperFlags.placeMultiFrame(ctx)); assertTrue(DeveloperFlags.offlineTier(ctx)); assertTrue(DeveloperFlags.offlineCaption(ctx))
+        assertTrue(DeveloperFlags.placeL1Photo(ctx)); assertTrue(DeveloperFlags.placeL2Vision(ctx)); assertTrue(DeveloperFlags.placeMultiFrame(ctx)); assertTrue(DeveloperFlags.offlineTierRaw(ctx)); assertTrue(DeveloperFlags.offlineCaptionRaw(ctx))
         DeveloperFlags.setPlaceL1Photo(ctx, false); assertFalse(DeveloperFlags.placeL1Photo(ctx))
         DeveloperFlags.setPlaceL2Vision(ctx, false); assertFalse(DeveloperFlags.placeL2Vision(ctx))
         DeveloperFlags.setPlaceMultiFrame(ctx, false); assertFalse(DeveloperFlags.placeMultiFrame(ctx))

@@ -109,7 +109,7 @@ data class PlaceGuideUiState(
     val confirmedOnly: Boolean = true, val pinCardsNearby: Boolean = false, val noPhotoByGps: Boolean = false, val checkMode: com.rokid.context.work.frames.place.CheckMode = com.rokid.context.work.frames.place.CheckMode.AUTOMATIC,
     val photoMatch: com.rokid.context.memory.retrieval.PhotoMatchConfig = com.rokid.context.memory.retrieval.PhotoMatchConfig.DEFAULT, val offlineModelReady: Boolean = false,
     val refPhotoLine: String? = null, val layerRefPhotos: Boolean = true, val layerPhoto: Boolean = true, val layerOnline: Boolean = true, val layerOffline: Boolean = true, val multiFrame: Boolean = true, val bestOfK: Boolean = false, val showAllAttempts: Boolean = false,
-    val offlineGuess: Boolean = true, val maybeCutoff: Float = com.rokid.context.work.frames.place.OfflineTier.DEFAULT_CUTOFF, val candidateRadiusM: Int = com.rokid.context.work.frames.place.OfflineTier.DEFAULT_RADIUS_M,
+    val offlineGuess: Boolean = true, /** v1.7.0: the master switch "Use on-device models" (Settings > Model privacy); without it no offline guess is made. */ val onDeviceModelsOn: Boolean = true, val maybeCutoff: Float = com.rokid.context.work.frames.place.OfflineTier.DEFAULT_CUTOFF, val candidateRadiusM: Int = com.rokid.context.work.frames.place.OfflineTier.DEFAULT_RADIUS_M,
     /** Developer only: the open "Add place manually" form (null = closed). */
     val manualForm: ManualFormState? = null,
     /** Developer only: the open "Add photo" dialog of one pin (null = closed). */
@@ -164,6 +164,8 @@ interface PlaceGuideControl {
         get() = 50
         set(@Suppress("UNUSED_PARAMETER") v) {}
     /** V2b: the "Offline place guess (Maybe)" switch (default OFF), the "Maybe cut-off" and the "Candidate radius" (metres). Stored by the app; a fake keeps them in memory. */
+    /** v1.7.0: the master switch "Use on-device models" is on (a fake keeps it on). */
+    val onDeviceModelsOn: Boolean get() = true
     var offlineGuess: Boolean
         get() = false
         set(@Suppress("UNUSED_PARAMETER") v) {}
@@ -400,6 +402,7 @@ object PlaceGuideModel {
     fun clampRadius(m: Int): Int = m.coerceIn(com.rokid.context.work.frames.place.OfflineTier.MIN_RADIUS_M, com.rokid.context.work.frames.place.OfflineTier.WIDE_RADIUS_M)
     const val EXTRA_TYPES_NOTE = "On by default. These add places on top of the monuments and sights. Turn one off to leave it out of areas you seed from now on; places already stored stay."
     const val MOUNTAINS_LABEL = "Include mountains and peaks (adds many places; good for a mountain trip)"
+    const val OFFLINE_NEEDS_SWITCH = "No offline guess is made until \"Use on-device models\" is on (Settings > Model privacy)."
     const val OFFLINE_NOTE = "When there is no network and the photo could not be matched, the phone describes the photo itself and may show one card marked \"Maybe\". It is only a guess and is not checked. Needs the offline photo captions (Developer) and the SmolVLM2 download."
 
     const val ZONE_NOTE = "Place cards stay off whenever a pause zone is active or you are near one."
@@ -413,7 +416,7 @@ object PlaceGuideModel {
 }
 
 class PlaceGuideViewModel(private val control: PlaceGuideControl, private val work: CoroutineDispatcher = Dispatchers.IO, developerMode: Boolean = false, private val now: () -> Long = System::currentTimeMillis, private val zone: java.time.ZoneId = java.time.ZoneId.systemDefault()) : ViewModel() {
-    private val _state = MutableStateFlow(PlaceGuideUiState(enabled = control.enabled, cardSide = control.cardSide, developerMode = developerMode, budgetMb = control.budgetMb, extraTypes = control.extraTypes, offlineGuess = control.offlineGuess, maybeCutoff = control.maybeCutoff, candidateRadiusM = control.candidateRadiusM,
+    private val _state = MutableStateFlow(PlaceGuideUiState(onDeviceModelsOn = control.onDeviceModelsOn, enabled = control.enabled, cardSide = control.cardSide, developerMode = developerMode, budgetMb = control.budgetMb, extraTypes = control.extraTypes, offlineGuess = control.offlineGuess, maybeCutoff = control.maybeCutoff, candidateRadiusM = control.candidateRadiusM,
         confirmedOnly = control.confirmedOnly, pinCardsNearby = control.pinCardsNearby, noPhotoByGps = control.noPhotoByGps, checkMode = control.checkMode, photoMatch = control.photoMatch, offlineModelReady = control.offlineModelReady,
         layerRefPhotos = control.layerRefPhotos, layerPhoto = control.layerPhoto, layerOnline = control.layerOnline, layerOffline = control.layerOffline, multiFrame = control.multiFrame, bestOfK = control.bestOfK, showAllAttempts = control.showAllAttempts))
     val state: StateFlow<PlaceGuideUiState> = _state
@@ -1063,6 +1066,7 @@ fun PlaceGuideScreen(
                 NoticeText(PlaceGuideModel.ZONE_NOTE, tag = "place_guide_zone_note")
                 if (state.packSummary.isNotEmpty()) NoticeText(state.packSummary, tag = "place_guide_pack")
                 SwitchRow("Offline place guess (Maybe)", PlaceGuideModel.OFFLINE_NOTE, state.offlineGuess, on.setOfflineGuess, tag = "place_guide_offline_guess")
+                if (!state.onDeviceModelsOn) NoticeText(PlaceGuideModel.OFFLINE_NEEDS_SWITCH, tag = "place_guide_offline_needs_switch")
             }
         }
         item {

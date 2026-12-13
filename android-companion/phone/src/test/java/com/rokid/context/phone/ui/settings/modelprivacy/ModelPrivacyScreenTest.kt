@@ -58,6 +58,17 @@ class ModelPrivacyScreenTest {
         compose.onNodeWithTag("model_privacy_place").assertTextContains("needs an on-device model", substring = true)
     }
 
+    /** v1.7.0: the "Use on-device models" switch: shown, off by default, reports a tap, and the note says it uses more memory and unloads when idle. */
+    @Test fun theOnDeviceModelsSwitchIsOffByDefaultAndReportsATap() {
+        var got: Boolean? = null
+        compose.setContent { PcTheme { ModelPrivacyScreen(ModelPrivacyUiState(), {}, {}, onDeviceModels = false) { got = it } } }
+        compose.onNodeWithTag("on_device_models_switch").assertExists()
+        compose.onNodeWithText(ModelPrivacyModel.ON_DEVICE_NOTE, substring = true).assertExists()
+        assertTrue(ModelPrivacyModel.ON_DEVICE_NOTE.contains("more memory") && ModelPrivacyModel.ON_DEVICE_NOTE.contains("unloaded"))
+        compose.onNodeWithTag("on_device_models_switch").performClick()
+        assertEquals(true, got)
+    }
+
     @Test fun pickingAModeReportsIt() {
         var picked: ModelPrivacy? = null
         compose.setContent { PcTheme { ModelPrivacyScreen(ModelPrivacyUiState(), {}, { picked = it }) } }
@@ -99,4 +110,5 @@ class ModelPrivacyScreenTest {
         compose.setContent { PcTheme { ModelPrivacyScreen(ModelPrivacyUiState(), {}, {}) } }
         compose.onNodeWithTag("model_privacy_reset").assertDoesNotExist()
     }
+
 }

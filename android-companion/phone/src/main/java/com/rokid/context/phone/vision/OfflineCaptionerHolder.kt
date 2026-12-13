@@ -29,8 +29,11 @@ object OfflineCaptionerHolder {
     private val dispatcher by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "offline-caption").apply { isDaemon = true } }.asCoroutineDispatcher() }
     @Volatile private var instance: SmolVlmCaptioner? = null
 
-    fun get(context: Context): OfflineCaptioner = instance ?: synchronized(this) {
-        instance ?: create(context.applicationContext).also { instance = it }
+    @Volatile private var budgeted: BudgetedCaptioner? = null
+
+    /** The captioner under the shared model budget (one lease per caption). */
+    fun get(context: Context): OfflineCaptioner = budgeted ?: synchronized(this) {
+        budgeted ?: BudgetedCaptioner(instance ?: create(context.applicationContext).also { instance = it }).also { budgeted = it }
     }
 
     /** Frees the model now if a captioner exists (the flag was switched off, or a test ended). */

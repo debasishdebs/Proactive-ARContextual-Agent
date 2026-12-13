@@ -23,6 +23,12 @@ class ContextApp : Application() {
         com.rokid.context.ai.OfflineOnlyDns.globalMode = { com.rokid.context.ai.resolve.ModelPrivacyStore.get(this).current() }
         com.rokid.context.ai.OfflineOnlyNet.vpnProbe = com.rokid.context.ai.OfflineOnlyNet.androidVpnProbe(this) // Offline only refuses non-loopback private addresses while a VPN is up
         Thread { try { com.rokid.context.ai.resolve.ModelPrivacyStore.get(this).warm() } catch (_: Exception) { } }.start()
+        // v1.7.0: the master switch for the generative/vision on-device models (default OFF), asked on every generation.
+        com.rokid.context.core.model.ModelGates.onDevice = com.rokid.context.core.model.ModelGate { com.rokid.context.orchestration.forget.OnDeviceModels.enabled(this) }
+        // Model budget (v1.7.0): idle models are unloaded on a short timer, and every unleased model goes on memory pressure.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
+            while (true) { kotlinx.coroutines.delay(30_000); runCatching { com.rokid.context.ai.budget.ModelBudgets.shared.sweepIdle() } }
+        }
         // Fix wave I5: stamp the process start before any worker can claim a frame (the start release spares newer claims).
         com.rokid.context.work.frames.ProcessStart.wallMs
         EnvDefaults.init(
@@ -177,5 +183,13 @@ class ContextApp : Application() {
         // WP-D2: the glasses presence listens to Bluetooth being switched off for the process lifetime, and to the pairing being replaced or rejected.
         com.rokid.context.phone.hub.GlassesPresence.registerAdapterReceiver(this)
         com.rokid.context.link.CxrGlassesLink.pairingListener = { c -> if (c == com.rokid.context.link.PairingChange.UNPAIRED) com.rokid.context.phone.hub.GlassesPresence.onUnpaired() else com.rokid.context.phone.hub.GlassesPresence.onPairingReplaced() }
+    }
+
+    /** Memory pressure: the shared model budget unloads every model that is not running now (a running one is unloaded when it ends). */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch { runCatching { com.rokid.context.ai.budget.ModelBudgets.shared.trim() }; runCatching { com.rokid.context.ai.local.OnnxTextEngine.shared.trim() } }
+        }
     }
 }
