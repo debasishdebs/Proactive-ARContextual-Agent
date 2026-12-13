@@ -52,11 +52,16 @@ object FaceNames {
 }
 
 /**
- * The process-wide [FaceVault]. The encrypted store is installed here by the app ([install]); until then people live in memory only (lost on a restart), which is why nothing is persisted by this class.
+ * The process-wide [FaceVault]. The app installs the encrypted one with [installLazy] (the Keystore is first touched on first use, never on the main thread at start). If it cannot be made, people live in memory only (lost on a
+ * restart) and a generic line is logged. [SecureFaceVault] keeps no cache, so there is no stale instance to wipe.
  */
 object FaceVaults {
     @Volatile private var vault: FaceVault? = null
-    fun get(): FaceVault = vault ?: synchronized(this) { vault ?: InMemoryFaceVault().also { vault = it } }
+    @Volatile private var factory: (() -> FaceVault)? = null
+    fun get(): FaceVault = vault ?: synchronized(this) {
+        vault ?: (runCatching { factory?.invoke() }.onFailure { com.rokid.context.core.log.PcLog.w("FaceVaults", "encrypted store unavailable: people kept in memory only") }.getOrNull() ?: InMemoryFaceVault()).also { vault = it }
+    }
     fun install(v: FaceVault) { vault = v }
-    internal fun resetForTests() { vault = null }
+    fun installLazy(make: () -> FaceVault) { synchronized(this) { factory = make; vault = null } }
+    internal fun resetForTests() { synchronized(this) { vault = null; factory = null } }
 }

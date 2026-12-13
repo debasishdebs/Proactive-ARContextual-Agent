@@ -131,7 +131,7 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
 
     override fun remove(kind: DetailKind) { scope.launch { details.clear(kind); flow.update { it.copy(message = null, counts = details.counts()) } } }
 
-    override fun wipe() { scope.launch { details.wipe(); flow.update { it.copy(message = MyDetailsModel.WIPED, messageIsError = false, counts = details.counts()) } } }
+    override fun wipe() { scope.launch { details.wipeDetails(); flow.update { it.copy(message = MyDetailsModel.WIPED, messageIsError = false, counts = details.counts()) } } }
 
     init { refresh() }
 }

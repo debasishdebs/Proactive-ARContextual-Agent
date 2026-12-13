@@ -36,6 +36,8 @@ import com.rokid.context.phone.ui.settings.TextFieldRow
 import com.rokid.context.work.frames.detect.DetectionEngines
 import com.rokid.context.work.frames.detect.FaceNames
 import com.rokid.context.work.frames.detect.FaceVaults
+import com.rokid.context.work.mydetails.FaceFromDetails
+import com.rokid.context.work.mydetails.MyDetailsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,7 +54,14 @@ class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?)
 /** What the outcome of the last add or remove was (shown once, in words). */
 enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED }
 
-data class PeopleUiState(val switchOn: Boolean = false, val masterOn: Boolean = false, val people: List<PersonRow> = emptyList(), val busy: Boolean = false, val message: PeopleMessage? = null)
+/** What one "Enrol from My details" run did. */
+data class DetailsReport(val enrolled: Int, val skipped: Int, val noFace: Int, val tooSmall: Int, val other: Int, val remaining: Int)
+
+data class PeopleUiState(
+    val switchOn: Boolean = false, val masterOn: Boolean = false, val people: List<PersonRow> = emptyList(), val busy: Boolean = false, val message: PeopleMessage? = null,
+    /** v1.4.1: pack people from My details that are not enrolled yet, and whether the face models are on this phone (the button needs both, and the switch). */
+    val pendingFromDetails: Int = 0, val modelsReady: Boolean = false, val report: DetailsReport? = null,
+) { val canEnrolFromDetails get() = pendingFromDetails > 0 && switchOn && masterOn && modelsReady }
 
 /** All the screen's words, pure so a JVM test pins them. Nothing here names anybody. */
 object PeopleModel {
@@ -68,6 +77,18 @@ object PeopleModel {
     const val ADD_NOTE = "Type a name, then choose 1 to 8 photos where the face is clear. Naming a person here is what enrols them."
     const val CHOOSE = "Choose photos and add"
     const val BUSY = "Working on the photos…"
+
+    fun fromDetailsButton(n: Int) = "Enrol the $n ${if (n == 1) "person" else "people"} from My details"
+
+    /** Plain words for one run: counts only, never a name. */
+    fun report(r: DetailsReport): String = buildList {
+        add("Enrolled ${r.enrolled}.")
+        if (r.skipped > 0) add("${r.skipped} already enrolled.")
+        if (r.noFace > 0) add("${r.noFace} had no clear face in their photos.")
+        if (r.tooSmall > 0) add("${r.tooSmall} had faces that were too small.")
+        if (r.other > 0) add("${r.other} did not work (the face models may not be ready).")
+        if (r.remaining > 0) add("${r.remaining} more are left: tap the button again.")
+    }.joinToString(" ")
 
     fun message(m: PeopleMessage): String = when (m) {
         PeopleMessage.ADDED -> "Added. Earlier photos are checked for them over the next while."
@@ -91,9 +112,11 @@ interface PeopleControl {
     fun remove(personId: String)
     fun add(name: String, photos: List<Uri>)
     fun dismissMessage()
+    /** Enrols the pack's people from My details (one person at a time, off the main thread). */
+    fun enrolFromDetails()
 }
 
-class AndroidPeopleControl(private val app: Context) : PeopleControl {
+class AndroidPeopleControl(private val app: Context, private val details: MyDetailsStore = MyDetailsStore(app.applicationContext)) : PeopleControl {
     private val flow = MutableStateFlow(PeopleUiState(switchOn = FaceNames.switchOn(app), masterOn = OnDeviceModels.enabled(app)))
     override val state: StateFlow<PeopleUiState> = flow.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -103,7 +126,8 @@ class AndroidPeopleControl(private val app: Context) : PeopleControl {
 
     private suspend fun reload(message: PeopleMessage? = null, keep: Boolean = false) {
         val rows = FaceVaults.get().people().map { PersonRow(it.id, it.name, it.thumbnail) }
-        flow.update { it.copy(switchOn = FaceNames.switchOn(app), masterOn = OnDeviceModels.enabled(app), people = rows, busy = false, message = if (keep) it.message else message) }
+        val pending = runCatching { fromDetails().pending() }.getOrDefault(0)
+        flow.update { it.copy(switchOn = FaceNames.switchOn(app), masterOn = OnDeviceModels.enabled(app), people = rows, busy = false, message = if (keep) it.message else message, pendingFromDetails = pending, modelsReady = DetectionEngines.faceNamesReady(app)) }
     }
 
     override fun setSwitch(on: Boolean) { FaceNames.setSwitch(app, on); flow.update { it.copy(switchOn = on) } }   // in force at once: the worker asks before every run
@@ -146,6 +170,24 @@ class AndroidPeopleControl(private val app: Context) : PeopleControl {
         }
     }
 
+    private fun fromDetails(): FaceFromDetails {
+        val engine = DetectionEngines.face(app)
+        val enrolment = FaceEnrolment({ rgb, w, h -> engine.faces(rgb, w, h, withEmbeddings = true) }, { rgb, w, h -> engine.embedWhole(rgb, w, h) })
+        return FaceFromDetails(details, FaceVaults.get()) { name, photos -> enrolment.enrolFromCrops(name, photos) }
+    }
+
+    override fun enrolFromDetails() {
+        flow.update { it.copy(busy = true, message = null, report = null) }
+        scope.launch {
+            val r = try {
+                if (!OnDeviceModels.enabled(app) || !DetectionEngines.faceNamesReady(app)) null
+                else fromDetails().run().let { DetailsReport(it.enrolled, it.skipped, it.noFace, it.tooSmall, it.other, it.remaining) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+            reload(if (r == null) PeopleMessage.MODELS_UNAVAILABLE else null)
+            flow.update { it.copy(report = r) }
+        }
+    }
+
     override fun dismissMessage() { flow.update { it.copy(message = null) } }
 
     private companion object { const val MAX_PHOTO_BYTES = 25_000_000 }
@@ -158,11 +200,11 @@ fun PeopleRoute(control: PeopleControl, back: () -> Unit) {
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidPeopleControl)?.close() } }
     var pendingName by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> control.add(pendingName, uris) }
-    PeopleScreen(state, back, control::setSwitch, control::remove) { name -> pendingName = name; picker.launch("image/*") }
+    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails) { name -> pendingName = name; picker.launch("image/*") }
 }
 
 @Composable
-fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onChoosePhotos: (name: String) -> Unit) {
+fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit) {
     var name by remember { mutableStateOf("") }
     SettingsPage(PeopleModel.TITLE, back, tag = "people_settings") {
         item {
@@ -183,6 +225,12 @@ fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> 
                         SecondaryAction("Remove", { onRemove(p.id) }, tag = "person_remove_$i")
                     }
                 }
+            }
+        }
+        if (state.canEnrolFromDetails || state.report != null) item {
+            SettingsCard {
+                if (state.canEnrolFromDetails) PrimaryAction(PeopleModel.fromDetailsButton(state.pendingFromDetails), onEnrolFromDetails, tag = "people_from_details", enabled = !state.busy)
+                state.report?.let { NoticeText(PeopleModel.report(it), tag = "people_report") }
             }
         }
         item {
