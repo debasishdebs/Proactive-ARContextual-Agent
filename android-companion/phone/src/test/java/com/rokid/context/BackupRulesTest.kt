@@ -26,6 +26,8 @@ class BackupRulesTest {
         "file:models",
         // Final review I4: the photo test's labels (queries.json holds the user's free text about their photos) never leave the phone.
         "file:photo-eval",
+        // v1.4.2: the encrypted "My details" store (AES-GCM files; the key is a non-exportable Keystore key that cannot restore onto another phone): never backed up or transferred.
+        "file:${com.rokid.context.work.mydetails.KeystoreSecureStore.DIR}",
         // Always-on logging LGC2: files/logs (pca.log and pca.log.N segments, up to about 300 MB) is a per-install diagnostic record: never backed up or transferred.
         "file:logs",
         // Offline map: an imported private copy of the user's own PMTiles file (large; the user re-imports it).

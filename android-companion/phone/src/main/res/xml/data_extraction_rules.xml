@@ -36,6 +36,8 @@
         <exclude domain="root" path="cache/exports" />
         <exclude domain="file" path="models" />
         <exclude domain="file" path="photo-eval" />
+        <!-- v1.4.2 "My details": the encrypted store of the owner's vehicles, people and photos, devices, places and numbers. Never backed up or transferred; the Keystore key would not restore anyway. -->
+        <exclude domain="file" path="my_details" />
         <!-- BUG-R3-1: set-up, DB and device state. Restored onto a fresh install (no keys, no DB) these said
              onboarding was done, pointed into the missing DB, or carried another phone's pairing / voice probe.
              Ruling and the restorable list: BackupRulesTest. -->
@@ -147,6 +149,8 @@
         <exclude domain="root" path="cache/exports" />
         <exclude domain="file" path="models" />
         <exclude domain="file" path="photo-eval" />
+        <!-- v1.4.2 "My details": the encrypted store of the owner's vehicles, people and photos, devices, places and numbers. Never backed up or transferred; the Keystore key would not restore anyway. -->
+        <exclude domain="file" path="my_details" />
         <!-- BUG-R3-1: set-up, DB and device state. Restored onto a fresh install (no keys, no DB) these said
              onboarding was done, pointed into the missing DB, or carried another phone's pairing / voice probe.
              Ruling and the restorable list: BackupRulesTest. -->

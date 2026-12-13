@@ -481,6 +481,12 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
             },
         )
     }
+    composable(Routes.SETTINGS_MY_DETAILS) {
+        val app = LocalContext.current.applicationContext
+        val control = remember { com.rokid.context.phone.ui.settings.mydetails.AndroidMyDetailsControl(app) }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) control.importPack { app.contentResolver.openInputStream(uri) } }
+        com.rokid.context.phone.ui.settings.mydetails.MyDetailsRoute(control, back) { picker.launch(arrayOf("application/zip")) }
+    }
     composable(Routes.SETTINGS_NEXUS) {
         val app = LocalContext.current.applicationContext
         com.rokid.context.phone.ui.settings.nexus.NexusRoute(remember { com.rokid.context.phone.ui.settings.nexus.AndroidNexusControl(app) }, back)
