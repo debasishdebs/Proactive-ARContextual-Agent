@@ -50,4 +50,22 @@ class DetectionTagsTest {
         assertEquals("plate:23bh4235a", DetectionTags.token("plate", "23 BH-4235 A"))
         assertEquals("composed and decomposed accents give the same token", DetectionTags.token("text", "\u00c9tage"), DetectionTags.token("text", "E\u0301tage"))
     }
+
+    @Test fun anEnrolledPersonIsNamedConfidentlyOrPossibly() {
+        val c = DetectionTags.personNamed("Asha", FaceThresholds.Tier.CONFIDENT, 0.8f)!!
+        assertEquals(DetectionTags.PERSON, c.type); assertEquals("Asha is in the photo", c.text); assertEquals("src:face person:asha tier:confident", c.tags); assertTrue(c.highTier)
+        val p = DetectionTags.personNamed("Asha", FaceThresholds.Tier.POSSIBLE, 0.46f)!!
+        assertEquals("Possibly Asha is in the photo", p.text); assertEquals("src:face person:asha tier:possible", p.tags); assertFalse(p.highTier)
+    }
+
+    @Test fun anUnknownTierOrAnUnsearchableNameIsNeverATag() {
+        assertNull(DetectionTags.personNamed("Asha", FaceThresholds.Tier.UNKNOWN))
+        assertNull(DetectionTags.personNamed("--", FaceThresholds.Tier.CONFIDENT))
+    }
+
+    @Test fun thePersonTokenIsTheOneTheTagStoresAndTheCountTagHasNone() {
+        assertEquals("person:asha", DetectionTags.token("person", "Asha")); assertEquals("person:mary-ann", DetectionTags.token("person", " Mary  Ann "))
+        assertTrue("person:" + "mary-ann" in DetectionTags.personNamed("Mary Ann", FaceThresholds.Tier.CONFIDENT)!!.tags.split(' '))
+        assertFalse(DetectionTags.people(2)!!.tags.contains("person:"))
+    }
 }

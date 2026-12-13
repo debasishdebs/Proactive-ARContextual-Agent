@@ -86,6 +86,22 @@ class MemoryWipeTest {
         assertTrue("other files are untouched", File(ctx.filesDir, "keep_me.txt").exists())
     }
 
+    /** v1.4.2: the encrypted "My details" files, and the pre-1.4.2 vehicles prefs, go with Delete all. */
+    @Test fun deleteAllWipesMyDetailsAndTheOldVehiclePrefs() = runBlocking {
+        val details = com.rokid.context.work.mydetails.MyDetailsStore(ctx, com.rokid.context.work.mydetails.KeystoreSecureStore(ctx, com.rokid.context.work.mydetails.InMemoryKeys()))
+        details.import(com.rokid.context.work.mydetails.ParsedPack(listOf(com.rokid.context.work.mydetails.MyVehicle("Tata Nexon", "car", "23BH4235A")), listOf(com.rokid.context.work.mydetails.ParsedPerson("Asha", listOf(byteArrayOf(1)))), emptyList(), emptyList(), emptyList()))
+        val dir = File(ctx.filesDir, com.rokid.context.work.mydetails.KeystoreSecureStore.DIR)
+        assertTrue(dir.listFiles()!!.isNotEmpty())
+        val prefs = ctx.getSharedPreferences(com.rokid.context.work.frames.detect.OwnedVehiclesStore.PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString("list", "[{\"label\":\"x\"}]").commit()
+        File(ctx.filesDir, "keep_me.txt").writeText("x")
+        MemoryWipe.deleteAll(ctx)
+        assertFalse("the encrypted folder is gone", dir.exists())
+        assertEquals(0, details.counts().total)
+        assertFalse("the old prefs list is gone", prefs.contains("list"))
+        assertTrue("other files are untouched", File(ctx.filesDir, "keep_me.txt").exists())
+    }
+
     @Test fun deleteAllRemovesTheActivityTimelineAndABufferedLineNeverComesBack() = runBlocking {
         val dir = com.rokid.context.activity.TimelineStore.dir(ctx)
         val store = com.rokid.context.activity.TimelineStore(dir, generation = { MemoryWipe.generation.get() })

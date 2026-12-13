@@ -29,6 +29,8 @@ class ContextApp : Application() {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
             while (true) { kotlinx.coroutines.delay(30_000); runCatching { com.rokid.context.ai.budget.ModelBudgets.shared.sweepIdle() } }
         }
+        // v1.4.1: enrolled faces live in the encrypted My details store (Keystore key); the store is opened on first use, off the main thread.
+        com.rokid.context.work.frames.detect.FaceVaults.installLazy { com.rokid.context.work.mydetails.SecureFaceVault(com.rokid.context.work.mydetails.KeystoreSecureStore(this)) }
         // v1.3: the detection worker (vehicles, plates, scene text) is scheduled; it does nothing while "Use on-device models" is off.
         runCatching { com.rokid.context.work.frames.detect.DetectionWorker.ensureScheduled(this) }
         // Fix wave I5: stamp the process start before any worker can claim a frame (the start release spares newer claims).

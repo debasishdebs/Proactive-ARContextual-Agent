@@ -44,6 +44,8 @@ class DetectionRunner(
     private val idAt: suspend (row: Long) -> String? = { null },
     /** True when the models work: a tiny synthetic photo goes through the pipeline. Asked after a FIRST-frame failure to tell a bad frame from a model-wide failure. */
     private val selfTest: suspend () -> Boolean = { true },
+    /** v1.4.1: whether an enrolled person still exists. Asked right before and after a name is written: a person removed meanwhile never keeps a note. */
+    private val personPresent: suspend (personId: String) -> Boolean = { true },
 ) {
     enum class Stop { DONE, NOT_ALLOWED, BUSY, MODELS_MISSING, FAILED }
     class Result(val processed: Int, val tagged: Int, val stop: Stop)
@@ -74,6 +76,12 @@ class DetectionRunner(
                         tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_PLATE, owned, generation, model = "ppocr-v3+plate-rule")
                         tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_OCR, a.text, generation, model = "ppocr-v3")
                         tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_FACE, a.people, generation, model = "yunet")
+                        for ((personId, named) in a.names.groupBy({ it.personId }, { it.tag })) {
+                            if (!personPresent(personId)) continue
+                            tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.faceNameSource(personId), named, generation, model = "yunet+sface")
+                            // removed while this photo was being written: sweep the note (Forget of the person ran before it existed)
+                            if (!personPresent(personId)) named.mapNotNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("person:") } }.distinct().forEach { FaceNames.sweep(context, it) }
+                        }
                     }
                 } catch (e: DetectionRefused) {
                     return Result(processed, tagged, when (e.reason) { DetectionRefused.Reason.BUSY -> Stop.BUSY; DetectionRefused.Reason.MODEL_MISSING -> Stop.MODELS_MISSING; else -> Stop.NOT_ALLOWED })

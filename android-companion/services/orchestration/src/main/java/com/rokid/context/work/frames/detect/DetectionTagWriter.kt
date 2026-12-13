@@ -23,6 +23,9 @@ object DetectionTagWriter {
     const val SOURCE_FACE = "face"
     /** Ownership results (VERIFIED / PROBABLE plate): a separate producer, so registering a vehicle LATER can still add them to photos whose generic vehicle tag was written earlier (the writer is write-once per source). */
     const val SOURCE_PLATE = "plate"
+    /** Named people (v1.4.1), one producer PER PERSON ([faceNameSource]): enrolling someone later can still add their tag to a photo that already holds another person's (the writer is write-once per source). */
+    const val SOURCE_FACE_NAME = "facename"
+    fun faceNameSource(personId: String) = "$SOURCE_FACE_NAME-$personId"
 
     /** The id prefix keeps the pipeline convention (`rokid_`, not `rokid_review_`) so the existing sweeps and inventories know the row. */
     fun memoryId(frameId: String, source: String, tag: DetectionTag): String = "rokid_tag_${source}_${frameId}_" + digest(tag.type + "|" + tag.text)

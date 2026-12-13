@@ -1,30 +1,40 @@
 package com.rokid.context.work.frames.detect
 
 import android.content.Context
+import com.rokid.context.work.mydetails.MyDetailsStore
+import com.rokid.context.work.mydetails.MyVehicle
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
-import org.json.JSONObject
 
 /**
- * The vehicles the owner registered (label, kind `car` or `motorcycle`, plate): what the plate rule checks against (v1.3.1). Personal data on this phone only: its prefs file `owned_vehicles` is excluded from backup and
- * transfer, it is never logged, and it is not a memory (the tags it produces are). Malformed or unreadable data reads as no vehicles.
+ * The vehicles the owner registered (label, kind `car` or `motorcycle`, plate): what the plate rule checks against (v1.3.1). Personal data on this phone only: since v1.4.2 the list lives in the encrypted
+ * "My details" store ([MyDetailsStore], excluded from backup and transfer, removed by Delete all), it is never logged, and it is not a memory (the tags it produces are). Unreadable data reads as no vehicles.
+ * The list the v1.3 builds kept in the `owned_vehicles` prefs is moved into the store on first use and cleared.
  */
-class OwnedVehiclesStore(private val context: Context) {
+class OwnedVehiclesStore(private val context: Context, private val details: MyDetailsStore = MyDetailsStore(context.applicationContext)) {
     private val prefs get() = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun all(): List<OwnedVehicle> = runCatching {
-        val a = JSONArray(prefs.getString(KEY, "[]"))
-        (0 until a.length()).mapNotNull { i -> a.getJSONObject(i).let { o -> valid(OwnedVehicle(o.optString("label"), o.optString("type"), o.optString("registration"))) } }
-    }.getOrDefault(emptyList())
+    fun all(): List<OwnedVehicle> {
+        migrate()
+        return runBlocking { details.vehicles() }.mapNotNull { valid(OwnedVehicle(it.label, it.kind, it.plate)) }
+    }
 
-    fun set(vehicles: List<OwnedVehicle>) {
-        val a = JSONArray(); vehicles.mapNotNull(::valid).take(MAX).forEach { a.put(JSONObject().put("label", it.label).put("type", it.type).put("registration", it.registration)) }
-        prefs.edit().putString(KEY, a.toString()).apply()
+    fun set(vehicles: List<OwnedVehicle>) { migrate(); write(vehicles) }
+
+    private fun write(vehicles: List<OwnedVehicle>): Boolean = runBlocking { details.setVehicles(vehicles.mapNotNull(::valid).take(MAX).map { MyVehicle(it.label, it.type, it.registration) }) }
+
+    /** The old prefs list moves over once. It is cleared only after the store has it, so a store that cannot be written yet loses nothing; a store that already holds vehicles (an imported pack) wins. */
+    private fun migrate() {
+        val raw = prefs.getString(KEY, null) ?: return
+        val old = runCatching { JSONArray(raw).let { a -> (0 until a.length()).mapNotNull { i -> a.getJSONObject(i).let { o -> valid(OwnedVehicle(o.optString("label"), o.optString("type"), o.optString("registration"))) } } } }.getOrDefault(emptyList())
+        val moved = old.isEmpty() || runBlocking { details.vehicles() }.isNotEmpty() || write(old)
+        if (moved) prefs.edit().remove(KEY).commit()
     }
 
     private fun valid(v: OwnedVehicle): OwnedVehicle? = validate(v.label, v.type, v.registration)
 
-    fun add(v: OwnedVehicle): Boolean { val n = validate(v.label, v.type, v.registration) ?: return false; val now = all(); if (now.size >= MAX || now.any { it.registration == n.registration }) return false; set(now + n); return true }
-    fun remove(index: Int) { val now = all(); if (index in now.indices) set(now.filterIndexed { i, _ -> i != index }) }
+    fun add(v: OwnedVehicle): Boolean { val n = validate(v.label, v.type, v.registration) ?: return false; val now = all(); if (now.size >= MAX || now.any { it.registration == n.registration }) return false; return write(now + n) }
+    fun remove(index: Int) { val now = all(); if (index in now.indices) write(now.filterIndexed { i, _ -> i != index }) }
 
     companion object {
         /** The accepted form of a vehicle: a label, a kind (`car` or `motorcycle`: scooters and bikes are motorcycles) and a plate of 4 to 12 letters and digits (spaces and dashes are dropped); null otherwise. */

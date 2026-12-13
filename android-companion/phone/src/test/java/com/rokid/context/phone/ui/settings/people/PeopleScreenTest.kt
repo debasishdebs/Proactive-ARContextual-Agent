@@ -1,0 +1,110 @@
+package com.rokid.context.phone.ui.settings.people
+
+import android.app.Application
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.rokid.context.core.ui.theme.PcTheme
+import com.rokid.context.phone.ui.settings.SettingsRootScreen
+import com.rokid.context.phone.ui.settings.SettingsRootUiState
+import com.rokid.context.phone.ui.shell.Routes
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34], application = Application::class)
+class PeopleScreenTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun theSwitchIsOffByDefaultAndReportsATap() {
+        var got: Boolean? = null
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(), {}, { got = it }, {}, {}, {}) } }
+        compose.onNodeWithTag("people_switch").performClick()
+        assertEquals(true, got)
+        assertTrue(PeopleModel.SWITCH_NOTE.contains("stay on this phone, encrypted") && PeopleModel.SWITCH_NOTE.contains("every note that names them"))
+        compose.onNodeWithTag("people_needs_master").assertExists()      // the master switch is off in the default state
+    }
+
+    @Test fun theMasterSwitchHintDisappearsWhenItIsOn() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(masterOn = true), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("people_needs_master").assertDoesNotExist()
+    }
+
+    @Test fun anEmptyListSaysNobodyIsEnrolledAndOtherPeopleStayACount() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("people_empty").assertTextContains("Nobody is enrolled", substring = true)
+    }
+
+    @Test fun eachEnrolledPersonShowsTheirNameAndRemoveReportsTheId() {
+        var removed: String? = null
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null), PersonRow("p2", "Ravi", null))), {}, {}, { removed = it }, {}, {}) } }
+        compose.onNodeWithText("Asha").assertExists(); compose.onNodeWithText("Ravi").assertExists()
+        compose.onNodeWithTag("person_remove_1").performClick()
+        assertEquals("p2", removed)
+    }
+
+    @Test fun addPersonPassesTheTypedNameToThePicker() {
+        var picked: String? = null
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(), {}, {}, {}, {}, { picked = it }) } }
+        compose.onNodeWithTag("people_settings").performScrollToNode(androidx.compose.ui.test.hasTestTag("person_name"))
+        compose.onNodeWithTag("person_name").performTextInput("Asha")
+        compose.onNodeWithTag("people_settings").performScrollToNode(androidx.compose.ui.test.hasTestTag("person_add"))
+        compose.onNodeWithTag("person_add").performClick()
+        assertEquals("Asha", picked)
+    }
+
+    @Test fun everyMessageHasAPlainSentenceAndNeverNamesAnyone() {
+        for (m in PeopleMessage.entries) assertTrue(m.name, PeopleModel.message(m).isNotBlank())
+        assertTrue(PeopleModel.message(PeopleMessage.TOO_MANY_PHOTOS).contains("8"))
+    }
+
+    @Test fun aMessageAndTheBusyNoticeAreShown() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(busy = true, message = PeopleMessage.NO_FACE), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("people_settings").performScrollToNode(androidx.compose.ui.test.hasTestTag("people_message"))
+        compose.onNodeWithTag("people_message").assertTextContains("No clear face", substring = true)
+        compose.onNodeWithTag("people_busy").assertExists()
+    }
+
+    @Test fun theSettingsRootHasAPeopleRowThatOpensItsRoute() {
+        assertTrue(Routes.SETTINGS_PEOPLE in Routes.LIVE_SETTINGS); assertEquals("settings/people", Routes.SETTINGS_PEOPLE)
+        var opened: String? = null
+        compose.setContent { PcTheme { SettingsRootScreen(SettingsRootUiState(), Routes.LIVE_SETTINGS, { opened = it }) } }
+        compose.onNodeWithTag("settings_list").performScrollToNode(androidx.compose.ui.test.hasText("People"))
+        compose.onNodeWithText("People").performClick()
+        assertEquals(Routes.SETTINGS_PEOPLE, opened); assertFalse(opened == Routes.SETTINGS_MODEL_PRIVACY)
+    }
+
+    @Test fun theFromDetailsButtonNeedsPeopleTheSwitchAndTheModels() {
+        var taps = 0
+        val ready = PeopleUiState(switchOn = true, masterOn = true, modelsReady = true, pendingFromDetails = 3)
+        compose.setContent { PcTheme { PeopleScreen(ready, {}, {}, {}, { taps++ }, {}) } }
+        compose.onNodeWithTag("people_from_details").assertTextContains("Enrol the 3 people from My details")
+        compose.onNodeWithTag("people_from_details").performClick(); assertEquals(1, taps)
+        assertTrue(ready.canEnrolFromDetails)
+        assertFalse(ready.copy(pendingFromDetails = 0).canEnrolFromDetails); assertFalse(ready.copy(switchOn = false).canEnrolFromDetails)
+        assertFalse(ready.copy(masterOn = false).canEnrolFromDetails); assertFalse(ready.copy(modelsReady = false).canEnrolFromDetails)
+        assertEquals("Enrol the 1 person from My details", PeopleModel.fromDetailsButton(1))
+    }
+
+    @Test fun withoutTheConditionsTheButtonIsNotShown() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(pendingFromDetails = 3), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("people_from_details").assertDoesNotExist()
+    }
+
+    @Test fun theReportSaysCountsAndReasonsInPlainWordsWithoutNames() {
+        val text = PeopleModel.report(DetailsReport(enrolled = 5, skipped = 2, noFace = 1, tooSmall = 1, other = 1, remaining = 4))
+        assertTrue(text, text.startsWith("Enrolled 5.") && "2 already enrolled" in text && "no clear face" in text && "too small" in text && "4 more are left" in text)
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(report = DetailsReport(1, 0, 0, 0, 0, 0)), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("people_report").assertTextContains("Enrolled 1.")
+    }
+}

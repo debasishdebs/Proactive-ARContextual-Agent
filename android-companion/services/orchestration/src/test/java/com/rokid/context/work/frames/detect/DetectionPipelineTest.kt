@@ -73,4 +73,33 @@ class DetectionPipelineTest {
         val none = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() }, { _, _, _ -> listOf(face(30f)) }).analyse(img, w, h)
         assertTrue(none.people.isEmpty())
     }
+
+    // ---- v1.4.1 face names ----
+    private val asha = com.rokid.context.ai.detect.EnrolledPerson("p1", "Asha", listOf(floatArrayOf(1f, 0f)), null)
+    private fun face(x: Float, e: FloatArray, w: Float = 80f) = com.rokid.context.ai.detect.FaceResult(com.rokid.context.ai.detect.FaceBox(x, 0f, w, w, 0.9f, FloatArray(10)), e)
+    private fun naming(on: Boolean, templates: List<com.rokid.context.ai.detect.FaceResult>, people: List<com.rokid.context.ai.detect.EnrolledPerson> = listOf(asha), counted: List<com.rokid.context.ai.detect.FaceBox> = emptyList(), asked: MutableList<String>? = null) =
+        DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() }, faces = { _, _, _ -> asked?.add("count"); counted }, people = { asked?.add("people"); people }, nameFaces = { on }, faceTemplates = { _, _, _ -> asked?.add("templates"); templates })
+
+    @Test fun withTheSwitchOffFacesAreOnlyCountedAndNothingBiometricRuns() = runBlocking {
+        val asked = mutableListOf<String>()
+        val a = naming(false, listOf(face(0f, floatArrayOf(1f, 0f))), counted = listOf(face(0f, floatArrayOf()).box, face(100f, floatArrayOf()).box), asked = asked).analyse(img, w, h)
+        assertEquals(listOf("2 people are in the photo"), a.people.map { it.text }); assertEquals(emptyList<String>(), a.names.map { it.tag.text }); assertEquals(listOf("count"), asked)
+    }
+
+    @Test fun withNobodyEnrolledTheOldCountPathIsUsedToo() = runBlocking {
+        val asked = mutableListOf<String>()
+        naming(true, emptyList(), people = emptyList(), asked = asked).analyse(img, w, h)
+        assertEquals(listOf("people", "count"), asked)
+    }
+
+    @Test fun anEnrolledFaceIsNamedAndTheCountStaysForEveryoneElse() = runBlocking {
+        val a = naming(true, listOf(face(0f, floatArrayOf(1f, 0f)), face(100f, floatArrayOf(-1f, 0f)))).analyse(img, w, h)
+        assertEquals(listOf("Asha is in the photo"), a.names.map { it.tag.text }); assertEquals("p1", a.names.single().personId)
+        assertEquals(listOf("2 people are in the photo"), a.people.map { it.text })
+    }
+
+    @Test fun aSmallFaceIsNotNamedAndNotCounted() = runBlocking {
+        val a = naming(true, listOf(face(0f, floatArrayOf(1f, 0f), w = 30f))).analyse(img, w, h)
+        assertEquals(emptyList<String>(), a.names.map { it.tag.text }); assertEquals(emptyList<String>(), a.people.map { it.text })
+    }
 }

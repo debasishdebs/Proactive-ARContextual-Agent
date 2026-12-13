@@ -26,6 +26,8 @@ class BackupRulesTest {
         "file:models",
         // Final review I4: the photo test's labels (queries.json holds the user's free text about their photos) never leave the phone.
         "file:photo-eval",
+        // v1.4.2: the encrypted "My details" store (AES-GCM files; the key is a non-exportable Keystore key that cannot restore onto another phone): never backed up or transferred.
+        "file:${com.rokid.context.work.mydetails.KeystoreSecureStore.DIR}",
         // Always-on logging LGC2: files/logs (pca.log and pca.log.N segments, up to about 300 MB) is a per-install diagnostic record: never backed up or transferred.
         "file:logs",
         // Offline map: an imported private copy of the user's own PMTiles file (large; the user re-imports it).
@@ -64,6 +66,8 @@ class BackupRulesTest {
         com.rokid.context.orchestration.forget.OnDeviceModels.PREFS,
         // v1.3: the owner's registered vehicles (personal data) and the detection worker's cursor (derived state): never restored onto another phone.
         com.rokid.context.work.frames.detect.OwnedVehiclesStore.PREFS, "detection_progress",
+        // v1.4.1: the opt-in "Recognise people by name" (biometric matching) is per-device consent: OFF again after a restore.
+        com.rokid.context.work.frames.detect.FaceNames.PREFS,
         // Pause zones: this phone's recent state (see backup_rules.xml).
         "pause_zone_state",
         // Offline map: the saved choice holds a document URI whose read grant does not survive a restore: never restored.

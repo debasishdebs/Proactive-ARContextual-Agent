@@ -76,7 +76,7 @@ class DetectionRunnerTest {
     }
 
     @Test fun theOwnedVehiclesStoreKeepsOnlyValidEntries() {
-        val s = OwnedVehiclesStore(ctx)
+        val s = OwnedVehiclesStore(ctx, com.rokid.context.work.mydetails.MyDetailsStore(ctx, com.rokid.context.work.mydetails.InMemorySecureStore()))
         s.set(listOf(OwnedVehicle("Tata Nexon", "car", "23 BH 4235 A"), OwnedVehicle("bad kind", "plane", "AB1234"), OwnedVehicle("short", "car", "A1"), OwnedVehicle("", "car", "AB1234")))
         assertEquals(listOf(OwnedVehicle("Tata Nexon", "car", "23BH4235A")), s.all())
     }
@@ -146,7 +146,7 @@ class DetectionRunnerTest {
     }
 
     @Test fun addingRemovingAndDuplicatePlatesInTheStore() {
-        val st = OwnedVehiclesStore(ctx); st.set(emptyList())
+        val st = OwnedVehiclesStore(ctx, com.rokid.context.work.mydetails.MyDetailsStore(ctx, com.rokid.context.work.mydetails.InMemorySecureStore())); st.set(emptyList())
         assertEquals(true, st.add(OwnedVehicle("Honda Activa", "motorcycle", "TS 09 AB 1234")))
         assertEquals("the same plate again is refused", false, st.add(OwnedVehicle("Other", "car", "ts09ab1234")))
         assertEquals("an invalid plate is refused", false, st.add(OwnedVehicle("X", "car", "A1")))

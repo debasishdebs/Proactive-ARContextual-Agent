@@ -77,4 +77,15 @@ class FaceEngineTest {
         val e2 = FaceEngine(tmp.newFile("d2.onnx"), tmp.newFile("r2.onnx"), ModelBudget(System::currentTimeMillis, 60_000, 1_500_000_000L), { ModelGate { true } }, { FakeDet(0) }, { recCreated++; FakeRec() })
         assertEquals(0, e2.faces(img, 480, 640, withEmbeddings = true).size); assertEquals(0, recCreated)
     }
+
+    @Test fun aCropIsEmbeddedWholeWithoutTheDetector() = runBlocking {
+        val (e, det, rec) = engine()
+        val t = e.embedWhole(ByteArray(112 * 112 * 3) { 90 }, 112, 112)
+        assertEquals(1f, FaceDetection.cosine(t, t), 1e-4f); assertEquals(0, det.runs.get()); assertEquals(1, rec.runs.get())
+    }
+
+    @Test fun embedWholeIsRefusedWhileOffOrWithoutTheRecogniser() = runBlocking {
+        assertEquals(DetectionRefused.Reason.SWITCHED_OFF, (runCatching { engine(on = { false }).first.embedWhole(img, 480, 640) }.exceptionOrNull() as DetectionRefused).reason)
+        assertEquals(DetectionRefused.Reason.MODEL_MISSING, (runCatching { engine(present = false).first.embedWhole(img, 480, 640) }.exceptionOrNull() as DetectionRefused).reason)
+    }
 }

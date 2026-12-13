@@ -194,6 +194,10 @@ object MemoryWipe {
             MemoryExport.dir(context).listFiles()?.filter { it.isFile }?.forEach { f -> f.delete(); if (f.exists()) leftovers++ }
             // Final review I3: the debug photo test's labels (queries.json, the user's free text about their photos) and results.
             File(context.filesDir, PHOTO_EVAL_DIR).let { it.deleteRecursively(); if (it.exists()) leftovers++ }
+            // v1.4.2: the encrypted "My details" store (vehicles, people and their photos, devices, places, numbers) and the pre-1.4.2 vehicles prefs it replaced.
+            try { com.rokid.context.work.mydetails.MyDetailsStore(context).wipe() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+            if (File(context.filesDir, com.rokid.context.work.mydetails.KeystoreSecureStore.DIR).exists()) leftovers++
+            if (!context.applicationContext.getSharedPreferences(com.rokid.context.work.frames.detect.OwnedVehiclesStore.PREFS, Context.MODE_PRIVATE).edit().clear().commit()) leftovers++
             // Activity training timeline (noBackupFilesDir): the files go, and the memory buffer with them (the generation bump above already makes a racing flush write nothing).
             // P1-2: ONE store lock covers the buffer clear and the folder delete; a record started before the generation bump above is refused at admission.
             com.rokid.context.activity.TimelineStore.dir(context).let { d -> com.rokid.context.activity.TimelineStore.shared?.wipe { d.deleteRecursively() } ?: d.deleteRecursively(); if (d.exists()) leftovers++ }
@@ -207,6 +211,8 @@ object MemoryWipe {
             context.getExternalFilesDir(null)?.let { File(it, FencedFiles.STAGING_DIR) }?.let { d -> d.deleteRecursively(); if (d.exists()) leftovers++ }
             // Slice 3a privacy: the persisted capture-plan state and the Collect session window go too.
             WIPED_PREFS.forEach { if (!clearWipedPrefs(context.applicationContext.getSharedPreferences(it, Context.MODE_PRIVATE), it)) leftovers++ }
+            // v1.4.1: enrolled people (face templates and thumbnails are biometric data) go with everything else; the switch "Recognise people by name" is a setting and stays.
+            try { com.rokid.context.work.frames.detect.FaceVaults.get().wipe() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { leftovers++; PcLog.w("MemoryWipe", "face vault not wiped: ${SafeLog.describe(e)}") }
             // Codex P2-5: the two log-only re-embedding status flags (waiting for a charger, needs repair) go with the memory they describe.
             try { com.rokid.context.memory.PrefsReembedWait(context.applicationContext).also { it.set(false); it.setNeedsRepair(false) }; MemoryGraph.get(context).spaces.also { it.setReembedWaiting(false); it.setReembedNeedsRepair(false) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { PcLog.w("MemoryWipe", "re-embed status not cleared: ${SafeLog.describe(e)}") }
             // Place Guide: the fetched places and their recency go; seeded areas stay and pause zones are never touched (they are not in places.db).
