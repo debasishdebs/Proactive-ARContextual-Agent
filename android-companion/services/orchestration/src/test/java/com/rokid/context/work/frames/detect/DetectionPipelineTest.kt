@@ -66,4 +66,11 @@ class DetectionPipelineTest {
         assertEquals(DetectionPipeline.MAX_PLATE_READS, reads)
     }
 
+    @Test fun peopleAreCountedNotNamedAndSmallFacesAreIgnored() = runBlocking {
+        fun face(wd: Float) = com.rokid.context.ai.detect.FaceBox(0f, 0f, wd, wd, 0.9f, FloatArray(10))
+        val a = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() }, { _, _, _ -> listOf(face(80f), face(60f), face(30f)) }).analyse(img, w, h)
+        assertEquals(listOf("2 people are in the photo"), a.people.map { it.text })
+        val none = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() }, { _, _, _ -> listOf(face(30f)) }).analyse(img, w, h)
+        assertTrue(none.people.isEmpty())
+    }
 }

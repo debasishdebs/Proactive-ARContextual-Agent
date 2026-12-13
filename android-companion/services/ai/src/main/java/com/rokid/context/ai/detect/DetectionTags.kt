@@ -11,6 +11,7 @@ object DetectionTags {
     /** `MemoryEntity.type` values for tags (a person's NAME is not written here: names come only from the owner's confirmed enrolment). */
     const val OCR_TEXT = "OCR_TEXT"
     const val VEHICLE = "VEHICLE"
+    const val PERSON = "PERSON"
 
     const val MIN_OCR_CONFIDENCE = 0.70f
     const val MAX_OCR_CHARS = 60
@@ -37,6 +38,9 @@ object DetectionTags {
         }
     }
 
+    /** v1.4.0: people are counted, never named (counts only until the owner enrols people). */
+    fun people(count: Int): DetectionTag? =
+        if (count <= 0) null else DetectionTag(PERSON, if (count == 1) "1 person is in the photo" else "$count people are in the photo", "src:face count:$count", 1.0, highTier = false)
 
     /** The searchable form of a text read: lowercase letters and digits of any script, runs of anything else become one dash, at most 30 characters (a `text:b204` token matches the whole word "B204"). */
     internal fun slug(t: String): String = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFC).lowercase(java.util.Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}\\p{M}]+"), "-").trim('-').take(30)

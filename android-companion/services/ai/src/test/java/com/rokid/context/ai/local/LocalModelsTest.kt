@@ -79,9 +79,9 @@ class LocalModelsTest {
         assertEquals("61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2", m.files[2].sha256)
         assertEquals("Apache-2.0", m.license)
         // Listed after the existing entries, which keep their order; the others stay bindable and Nomic stays the only "Recommended".
-        assertEquals(listOf("bge-small-en-v1.5-q8", "nomic-embed-v1.5", "nomic-embed-text-onnx-v1.5", "siglip2-base-p16-224", "smolvlm2-500m-q8", "yolox-tiny-vehicle", "ppocr-v3-text"), LocalModels.all.map { it.id })
+        assertEquals(listOf("bge-small-en-v1.5-q8", "nomic-embed-v1.5", "nomic-embed-text-onnx-v1.5", "siglip2-base-p16-224", "smolvlm2-500m-q8", "yolox-tiny-vehicle", "ppocr-v3-text", "face-yunet-sface"), LocalModels.all.map { it.id })
         assertEquals(listOf("nomic-embed-v1.5"), LocalModels.all.filter { it.note == "Recommended" }.map { it.id })
-        assertTrue(LocalModels.all.filter { !it.id.startsWith("siglip2") && !it.id.startsWith("smolvlm2") && !it.id.startsWith("yolox") && !it.id.startsWith("ppocr") && !it.id.startsWith("nomic-embed-text-onnx") }.all { it.bindable })
+        assertTrue(LocalModels.all.filter { !it.id.startsWith("siglip2") && !it.id.startsWith("smolvlm2") && !it.id.startsWith("yolox") && !it.id.startsWith("ppocr") && !it.id.startsWith("face-") && !it.id.startsWith("nomic-embed-text-onnx") }.all { it.bindable })
     }
 
     @Test fun yoloxTinyIsASingleFileApache2DetectorThatIsNeverBound() {
@@ -102,6 +102,13 @@ class LocalModelsTest {
         for (f in m.files) assertTrue(f.url, f.url.startsWith("https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv3/"))
     }
 
+    @Test fun faceBundleIsTwoPinnedFilesAndNeverBound() {
+        val m = LocalModels.byId("face-yunet-sface")!!
+        assertEquals(false, m.bindable)
+        assertEquals(listOf("face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"), m.files.map { it.file })
+        assertEquals(listOf(232_589L, 38_696_353L), m.files.map { it.bytes })
+        assertEquals(listOf("8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4", "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"), m.files.map { it.sha256 })
+    }
 
     @Test fun smolvlm2IsATwoFileApache2BundleThatIsNeverBound() {
         val m = LocalModels.byId("smolvlm2-500m-q8")!!

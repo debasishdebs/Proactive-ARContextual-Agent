@@ -21,12 +21,13 @@ import java.util.concurrent.TimeUnit
 class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext
-        val vehicleOn = DetectionEngines.vehicleReady(app); val ocrOn = DetectionEngines.ocrReady(app)
-        if (!OnDeviceModels.enabled(app) || (!vehicleOn && !ocrOn)) return Result.success()
+        val vehicleOn = DetectionEngines.vehicleReady(app); val ocrOn = DetectionEngines.ocrReady(app); val faceOn = DetectionEngines.faceReady(app)
+        if (!OnDeviceModels.enabled(app) || (!vehicleOn && !ocrOn && !faceOn)) return Result.success()
         val pipeline = DetectionPipeline(
             detect = { rgb, w, h -> if (vehicleOn) DetectionEngines.vehicle(app).detect(rgb, w, h) else emptyList() },
             ocr = { rgb, w, h -> if (ocrOn) DetectionEngines.ocr(app).read(rgb, w, h) else emptyList() },
             owned = { OwnedVehiclesStore(app).all() },
+            faces = { rgb, w, h -> if (faceOn) DetectionEngines.face(app).faces(rgb, w, h).map { it.box } else emptyList() },
         )
         val db = MemoryGraph.get(app).db
         val frames: suspend (Long, Int) -> List<Pair<Long, com.rokid.context.memory.db.FrameEntity>> = { after, n ->
@@ -35,9 +36,9 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
         // the models that are present AND the registered plates: adding or removing a vehicle restarts the scan so earlier photos can get their ownership result
         val registry = OwnedVehiclesStore(app).all().map { it.type + it.registration }.sorted().hashCode()
-        val signature = "v${if (vehicleOn) 1 else 0}o${if (ocrOn) 1 else 0}r$registry"
+        val signature = "v${if (vehicleOn) 1 else 0}o${if (ocrOn) 1 else 0}f${if (faceOn) 1 else 0}r$registry"
         val runner = DetectionRunner(app, frames, ::decode, pipeline, { OnDeviceModels.enabled(app) && mayRun(app) }, PrefsCursor(app), signature,
-            done = { f -> val id = f.id; val m = db.memoryDao(); System.currentTimeMillis() - f.ts >= RECENT_MS && (!vehicleOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_DETECTOR}_${id}_") > 0) && (!ocrOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_OCR}_${id}_") > 0) },
+            done = { f -> val id = f.id; val m = db.memoryDao(); System.currentTimeMillis() - f.ts >= RECENT_MS && (!vehicleOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_DETECTOR}_${id}_") > 0) && (!ocrOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_OCR}_${id}_") > 0) && (!faceOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_FACE}_${id}_") > 0) },
             idAt = { row -> db.frameDao().idAt(row) },
             selfTest = { runCatching { pipeline.analyse(ByteArray(64 * 64 * 3), 64, 64); true }.getOrDefault(false) })
         val r = runner.runOnce()

@@ -73,6 +73,7 @@ class DetectionRunner(
                         tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_DETECTOR, generic, generation, model = "yolox-tiny", modelVersion = "0.1.1rc0")
                         tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_PLATE, owned, generation, model = "ppocr-v3+plate-rule")
                         tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_OCR, a.text, generation, model = "ppocr-v3")
+                        tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_FACE, a.people, generation, model = "yunet")
                     }
                 } catch (e: DetectionRefused) {
                     return Result(processed, tagged, when (e.reason) { DetectionRefused.Reason.BUSY -> Stop.BUSY; DetectionRefused.Reason.MODEL_MISSING -> Stop.MODELS_MISSING; else -> Stop.NOT_ALLOWED })

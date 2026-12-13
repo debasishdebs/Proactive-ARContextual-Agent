@@ -10,7 +10,7 @@ import com.rokid.context.ai.detect.VehicleBox
 data class OwnedVehicle(val label: String, val type: String, val registration: String)
 
 /** What one photo produced, as tags ready for [DetectionTagWriter]; [vehicles] and [text] come from different producers (detector, OCR). */
-class PhotoAnalysis(val vehicles: List<DetectionTag>, val text: List<DetectionTag>)
+class PhotoAnalysis(val vehicles: List<DetectionTag>, val text: List<DetectionTag>, val people: List<DetectionTag> = emptyList())
 
 /**
  * One photo through the vehicle detector and OCR (v1.3.0 and v1.3.1): every vehicle box is read for a plate INSIDE that box only (so a plate is never credited to a neighbouring car), the verdict for the owner's registered
@@ -21,6 +21,8 @@ class DetectionPipeline(
     private val detect: suspend (rgb: ByteArray, w: Int, h: Int) -> List<VehicleBox>,
     private val ocr: suspend (rgb: ByteArray, w: Int, h: Int) -> List<OcrLine>,
     private val owned: () -> List<OwnedVehicle>,
+    /** v1.4.0: the faces in the photo (counted, never named); the default finds none. */
+    private val faces: suspend (rgb: ByteArray, w: Int, h: Int) -> List<com.rokid.context.ai.detect.FaceBox> = { _, _, _ -> emptyList() },
 ) {
     suspend fun analyse(rgb: ByteArray, w: Int, h: Int): PhotoAnalysis {
         val mine = owned()
@@ -41,7 +43,9 @@ class DetectionPipeline(
             DetectionTags.vehicle(box, best, hit?.let { DetectionTags.Owned(it.label, PlateMatch.normalize(it.registration)) })
         }
         val text = ocr(rgb, w, h).mapNotNull { DetectionTags.ocr(it.text, it.confidence) }
-        return PhotoAnalysis(vehicles, text)
+        // people are COUNTED: faces narrower than 40 px are too small to be reliable and are not counted
+        val people = listOfNotNull(DetectionTags.people(faces(rgb, w, h).count { it.w >= com.rokid.context.ai.detect.FaceThresholds.MIN_FACE_WIDTH_PX }))
+        return PhotoAnalysis(vehicles, text, people)
     }
 
     /** The vehicle box grown by 8 % each side (as the Python spike), as its own RGB image: for the OCR call. */

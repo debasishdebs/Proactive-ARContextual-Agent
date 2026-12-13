@@ -210,6 +210,36 @@ object LocalModels {
             ),
             bindable = false,
         ),
+        // Faces (v1.4, 13 Dec 2026): YuNet detector (MIT) + SFace recogniser (Apache-2.0) from the OpenCV Zoo over ONNX Runtime, used by :services:ai FaceEngine behind the master switch "Use on-device models" and the shared model budget; never bound as
+        // Embeddings. v1.4.0 only COUNTS people; naming needs the owner's enrolment (v1.4.1). Pinned Hugging Face commits opencv/face_detection_yunet@3cc26e7f and opencv/face_recognition_sface@3d708243; sizes and sha256 checked 13 Dec.
+        LocalModel(
+            id = "face-yunet-sface",
+            title = "Faces: YuNet + SFace (counting people, experimental)",
+            file = "face_detection_yunet_2023mar.onnx",
+            url = "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+            sha256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+            bytes = 232_589L,
+            languages = "Images",
+            dims = 0,
+            ramEstimateMb = 120,
+            license = "MIT (detector), Apache-2.0 (recogniser)",
+            note = "Developer only",
+            files = listOf(
+                ModelFile(
+                    file = "face_detection_yunet_2023mar.onnx",
+                    url = "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+                    sha256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+                    bytes = 232_589L,
+                ),
+                ModelFile(
+                    file = "face_recognition_sface_2021dec.onnx",
+                    url = "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec.onnx",
+                    sha256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+                    bytes = 38_696_353L,
+                ),
+            ),
+            bindable = false,
+        ),
     )
 
     fun byId(id: String): LocalModel? = all.firstOrNull { it.id == id }

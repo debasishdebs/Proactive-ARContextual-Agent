@@ -20,6 +20,7 @@ object DetectionTagWriter {
     /** The producers; `source` is part of the memory id and of the model attribution. */
     const val SOURCE_OCR = "ocr"
     const val SOURCE_DETECTOR = "detector"
+    const val SOURCE_FACE = "face"
     /** Ownership results (VERIFIED / PROBABLE plate): a separate producer, so registering a vehicle LATER can still add them to photos whose generic vehicle tag was written earlier (the writer is write-once per source). */
     const val SOURCE_PLATE = "plate"
 

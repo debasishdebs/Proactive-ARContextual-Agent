@@ -32,6 +32,11 @@ class DetectionTagsTest {
         assertEquals("a verdict without a registered vehicle never claims ownership", "A car is in the photo", DetectionTags.vehicle(car, PlateMatch.Verdict.VERIFIED, null).text)
     }
 
+    @Test fun peopleAreCountedNeverNamed() {
+        assertNull(DetectionTags.people(0))
+        assertEquals("1 person is in the photo", DetectionTags.people(1)!!.text)
+        val two = DetectionTags.people(2)!!; assertEquals("2 people are in the photo", two.text); assertEquals("src:face count:2", two.tags); assertEquals(DetectionTags.PERSON, two.type)
+    }
 
     @Test fun tokensAreLowercaseWholeWordsForTargetedSearch() {
         assertEquals("plate:23bh4235a", DetectionTags.token("plate", "23BH4235A"))
