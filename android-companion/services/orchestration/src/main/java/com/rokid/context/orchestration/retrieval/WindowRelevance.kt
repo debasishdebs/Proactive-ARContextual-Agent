@@ -12,6 +12,9 @@ import com.rokid.context.memory.retrieval.ScoredMemory
  *  - LEXICAL: a hit whose text holds a CONTENT term of the question (stop words, the date phrase and one-letter terms do not count).
  *  - SEMANTIC: a hit whose similarity is at least [SEMANTIC_FLOOR] (the retriever's shifted cosine, so 0.675 = cosine 0.35).
  *  - HYBRID: either of the two.
+ *  - v1.6.1 (owner ruling 13 Dec 2026): the lexical check reads every dimension a memory carries, not only its caption: the caption words, the stored TAG words (`cls:car`, `verdict:verified`, `plate:...`)
+ *    and TYPE (VEHICLE, OCR_TEXT, PERSON), plus plain synonyms of the question's words ([GROUPS]: "park" also matches "pillar", "basement"; "car" also matches "SUV", "vehicle"), and "my car / my bike" matches a
+ *    vehicle the owner registered (a VERIFIED or PROBABLE ownership tag). The embedding check above is the fifth dimension.
  *  - A question with no content term at all (only a date: "what happened on 10 Nov?") has nothing to match, so any hit in the window counts.
  */
 object WindowRelevance {
@@ -27,15 +30,38 @@ object WindowRelevance {
         if (result.hits.isEmpty()) return false
         val terms = contentTerms(question, datePhrase)
         if (terms.isEmpty()) return true
-        return result.hits.any { hitRelevant(it, terms, result.modeUsed) }
+        return result.hits.any { hitRelevant(it, terms, result.modeUsed, question) }
     }
 
-    private fun hitRelevant(h: ScoredMemory, terms: List<String>, mode: RetrievalMode): Boolean {
+    private fun hitRelevant(h: ScoredMemory, terms: List<String>, mode: RetrievalMode, question: String): Boolean {
         val semantic = mode != RetrievalMode.LEXICAL && (h.semantic ?: 0.0) >= SEMANTIC_FLOOR
         if (semantic) return true
         if (mode == RetrievalMode.SEMANTIC) return false
-        val words = SearchNormalizer.normalize(h.memory.text).split(' ')
-        return terms.any { t -> words.any { it.startsWith(t) } }
+        // the caption, the tags and the memory type are all words of the memory (tags are stored as `cls:car verdict:verified plate:...`)
+        val owned = ownedVehicleAsked(question)
+        // for "my car" a stranger's vehicle tag must not count, so only the caption words are read; the registered vehicle is matched by its ownership tag below
+        val words = SearchNormalizer.normalize(if (owned) h.memory.text else h.memory.text + " " + h.memory.tags.replace(':', ' ') + " " + h.memory.type).split(' ')
+        if (owned && h.memory.type == "VEHICLE" && (" verdict:verified " in " ${h.memory.tags} " || " verdict:probable " in " ${h.memory.tags} ")) return true
+        return terms.any { t -> groupOf(t).any { g -> words.any { it.startsWith(g) } } }
+    }
+
+    /** Plain synonym groups (editable): a question word matches any word of its group in a memory's caption, tags or type. */
+    internal val GROUPS: List<Set<String>> = listOf(
+        setOf("car", "cars", "suv", "sedan", "hatchback", "vehicle", "van", "jeep", "truck", "nexon"),
+        setOf("scooter", "scooty", "bike", "motorcycle", "motorbike", "activa", "moped"),
+        setOf("park", "parked", "parking", "pillar", "basement", "level", "slot", "bay", "garage", "lot", "floor"),
+        setOf("plate", "number", "registration", "reg"),
+        setOf("person", "people", "someone", "who"),
+    )
+
+    internal fun groupOf(term: String): Set<String> = GROUPS.firstOrNull { g -> g.any { term.startsWith(it) || it.startsWith(term) && term.length >= 4 } } ?: setOf(term)
+
+    private val OWNER = Regex("\\b(my|mine|our|own)\\b")
+    private val VEHICLE_WORDS = GROUPS[0] + GROUPS[1]
+    /** "my car", "where is my scooter parked": the owner means a vehicle they registered. */
+    internal fun ownedVehicleAsked(question: String): Boolean {
+        val q = SearchNormalizer.normalize(question)
+        return OWNER.containsMatchIn(q) && q.split(' ').any { it in VEHICLE_WORDS }
     }
 
     internal fun contentTerms(question: String, datePhrase: String?): List<String> {

@@ -215,4 +215,21 @@ class TimeWindowRulesTest {
         val utc = ZoneId.of("UTC")
         assertEquals("2026-11-16 00:00 .. 2026-11-16 06:34", show(utc, TimeWindowRules.parse("today", now, utc)!!.fromMs) + " .. " + show(utc, TimeWindowRules.parse("today", now, utc)!!.toMs))
     }
+
+    @Test fun sameDayTakesTheWholeCalendarDayOfTheWindowAndNeverMore() {
+        val now = java.time.ZonedDateTime.of(2026, 11, 10, 15, 0, 0, 0, kolkata).toInstant().toEpochMilli()
+        val last2h = TimeWindowRules.parse("in the last 2 hours", now, kolkata)!!
+        val day = TimeWindowRules.sameDay(last2h, now, kolkata)!!
+        assertEquals(java.time.ZonedDateTime.of(2026, 11, 10, 0, 0, 0, 0, kolkata).toInstant().toEpochMilli(), day.fromMs)
+        assertEquals("clipped to now", now, day.toMs)
+        assertEquals("a whole day cannot grow", null, TimeWindowRules.sameDay(TimeWindowRules.parse("yesterday", now, kolkata)!!, now, kolkata))
+    }
+
+    @Test fun aWindowThatCrossesMidnightTakesBothDays() {
+        val now = java.time.ZonedDateTime.of(2026, 11, 10, 0, 30, 0, 0, kolkata).toInstant().toEpochMilli()
+        val last2h = TimeWindowRules.parse("in the last 2 hours", now, kolkata)!!
+        val both = TimeWindowRules.sameDay(last2h, now, kolkata)!!
+        assertEquals(java.time.ZonedDateTime.of(2026, 11, 9, 0, 0, 0, 0, kolkata).toInstant().toEpochMilli(), both.fromMs)
+        assertEquals(now, both.toMs)
+    }
 }
