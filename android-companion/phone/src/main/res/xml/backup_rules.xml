@@ -76,6 +76,7 @@
     <exclude domain="sharedpref" path="fusion_settings.xml" />
     <exclude domain="sharedpref" path="on_device_models.xml" />
     <exclude domain="sharedpref" path="owned_vehicles.xml" />
+    <exclude domain="sharedpref" path="face_names.xml" />
     <exclude domain="sharedpref" path="detection_progress.xml" />
     <exclude domain="sharedpref" path="capture_timing.xml" />
     <!-- Opt-in privacy switch "Send matching photos with questions": off after a restore. -->

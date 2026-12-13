@@ -64,6 +64,8 @@ class BackupRulesTest {
         com.rokid.context.orchestration.forget.OnDeviceModels.PREFS,
         // v1.3: the owner's registered vehicles (personal data) and the detection worker's cursor (derived state): never restored onto another phone.
         com.rokid.context.work.frames.detect.OwnedVehiclesStore.PREFS, "detection_progress",
+        // v1.4.1: the opt-in "Recognise people by name" (biometric matching) is per-device consent: OFF again after a restore.
+        com.rokid.context.work.frames.detect.FaceNames.PREFS,
         // Pause zones: this phone's recent state (see backup_rules.xml).
         "pause_zone_state",
         // Offline map: the saved choice holds a document URI whose read grant does not survive a restore: never restored.

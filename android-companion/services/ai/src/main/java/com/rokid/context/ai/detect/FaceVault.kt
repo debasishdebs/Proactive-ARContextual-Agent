@@ -1,0 +1,28 @@
+package com.rokid.context.ai.detect
+
+/**
+ * One person the owner enrolled (v1.4.1): [templates] are L2-normalised SFace embeddings, one per reference photo, [thumbnail] a small JPEG so the owner can see who is who. Biometric data: never logged
+ * (the [toString] says neither the name nor any number), never a memory.
+ */
+class EnrolledPerson(val id: String, val name: String, val templates: List<FloatArray>, val thumbnail: ByteArray?) {
+    override fun toString() = "EnrolledPerson(templates=${templates.size})"
+}
+
+/**
+ * Where enrolled people live. The encrypted implementation is wired by the app; nothing here decides how they are stored. [wipe] removes every person (Delete all).
+ */
+interface FaceVault {
+    suspend fun people(): List<EnrolledPerson>
+    suspend fun save(person: EnrolledPerson)
+    suspend fun remove(personId: String)
+    suspend fun wipe()
+}
+
+/** A vault that keeps people in memory only: the tests' vault and the app's stand-in until the encrypted store is wired. */
+class InMemoryFaceVault : FaceVault {
+    private val items = LinkedHashMap<String, EnrolledPerson>()
+    override suspend fun people(): List<EnrolledPerson> = synchronized(items) { items.values.toList() }
+    override suspend fun save(person: EnrolledPerson) { synchronized(items) { items[person.id] = person } }
+    override suspend fun remove(personId: String) { synchronized(items) { items.remove(personId) } }
+    override suspend fun wipe() { synchronized(items) { items.clear() } }
+}

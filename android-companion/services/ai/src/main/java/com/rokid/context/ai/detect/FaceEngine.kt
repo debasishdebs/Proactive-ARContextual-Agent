@@ -73,6 +73,24 @@ class FaceEngine(
         } catch (e: BudgetRefused) { throw DetectionRefused(DetectionRefused.Reason.BUSY) }
     }
 
+    /** The template of an image that is already a tight face crop (no detection; the enrolment's fallback when the detector misses). Same gate, budget and refusals as [faces]. */
+    suspend fun embedWhole(rgb: ByteArray, width: Int, height: Int): FloatArray {
+        if (!gate().allowed()) throw DetectionRefused(DetectionRefused.Reason.SWITCHED_OFF)
+        if (!recFile.isFile) throw DetectionRefused(DetectionRefused.Reason.MODEL_MISSING)
+        try {
+            return budget.lease(this) {
+                if (!gate().allowed()) throw DetectionRefused(DetectionRefused.Reason.SWITCHED_OFF)
+                withContext(Dispatchers.Default) {
+                    val r = lock.withLock {
+                        if (!gate().allowed()) throw DetectionRefused(DetectionRefused.Reason.SWITCHED_OFF)
+                        rec ?: recFactory(recFile.path).also { rec = it }
+                    }
+                    FaceDetection.normalize(r.run(FaceDetection.alignCrop(rgb, width, height, FaceDetection.wholeImageLandmarks(width, height))))
+                }
+            }
+        } catch (e: BudgetRefused) { throw DetectionRefused(DetectionRefused.Reason.BUSY) }
+    }
+
     override suspend fun unload() { lock.withLock { det?.close(); rec?.close(); det = null; rec = null } }
 }
 

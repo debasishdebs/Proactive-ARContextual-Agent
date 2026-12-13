@@ -69,6 +69,7 @@
     <exclude domain="sharedpref" path="fusion_settings.xml" />
     <exclude domain="sharedpref" path="on_device_models.xml" />
     <exclude domain="sharedpref" path="owned_vehicles.xml" />
+    <exclude domain="sharedpref" path="face_names.xml" />
     <exclude domain="sharedpref" path="detection_progress.xml" />
         <exclude domain="sharedpref" path="capture_timing.xml" />
         <exclude domain="sharedpref" path="ask_photos.xml" />
@@ -180,6 +181,7 @@
     <exclude domain="sharedpref" path="fusion_settings.xml" />
     <exclude domain="sharedpref" path="on_device_models.xml" />
     <exclude domain="sharedpref" path="owned_vehicles.xml" />
+    <exclude domain="sharedpref" path="face_names.xml" />
     <exclude domain="sharedpref" path="detection_progress.xml" />
         <exclude domain="sharedpref" path="capture_timing.xml" />
         <exclude domain="sharedpref" path="ask_photos.xml" />

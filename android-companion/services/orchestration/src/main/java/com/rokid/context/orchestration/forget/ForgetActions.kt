@@ -58,6 +58,10 @@ object ForgetActions {
     suspend fun forgetFactOutcome(context: Context, memoryId: String, onForgotten: () -> Unit = {}): Outcome =
         run(context, onForgotten, { LoggedScope.FACT }, com.rokid.context.memory.forget.lifecycle.Ref(com.rokid.context.memory.forget.lifecycle.Family.MEMORY, memoryId), target = { emptySet() }) { it.forgetFact(memoryId) } // a fact Forget removes no photo: no pin goes
 
+    /** Several facts at once (v1.4.1: every note that names a removed person), one gated Forget. Photos are never touched and their frames are NOT locked ([lockFrames] false): removing a name must not stop the photo's other tags or a later re-enrolment. */
+    suspend fun forgetFactsOutcome(context: Context, memoryIds: Collection<String>, onForgotten: () -> Unit = {}): Outcome =
+        run(context, onForgotten, { LoggedScope.FACT }, null, target = { emptySet() }) { it.forgetFacts(memoryIds, lockFrames = false) }
+
     suspend fun forgetMomentOutcome(context: Context, frameId: String, onForgotten: () -> Unit = {}): Outcome =
         run(context, onForgotten, { LoggedScope.PHOTO }, com.rokid.context.memory.forget.lifecycle.Ref(com.rokid.context.memory.forget.lifecycle.Family.PHOTO, frameId), target = scopedTarget(context, ForgetTarget.Photo(frameId), ForgetScope.PHOTO), allowedPins = emptySet()) { it.forgetMoment(frameId) } // no dialog names pins here: none is deleted
 

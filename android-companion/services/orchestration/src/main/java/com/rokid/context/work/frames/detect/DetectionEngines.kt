@@ -25,6 +25,8 @@ object DetectionEngines {
 
     fun vehicleReady(context: Context) = file(context, "yolox-tiny-vehicle", 0) != null
     fun faceReady(context: Context) = file(context, "face-yunet-sface", 0) != null
+    /** Naming needs the recogniser as well (the count needs only the detector). */
+    fun faceNamesReady(context: Context) = file(context, "face-yunet-sface", 0) != null && file(context, "face-yunet-sface", 1) != null
     fun ocrReady(context: Context) = file(context, "ppocr-v3-text", 0) != null && file(context, "ppocr-v3-text", 1) != null
 
     fun vehicle(context: Context): VehicleDetector = vehicle ?: synchronized(this) {
@@ -37,6 +39,6 @@ object DetectionEngines {
 
     fun face(context: Context): FaceEngine = face ?: synchronized(this) {
         val dir = LocalModelStore.modelsDir(context)
-        face ?: FaceEngine(file(context, "face-yunet-sface", 0) ?: File(dir, "face_detection_yunet_2023mar.onnx"), File(dir, "face_recognition_sface_2021dec.onnx")).also { face = it }
+        face ?: FaceEngine(file(context, "face-yunet-sface", 0) ?: File(dir, "face_detection_yunet_2023mar.onnx"), file(context, "face-yunet-sface", 1) ?: File(dir, "face_recognition_sface_2021dec.onnx")).also { face = it }
     }
 }

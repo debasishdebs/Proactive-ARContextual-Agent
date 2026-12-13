@@ -90,6 +90,9 @@ object FaceDetection {
         return out
     }
 
+    /** Landmarks that make [alignCrop] sample a whole image (already a tight face crop) as the face: the template points scaled to the image. */
+    fun wholeImageLandmarks(w: Int, h: Int): FloatArray = FloatArray(10) { k -> TEMPLATE[k] * (if (k % 2 == 0) w else h) / 112f }
+
     fun normalize(v: FloatArray): FloatArray { var s = 0.0; for (x in v) s += x * x; val n = (sqrt(s) + 1e-9).toFloat(); return FloatArray(v.size) { v[it] / n } }
 
     fun cosine(a: FloatArray, b: FloatArray): Float { var s = 0f; for (i in a.indices) s += a[i] * b[i]; return s }

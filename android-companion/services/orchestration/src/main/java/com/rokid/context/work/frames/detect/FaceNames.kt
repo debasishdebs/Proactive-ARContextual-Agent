@@ -1,0 +1,62 @@
+package com.rokid.context.work.frames.detect
+
+import android.content.Context
+import com.rokid.context.ai.detect.DetectionTags
+import com.rokid.context.ai.detect.EnrolledPerson
+import com.rokid.context.ai.detect.FaceVault
+import com.rokid.context.ai.detect.InMemoryFaceVault
+import com.rokid.context.memory.MemoryGraph
+import com.rokid.context.orchestration.forget.ForgetActions
+import com.rokid.context.orchestration.forget.OnDeviceModels
+
+/**
+ * "Recognise people by name" (v1.4.1): the one opt-in for faces. OFF by default and OFF when the prefs cannot be read; effective only while the master switch "Use on-device models" is also on. Its own prefs file, excluded from
+ * backup and transfer (a restore never turns biometric matching on). Turning it OFF stops naming at once and keeps the enrolled people until the owner removes them.
+ */
+object FaceNames {
+    const val PREFS = "face_names"
+    private const val KEY = "enabled"
+
+    /** The switch as the owner set it (the Settings screen shows this). */
+    fun switchOn(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false) }.getOrDefault(false)
+    fun setSwitch(context: Context, on: Boolean) { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply() }
+
+    /** Whether names may be matched right now: the switch and the master switch. */
+    fun enabled(context: Context): Boolean = switchOn(context) && OnDeviceModels.enabled(context)
+
+    /** Changes when someone is enrolled or removed (ids and template counts, no names): part of the detection scan signature, so earlier photos are scanned again for the new set. */
+    fun signature(people: List<EnrolledPerson>): String = if (people.isEmpty()) "n0" else "n" + people.map { it.id + ":" + it.templates.size }.sorted().hashCode()
+
+    /** The `person:<slug>` token the tags of [name] carry. */
+    fun token(name: String): String = DetectionTags.token("person", name)
+
+    /**
+     * Removing a person: their vault entry first (matching stops at once), then every note that names them, through the Forget service. The count tag ("2 people in the photo") names nobody and stays.
+     * Returns false when the notes could not all be deleted (the vault entry is gone either way; a later sweep with [sweep] finishes it).
+     */
+    suspend fun removePerson(context: Context, vault: FaceVault, person: EnrolledPerson): Boolean { vault.remove(person.id); return sweep(context, token(person.name)) }
+
+    /** Deletes every PERSON memory carrying [token] (live ones: forgotten rows are already gone). True when none is left. */
+    suspend fun sweep(context: Context, token: String): Boolean {
+        val dao = MemoryGraph.get(context).db.memoryDao()
+        repeat(MAX_ROUNDS) {
+            val ids = dao.tagged(DetectionTags.PERSON, token, Long.MAX_VALUE, "￿", PAGE).map { it.id }
+            if (ids.isEmpty()) return true
+            if (!ForgetActions.forgetFactsOutcome(context, ids).committed) return false
+        }
+        return dao.tagged(DetectionTags.PERSON, token, Long.MAX_VALUE, "￿", 1).isEmpty()
+    }
+
+    private const val PAGE = 200
+    private const val MAX_ROUNDS = 50
+}
+
+/**
+ * The process-wide [FaceVault]. The encrypted store is installed here by the app ([install]); until then people live in memory only (lost on a restart), which is why nothing is persisted by this class.
+ */
+object FaceVaults {
+    @Volatile private var vault: FaceVault? = null
+    fun get(): FaceVault = vault ?: synchronized(this) { vault ?: InMemoryFaceVault().also { vault = it } }
+    fun install(v: FaceVault) { vault = v }
+    internal fun resetForTests() { vault = null }
+}
