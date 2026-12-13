@@ -56,6 +56,8 @@ object ModelPrivacyModel {
     const val PLACE_NEEDS_MODEL = "Place Guide: needs an on-device model. None is available yet, so matching is paused."
     const val ON_DEVICE_TITLE = "Use on-device models"
     const val ON_DEVICE_NOTE = "Lets the phone run its own vision and language models (offline place guesses, object detection). They use more memory while they run and are unloaded when idle. Off by default; search and indexing are not affected."
+    const val VEHICLES_NOTE = "Registered vehicles are checked against number plates read in your photos: a match says \"your car\", a near match says \"probably your car\". The list stays on this phone and out of app backups. A match becomes a photo note like any other: with Automatic model privacy, Ask may send it to your configured model. Needs \"Use on-device models\"."
+    const val VEHICLE_INVALID = "Enter a name and a plate of 4 to 12 letters and digits (already added plates are refused)."
     const val DOWNLOAD_NOTE = "Downloading an on-device model still uses the internet once; nothing of yours is sent."
 
     /** One line about Place Guide under Offline only; null when there is nothing to say. */
@@ -106,17 +108,20 @@ class AndroidModelPrivacyControl(
 @Composable
 fun ModelPrivacyRoute(
     control: ModelPrivacyControl, back: () -> Unit, onDeviceModels: Boolean = false, onOnDeviceModels: (Boolean) -> Unit = {},
+    vehicles: List<VehicleRow> = emptyList(), onAddVehicle: (String, String, String) -> Boolean = { _, _, _ -> false }, onRemoveVehicle: (Int) -> Unit = {},
 ) {
     val state by control.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { control.refresh() }
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidModelPrivacyControl)?.close() } }
     var on by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(onDeviceModels) }
-    ModelPrivacyScreen(state, back, control::setMode, onDeviceModels = on) { v -> on = v; onOnDeviceModels(v) }
+    ModelPrivacyScreen(state, back, control::setMode, vehicles, onAddVehicle, onRemoveVehicle, on) { v -> on = v; onOnDeviceModels(v) }
 }
 
 @Composable
 fun ModelPrivacyScreen(
     state: ModelPrivacyUiState, back: () -> Unit, onMode: (ModelPrivacy) -> Unit,
+    /** v1.3.1: the owner's registered vehicles (label, kind, plate), the add form's callback (true = accepted) and remove. */
+    vehicles: List<VehicleRow> = emptyList(), onAddVehicle: (label: String, kind: String, plate: String) -> Boolean = { _, _, _ -> false }, onRemoveVehicle: (Int) -> Unit = {},
     onDeviceModels: Boolean = false, onOnDeviceModels: (Boolean) -> Unit = {},
 ) {
     SettingsPage(ModelPrivacyModel.TITLE, back, tag = "model_privacy_settings") {
@@ -141,5 +146,29 @@ fun ModelPrivacyScreen(
                 com.rokid.context.phone.ui.settings.SwitchRow(ModelPrivacyModel.ON_DEVICE_TITLE, ModelPrivacyModel.ON_DEVICE_NOTE, onDeviceModels, onOnDeviceModels, tag = "on_device_models_switch")
             }
         }
+        item { MyVehiclesCard(vehicles, onAddVehicle, onRemoveVehicle) }
+    }
+}
+
+/** One registered vehicle as the screen shows it. */
+data class VehicleRow(val label: String, val kind: String, val plate: String)
+
+/** v1.3.1 "My vehicles": the plates the on-device vision checks against. A scooter or bike is a "motorcycle". Stays on this phone and is never part of a backup. */
+@Composable
+fun MyVehiclesCard(vehicles: List<VehicleRow>, onAdd: (String, String, String) -> Boolean, onRemove: (Int) -> Unit) {
+    var label by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    var plate by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    var kind by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var error by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    SettingsCard {
+        androidx.compose.material3.Text("My vehicles", style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+        NoticeText(ModelPrivacyModel.VEHICLES_NOTE, tag = "my_vehicles_note")
+        vehicles.forEachIndexed { i, v ->
+            com.rokid.context.phone.ui.settings.SecondaryAction("${v.label} (${if (v.kind == "motorcycle") "scooter or bike" else "car"}) ${v.plate}: remove", { onRemove(i) }, tag = "my_vehicle_remove_$i")
+        }
+        com.rokid.context.phone.ui.settings.TextFieldRow("Name", label, { label = it; error = false }, tag = "my_vehicle_name", placeholder = "Tata Nexon")
+        ChoiceRow("Kind", listOf("Car", "Scooter or bike"), kind, { kind = it }, tag = "my_vehicle_kind")
+        com.rokid.context.phone.ui.settings.TextFieldRow("Number plate", plate, { plate = it; error = false }, tag = "my_vehicle_plate", placeholder = "23 BH 4235 A", isError = error, supporting = if (error) ModelPrivacyModel.VEHICLE_INVALID else null)
+        com.rokid.context.phone.ui.settings.PrimaryAction("Add vehicle", { if (onAdd(label, if (kind == 1) "motorcycle" else "car", plate)) { label = ""; plate = ""; error = false } else error = true }, tag = "my_vehicle_add")
     }
 }

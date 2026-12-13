@@ -465,11 +465,15 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
     }
     composable(Routes.SETTINGS_MODEL_PRIVACY) {
         val app = LocalContext.current.applicationContext
+        var vehicleRows by remember { mutableStateOf(reloadVehicles(app)) }
         com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(
             remember { com.rokid.context.phone.ui.settings.modelprivacy.AndroidModelPrivacyControl(app) }, back,
             onDeviceModels = remember { com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app) },
+            vehicles = vehicleRows, onAddVehicle = { l, k, pl -> val ok = com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(com.rokid.context.work.frames.detect.OwnedVehicle(l, k, pl)); if (ok) vehicleRows = reloadVehicles(app); ok },
+            onRemoveVehicle = { i -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i); vehicleRows = reloadVehicles(app) },
             onOnDeviceModels = { on ->
                 com.rokid.context.orchestration.forget.OnDeviceModels.setEnabled(app, on)
+                if (on) runCatching { com.rokid.context.work.frames.detect.DetectionWorker.ensureScheduled(app) }
                 if (!on) {
                     com.rokid.context.phone.vision.OfflineCaptionerHolder.releaseIfCreated() // a resident model goes now; work in flight finishes first
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { runCatching { com.rokid.context.ai.budget.ModelBudgets.shared.trim() } } // detectors, OCR and the rest unload too (a model in use unloads when its call ends)
@@ -524,3 +528,6 @@ private fun rememberIsChangingConfigurations(): () -> Boolean {
     val activity = ctx as? android.app.Activity
     return { activity?.isChangingConfigurations == true }
 }
+
+private fun reloadVehicles(app: android.content.Context): List<com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow> =
+    com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).all().map { com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow(it.label, it.type, it.registration) }

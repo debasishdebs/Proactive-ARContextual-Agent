@@ -8,6 +8,11 @@ import androidx.room.Upsert
 
 @Dao
 interface FrameDao {
+    /** A frame's id with its insertion order: the detection worker reads by insertion order, so a frame whose capture time is older than the cursor (a late upload) or ties with it is still visited. */
+    @Query("SELECT id FROM frame WHERE rowid = :row") suspend fun idAt(row: Long): String?
+    class RowRef(val id: String, val rid: Long)
+    @Query("SELECT id AS id, rowid AS rid FROM frame WHERE rowid > :afterRow ORDER BY rowid ASC LIMIT :limit") suspend fun afterRow(afterRow: Long, limit: Int): List<RowRef>
+
     /** Returns the new rowid, or -1 when a frame with this id already exists. */
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertIgnore(frame: FrameEntity): Long
     @Query("SELECT * FROM frame ORDER BY ts DESC LIMIT :limit") suspend fun recent(limit: Int): List<FrameEntity>
@@ -25,6 +30,25 @@ interface MemoryDao {
     /** Upsert (update in place) so FTS content-sync UPDATE triggers fire; REPLACE would orphan the old FTS docid. */
     @Upsert suspend fun insert(memory: MemoryEntity)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertIgnore(memory: MemoryEntity): Long
+    /**
+     * Targeted search (structured tags, Phase A, design Revision 7): the VISIBLE memories of one tag type (`OCR_TEXT`, `VEHICLE`, `PERSON`) whose space-separated `tags` hold [token] as a WHOLE token (`person:priya`, `plate:23BH4235A`),
+     * newest first, keyset-paged by `(createdAt, id)` (start with `beforeAt = Long.MAX_VALUE, beforeId = ""` upper bound sentinel `"\uFFFF"`). `instr` on the padded column, not LIKE, so `_` and `%` in a token are not wildcards.
+     * The same visibility rule as export ([ProvenanceSql.LIVE_DERIVED]): forgotten, invalidated, hidden, orphaned and stale-derived memories are never returned.
+     */
+    @Query(
+        "SELECT m.* FROM memory m WHERE m.type = :type AND instr(' ' || m.tags || ' ', ' ' || :token || ' ') > 0 AND ${ProvenanceSql.LIVE_DERIVED} " +
+            "AND (m.createdAt < :beforeAt OR (m.createdAt = :beforeAt AND m.id < :beforeId)) ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit",
+    )
+    suspend fun tagged(type: String, token: String, beforeAt: Long, beforeId: String, limit: Int): List<MemoryEntity>
+
+    @Query("SELECT COUNT(*) FROM memory WHERE id = :id") suspend fun exists(id: String): Int
+
+    /** Rows whose id starts with [prefix] (no wildcard characters: a plain substring compare), for write-once checks. */
+    @Query("SELECT COUNT(*) FROM memory WHERE substr(id, 1, length(:prefix)) = :prefix") suspend fun existsWithPrefix(prefix: String): Int
+
+    /** Rows of ONE frame whose id starts with [prefix]: the frame is constrained too, so `f1_alt`'s rows never count for `f1`. */
+    @Query("SELECT COUNT(*) FROM memory WHERE frameId = :frameId AND substr(id, 1, length(:prefix)) = :prefix") suspend fun existsFor(frameId: String, prefix: String): Int
+
     @Query("SELECT * FROM memory ORDER BY createdAt DESC LIMIT :limit") suspend fun recent(limit: Int): List<MemoryEntity>
     /** The newest [limit] memories created at or before [notAfterMs]: the bound comes before the limit (S34). */
     @Query("SELECT * FROM memory WHERE createdAt <= :notAfterMs ORDER BY createdAt DESC LIMIT :limit") suspend fun recentUntil(limit: Int, notAfterMs: Long): List<MemoryEntity>

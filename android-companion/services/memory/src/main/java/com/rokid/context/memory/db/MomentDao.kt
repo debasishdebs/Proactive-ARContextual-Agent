@@ -9,6 +9,10 @@ import androidx.room.Transaction
 /** Moment projection, tombstones, the cleanup outbox and the authoritative-store discovery queries of Moment Forget. Callers chunk every list at 500. */
 @Dao
 abstract class MomentDao : DerivedStaleDao() {
+    /** The Moments that hold any of these memories (as a MEMORY or a SUMMARY part: derived tag memories are SUMMARY parts), each once, newest Moment first: the second half of a targeted tag search (structured tags, Phase A). */
+    @Query("SELECT DISTINCT p.momentId FROM moment_part p WHERE p.kind IN ('MEMORY', 'SUMMARY') AND p.refId IN (:memoryIds) ORDER BY p.momentId DESC")
+    abstract suspend fun momentIdsHolding(memoryIds: List<String>): List<String>
+
     // --- projection ---
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun upsertMoment(m: MomentEntity)
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun insertParts(p: List<MomentPartEntity>)

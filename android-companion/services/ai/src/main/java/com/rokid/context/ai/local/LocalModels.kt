@@ -164,6 +164,52 @@ object LocalModels {
             ),
             bindable = false,
         ),
+        // Vehicle detector (v1.3.0, 13 Dec 2026): YOLOX-tiny (Apache-2.0) over ONNX Runtime, used by :services:ai VehicleDetector behind the master switch "Use on-device models" and the shared model budget; never bound as Embeddings.
+        // Pinned to the Hugging Face commit a124b32c of hr16/yolox-onnx (Apache-2.0); the file is byte-identical to the official Megvii YOLOX 0.1.1rc0 release (same 20,219,662 bytes and sha256, checked 13 Dec). Contract: PCA-experiments/data/detector-contract.md.
+        LocalModel(
+            id = "yolox-tiny-vehicle",
+            title = "YOLOX tiny (vehicle detection, experimental)",
+            file = "yolox_tiny.onnx",
+            url = "https://huggingface.co/hr16/yolox-onnx/resolve/a124b32c3b7c5cebda1c7cd96178f0f9d2050125/yolox_tiny.onnx",
+            sha256 = "427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7",
+            bytes = 20_219_662L,
+            languages = "Images",
+            dims = 0,
+            ramEstimateMb = 150,
+            license = "Apache-2.0",
+            note = "Developer only",
+            bindable = false,
+        ),
+        // Text reading (v1.3.1, 13 Dec 2026): PaddleOCR PP-OCRv3 detector + recogniser (Apache-2.0) over ONNX Runtime, used by :services:ai OcrEngine behind the master switch "Use on-device models" and the shared model budget;
+        // never bound as Embeddings. The recogniser carries its character list in its ONNX metadata. Pinned to the Hugging Face commit 1cfba2e9 of SWHL/RapidOCR; sizes and sha256 match the rapidocr-onnxruntime copies tested 13 Dec.
+        LocalModel(
+            id = "ppocr-v3-text",
+            title = "PP-OCRv3 text reading (plates, signs, numbers, experimental)",
+            file = "ch_PP-OCRv3_det_infer.onnx",
+            url = "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv3/ch_PP-OCRv3_det_infer.onnx",
+            sha256 = "3439588c030faea393a54515f51e983d8e155b19a2e8aba7891934c1cf0de526",
+            bytes = 2_432_880L,
+            languages = "Images",
+            dims = 0,
+            ramEstimateMb = 200,
+            license = "Apache-2.0",
+            note = "Developer only",
+            files = listOf(
+                ModelFile(
+                    file = "ch_PP-OCRv3_det_infer.onnx",
+                    url = "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv3/ch_PP-OCRv3_det_infer.onnx",
+                    sha256 = "3439588c030faea393a54515f51e983d8e155b19a2e8aba7891934c1cf0de526",
+                    bytes = 2_432_880L,
+                ),
+                ModelFile(
+                    file = "ch_PP-OCRv3_rec_infer.onnx",
+                    url = "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv3/ch_PP-OCRv3_rec_infer.onnx",
+                    sha256 = "897a3ededb38fee0dae2c1ccee38241f37df202c9509e3abca02e9217c5ee615",
+                    bytes = 10_690_752L,
+                ),
+            ),
+            bindable = false,
+        ),
     )
 
     fun byId(id: String): LocalModel? = all.firstOrNull { it.id == id }

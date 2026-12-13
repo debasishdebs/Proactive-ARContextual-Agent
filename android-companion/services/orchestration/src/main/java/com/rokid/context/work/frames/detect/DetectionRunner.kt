@@ -1,0 +1,93 @@
+package com.rokid.context.work.frames.detect
+
+import android.content.Context
+import com.rokid.context.ai.detect.DetectionRefused
+import com.rokid.context.memory.db.FrameEntity
+import com.rokid.context.orchestration.MemoryWipe
+
+/** A decoded photo: R,G,B bytes. */
+class Rgb(val bytes: ByteArray, val w: Int, val h: Int)
+
+/**
+ * Where the worker stopped reading frames: the insertion order (row id) of the last frame it handled, the SIGNATURE of the models that were available (a model arriving later resets the cursor, so frames handled without it
+ * are visited again: the write-once tags make that safe), and how often one frame failed.
+ */
+interface DetectionCursor {
+    fun get(): Long
+    fun set(row: Long)
+    fun signature(): String
+    fun reset(signature: String)
+    /** Counts one failure of [frameId] and returns how many it has had. */
+    fun failed(frameId: String): Int
+    fun clearFailures(frameId: String)
+    /** The frame id seen at the cursor's row: when the row now holds another frame (a deleted tail whose rowid was reused, Delete all) the cursor is stale and the run starts over. */
+    fun lastId(): String
+    fun setLast(row: Long, id: String)
+}
+
+/**
+ * One batch of the detection work (v1.3.0/v1.3.1): the next kept frames in time order are decoded, analysed by the [DetectionPipeline] (vehicles, plates, scene text) and tagged by the [DetectionTagWriter], each frame fenced
+ * by the wipe generation captured BEFORE its photo is read. The cursor moves past a frame once it was handled (tagged, or found to have nothing, or its file is gone); a frame the pipeline could not run (switch off, models busy or
+ * missing) stops the batch WITHOUT moving the cursor so it is tried again. Nothing is logged but counts.
+ */
+class DetectionRunner(
+    private val context: Context,
+    private val frames: suspend (afterRow: Long, limit: Int) -> List<Pair<Long, FrameEntity>>,
+    private val decode: (path: String) -> Rgb?,
+    private val pipeline: DetectionPipeline,
+    private val allowed: () -> Boolean,
+    private val cursor: DetectionCursor,
+    private val signature: String = "",
+    /** True when every active producer already tagged this frame (its rows exist): the frame is passed without running a model. */
+    private val done: suspend (frame: FrameEntity) -> Boolean = { false },
+    /** The id of the frame stored at insertion position [row], or null. */
+    private val idAt: suspend (row: Long) -> String? = { null },
+    /** True when the models work: a tiny synthetic photo goes through the pipeline. Asked after a FIRST-frame failure to tell a bad frame from a model-wide failure. */
+    private val selfTest: suspend () -> Boolean = { true },
+) {
+    enum class Stop { DONE, NOT_ALLOWED, BUSY, MODELS_MISSING, FAILED }
+    class Result(val processed: Int, val tagged: Int, val stop: Stop)
+
+    suspend fun runOnce(limit: Int = 8): Result {
+        var processed = 0; var tagged = 0; var analysed = 0
+        val startGeneration = MemoryWipe.generation.get()
+        if (cursor.signature() != signature) cursor.reset(signature)
+        // a cursor whose row now holds another frame is stale (Delete all restarted the table, or the last row was deleted and its position reused): start over; frames already tagged are passed without running a model
+        if (cursor.get() > 0 && cursor.lastId().isNotEmpty() && idAt(cursor.get()) != cursor.lastId()) cursor.reset(signature)
+        while (analysed < limit) {
+            val batch = frames(cursor.get(), BATCH)
+            if (batch.isEmpty()) return Result(processed, tagged, Stop.DONE)
+            for ((row, f) in batch) {
+                // a Delete all while this run was working restarted the table: the cursor no longer means anything, start over next time
+                if (com.rokid.context.provenance.ProvenanceGate.forGraph(com.rokid.context.memory.MemoryGraph.get(context)).check(emptyList<String>(), startGeneration) is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied) { cursor.reset(signature); return Result(processed, tagged, Stop.DONE) }   // the gate's wipe check
+                if (analysed >= limit) return Result(processed, tagged, Stop.DONE)
+                if (!allowed()) return Result(processed, tagged, Stop.NOT_ALLOWED)
+                if (done(f)) { cursor.set(row); cursor.setLast(row, f.id); processed++; continue }      // nothing to do: not an analysed frame
+                analysed++
+                val generation = MemoryWipe.generation.get()             // BEFORE the photo is read
+                try {
+                    val rgb = decode(f.path)
+                    if (rgb != null) {
+                        val a = pipeline.analyse(rgb.bytes, rgb.w, rgb.h)
+                        val (owned, generic) = a.vehicles.partition { "verdict:verified" in it.tags.split(' ') || "verdict:probable" in it.tags.split(' ') }
+                        tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_DETECTOR, generic, generation, model = "yolox-tiny", modelVersion = "0.1.1rc0")
+                        tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_PLATE, owned, generation, model = "ppocr-v3+plate-rule")
+                        tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_OCR, a.text, generation, model = "ppocr-v3")
+                    }
+                } catch (e: DetectionRefused) {
+                    return Result(processed, tagged, when (e.reason) { DetectionRefused.Reason.BUSY -> Stop.BUSY; DetectionRefused.Reason.MODEL_MISSING -> Stop.MODELS_MISSING; else -> Stop.NOT_ALLOWED })
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                } catch (e: Throwable) {
+                    // A failure counts against THIS frame, and a frame that keeps failing is given up after [MAX_FAILURES], only when the models are known to work. Nothing about the content is logged.
+                    // After a success in this run the models are proven; a FIRST-frame failure is told apart by a synthetic self-test (it fails too = model-wide: nothing is counted and the queue waits for the model).
+                    val modelsWork = processed > 0 || selfTest()
+                    if (!modelsWork || cursor.failed(f.id) < MAX_FAILURES) return Result(processed, tagged, Stop.FAILED)
+                }
+                cursor.clearFailures(f.id); cursor.set(row); cursor.setLast(row, f.id); processed++
+            }
+        }
+        return Result(processed, tagged, Stop.DONE)
+    }
+
+    companion object { const val MAX_FAILURES = 3; private const val BATCH = 100 }
+}

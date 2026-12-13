@@ -29,6 +29,8 @@ class ContextApp : Application() {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
             while (true) { kotlinx.coroutines.delay(30_000); runCatching { com.rokid.context.ai.budget.ModelBudgets.shared.sweepIdle() } }
         }
+        // v1.3: the detection worker (vehicles, plates, scene text) is scheduled; it does nothing while "Use on-device models" is off.
+        runCatching { com.rokid.context.work.frames.detect.DetectionWorker.ensureScheduled(this) }
         // Fix wave I5: stamp the process start before any worker can claim a frame (the start release spares newer claims).
         com.rokid.context.work.frames.ProcessStart.wallMs
         EnvDefaults.init(

@@ -11,6 +11,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.rokid.context.core.net.ModelPrivacy
 import com.rokid.context.core.net.ResolveReason
 import com.rokid.context.core.ui.theme.PcTheme
+import com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow
 import com.rokid.context.phone.ui.settings.SettingsRootScreen
 import com.rokid.context.phone.ui.settings.SettingsRootUiState
 import com.rokid.context.phone.ui.shell.Routes
@@ -111,4 +112,15 @@ class ModelPrivacyScreenTest {
         compose.onNodeWithTag("model_privacy_reset").assertDoesNotExist()
     }
 
+    /** v1.3.1 "My vehicles": the card lists registered vehicles, refuses an invalid entry with a message, and reports an accepted add and a remove. */
+    @Test fun myVehiclesListsAddsAndRemoves() {
+        var added: Triple<String, String, String>? = null; var removed = -1; var accept = false
+        compose.setContent { PcTheme { ModelPrivacyScreen(ModelPrivacyUiState(), {}, {}, vehicles = listOf(VehicleRow("Tata Nexon", "car", "23BH4235A")), onAddVehicle = { l, k, p -> added = Triple(l, k, p); accept }, onRemoveVehicle = { removed = it }) } }
+        compose.onNodeWithTag("model_privacy_settings").performScrollToNode(androidx.compose.ui.test.hasTestTag("my_vehicle_add"))   // the card is below the fold of the lazy list
+        compose.onNodeWithTag("my_vehicles_note").assertExists()
+        compose.onNodeWithTag("my_vehicle_remove_0").assertExists(); compose.onNodeWithText("Tata Nexon (car) 23BH4235A: remove").assertExists()
+        compose.onNodeWithTag("my_vehicle_add").performClick()                       // refused: the form shows its error
+        assertEquals(Triple("", "car", ""), added); compose.onNodeWithText(ModelPrivacyModel.VEHICLE_INVALID).assertExists()
+        compose.onNodeWithTag("my_vehicle_remove_0").performClick(); assertEquals(0, removed)
+    }
 }

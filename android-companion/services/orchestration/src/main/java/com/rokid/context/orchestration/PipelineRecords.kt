@@ -137,6 +137,8 @@ object PipelineRecords {
         imageDelivered: Boolean? = null,
         /** v18 WP11a: the model that wrote [text] (null = not known: no attribution row, and an older row of this id is removed). Stored in this transaction. */
         attribution: com.rokid.context.memory.db.ModelAttribution? = null,
+        /** The source photo must still exist (its `frame` row or its kept `frame_meta`) inside the commit transaction, not merely be un-tombstoned: a writer that read the photo before a Delete all must not land after it (detection tags). */
+        requirePhotoPresent: Boolean = false,
     ): Boolean {
         val g = graph(context)
         // Review I1: the Delete-all check and the insert share one transaction, and Delete all bumps the generation
@@ -145,7 +147,7 @@ object PipelineRecords {
             // The provenance gate (one rule set for every text derived from a photo): wipe generation, tombstoned frames, forgotten source memories, in this transaction.
             val fence = (fenceFrameIds + listOfNotNull(frameId)).distinct()
             val sources = sourceIds.distinct()
-            when (val v = com.rokid.context.provenance.ProvenanceGate.forGraph(g).check(com.rokid.context.model.PayloadSources.stored(fence, sources), generation)) {
+            when (val v = com.rokid.context.provenance.ProvenanceGate.forGraph(g).check(com.rokid.context.model.PayloadSources.stored(fence, sources), generation, requirePresent = requirePhotoPresent)) {
                 is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied -> {
                     when (v.reason) {
                         com.rokid.context.provenance.ProvenanceGate.Reason.WIPED -> PcLog.i(TAG, "fact dropped: Delete all ran since this job started")
