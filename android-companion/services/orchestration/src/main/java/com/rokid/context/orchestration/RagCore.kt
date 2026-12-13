@@ -363,9 +363,9 @@ class RagCore(
         var rankedHits: List<com.rokid.context.memory.retrieval.ScoredMemory>? = null
         val reranked: List<MemoryEntity>? = if (usable && decision == null) {
             val win = steps[step]
-            val imgs = imagesFor(win); val frames = imgs.map { it.frameId }.toSet()
+            val imgs = imagesFor(win); val frames = imgs.map { it.frameId }.distinct()
             val have = r!!.hits.mapNotNull { it.memory.frameId }.toSet()
-            val extra = if (frames.isEmpty()) emptyList() else memory.db.memoryDao().forFrames((frames - have).toList(), IMAGE_EXTRA_MAX).filter { it.reviewState == ReviewState.OK }
+            val extra = if (frames.isEmpty()) emptyList() else memory.db.memoryDao().forFrames(frames.filter { it !in have }, IMAGE_EXTRA_MAX).filter { it.reviewState == ReviewState.OK }
                 .map { com.rokid.context.memory.retrieval.ScoredMemory(it, null, null, 0.0, 0.0) }
             val all = r.hits + extra
             val times = eventTimes(all.map { it.memory })
@@ -386,7 +386,7 @@ class RagCore(
     }
 
     /**
-     * v1.6.3: the IMAGE embedding as a recall gate. A text-to-image search over the phone's own image vectors, filtered by the image floor ([AskPhotoPolicy.MIN_SCORE]) and capped at [IMAGE_RECALL_MAX]. This is a LOCAL search that returns frame ids and
+     * v1.6.3: the IMAGE embedding as a recall gate. A text-to-image search over the phone's own image vectors, the nearest [IMAGE_RECALL_MAX] photos with NO absolute floor (v1.6.4: cosines are embedder-specific and the replay showed a fixed floor never fires for Nomic; the rank step is scale-free). This is a LOCAL search that returns frame ids and
      * scores only, never image bytes, so it does not depend on the "send photos" switch ([photosAllowed], which still guards sending an image to the answer model). Forgotten frames are dropped when their memories are fenced.
      */
     private suspend fun searchImages(q: String, nowMs: Long, notAfterMs: Long?, notBeforeMs: Long?): List<PhotoHit> = try {
@@ -395,7 +395,7 @@ class RagCore(
             notAfterMs != null -> photosAsOf(q, notAfterMs)
             else -> photos(q, nowMs)
         }
-        raw.filter { it.score.isFinite() && it.score >= AskPhotoPolicy.MIN_SCORE }.sortedByDescending { it.score }.take(IMAGE_RECALL_MAX)
+        raw.filter { it.score.isFinite() }.sortedByDescending { it.score }.take(IMAGE_RECALL_MAX)
     } catch (c: CancellationException) { throw c } catch (e: Exception) {
         PcLog.i(TAG, "image recall failed (${e.javaClass.simpleName})"); emptyList()
     }
@@ -563,8 +563,11 @@ class RagCore(
             "frame=${m.frameId ?: "none"} · ${AskText.clip(AskText.collapse(m.text), MAX_MEMORY_CHARS)}"
 
     companion object {
-        /** Some recalled photo is at or above the image floor ([AskPhotoPolicy.MIN_SCORE], provisional, to be calibrated on the owner's photos); the image scan always returns its nearest photos, so presence alone proves nothing. */
-        internal fun imageRelevant(hits: List<PhotoHit>, floor: Double = AskPhotoPolicy.MIN_SCORE): Boolean = hits.any { it.score.isFinite() && it.score >= floor }
+        /**
+         * Some recalled photo is at or above [AskPhotoPolicy.IMAGE_MATCH_FLOOR]; the image scan always returns its nearest photos, so presence alone proves nothing. The floor is calibrated for SigLIP 2 (Mac replay on the owner's
+         * photos: relevant mean 0.105, others 99th percentile 0.121); Nomic text-to-image did not separate (relevant 0.004, others 0.009), so with Nomic this decision rarely fires and the window decision rests on the other dimensions.
+         */
+        internal fun imageRelevant(hits: List<PhotoHit>, floor: Double = AskPhotoPolicy.IMAGE_MATCH_FLOOR): Boolean = hits.any { it.score.isFinite() && it.score >= floor }
 
 
     /** T10: [first] with the hits of the own-language word search added, alternating by rank (first's best, probe's best, ...), no memory twice, at most [topK]. R12: the probe's `fused`/`score` are scaled so its best equals first's best (one scale, so the relevance floor of `OrderRules.relevant` is the single-query one); the raw lexical/semantic stay. */

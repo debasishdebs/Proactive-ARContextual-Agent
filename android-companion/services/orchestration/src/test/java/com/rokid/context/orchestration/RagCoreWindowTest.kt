@@ -148,7 +148,7 @@ class RagCoreWindowTest {
     @Test fun anImageHitNeedsTheFloorBecauseTheScanAlwaysReturnsItsNearestPhotos() {
         fun hit(score: Double) = com.rokid.context.work.frames.recall.PhotoHit("f", com.rokid.context.work.frames.recall.PhotoSource.IMAGE, score, 1L, 1L, true, false, null, null, null)
         assertTrue(RagCore.imageRelevant(listOf(hit(0.05), hit(0.31))))
-        assertFalse(RagCore.imageRelevant(listOf(hit(0.05), hit(0.14))))
+        assertFalse(RagCore.imageRelevant(listOf(hit(0.05), hit(0.12))))
         assertFalse(RagCore.imageRelevant(emptyList()))
     }
 }

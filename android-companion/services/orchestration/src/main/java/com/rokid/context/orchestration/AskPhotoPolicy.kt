@@ -20,6 +20,8 @@ object AskPhotoPolicy {
 
     /** Provisional minimum Nomic text-to-image cosine of a photo to be used at all (to be calibrated on device). */
     const val MIN_SCORE = 0.22
+    /** v1.6.4: the cosine at which a text-to-image hit counts as "this window holds a matching photo" (window decision only). Calibrated on the owner's photos for SigLIP 2 base p16-224; not meaningful for Nomic. */
+    const val IMAGE_MATCH_FLOOR = 0.13
     /** Provisional: a photo must be within this of the top hit (to be calibrated on device). */
     const val MARGIN = 0.05
     /** At most this many photos per ask. */
