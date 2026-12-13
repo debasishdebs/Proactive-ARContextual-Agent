@@ -38,7 +38,7 @@ class FlowPlanTest {
         val p = DefaultPipelines.datedQuery()
         assertEquals(emptyList<String>(), PipelineValidator.validate(p))
         val c = plan(p)
-        assertEquals(WindowSpec(rules = true, llmFallback = false, widen = "DAY_THEN_ALL"), c.window)
+        assertEquals(WindowSpec(rules = true, llmFallback = false, widen = "SAME_DAY"), c.window)
         val o = c.order!!
         assertEquals(listOf("stayed up", "awake", "go to bed", "went to bed", "went to sleep"), o.words["night"])
         assertEquals(listOf("previous", "the time before", "before that"), o.words["previous"])
@@ -53,7 +53,7 @@ class FlowPlanTest {
         val p = DefaultPipelines.datedQuery()
         val w = with(p, "window", buildJsonObject { put("rules", false); put("llmFallback", true); put("widen", "DAY") })
         assertEquals(WindowSpec(false, true, "DAY"), plan(w).window)
-        assertEquals(listOf("node window: widen must be one of NONE, DAY, DAY_THEN_ALL"), PipelineValidator.validate(with(p, "window", buildJsonObject { put("widen", "WEEK") })))
+        assertEquals(listOf("node window: widen must be one of NONE, DAY, SAME_DAY, DAY_THEN_ALL"), PipelineValidator.validate(with(p, "window", buildJsonObject { put("widen", "WEEK") })))
         val o = with(p, "order", buildJsonObject { put("latestWords", "newest, most recent"); put("countWords", ""); put("perDay", 3); put("relevanceFloor", 0.7) })
         assertEquals(listOf("newest", "most recent"), plan(o).order!!.words["latest"]); assertEquals(emptyList<String>(), plan(o).order!!.words["count"]!!)
         assertEquals(3, plan(o).order!!.perDay); assertEquals(0.7, plan(o).order!!.relevanceFloor, 0.0)

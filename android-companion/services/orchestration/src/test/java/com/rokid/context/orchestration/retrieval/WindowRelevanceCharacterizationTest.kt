@@ -12,32 +12,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * v1.6.3 (the "last 2 hours" Ask bug), CHARACTERIZATION ONLY: these tests pin what the relevance rule does today so a fix is a deliberate, reviewed change. The owner's report: a question with a short window ("last 2 hours")
- * returned memories from outside it. The mechanism, shown here: the window's memories are judged by CONTENT TERMS of the question; a memory that answers the question in other words (the parked-car mark says "gray Tata SUV,
- * pillar E 91", the question says "park my car") holds no content term, so the window is called "not relevant" and the retrieval widens to the day and then to everything, dropping the 2-hour constraint. Proposed fixes (need
- * the owner's ruling): (a) an explicit window shorter than a day never widens past DAY and says so; (b) marks inside the window always count as relevant; (c) expand "park/parked/car" to the vocabulary of the stored text.
+ * v1.6.1 (the "last 2 hours" Ask bug, owner ruling 13 Dec 2026): a window is relevant when a hit matches the question on ANY dimension (caption words, tags, memory type, synonyms, the registered vehicle, embedding),
+ * so the parked-car mark ("gray Tata SUV at pillar E 91") keeps the 2-hour window instead of widening to the whole history. Before the fix this file pinned the bug itself: that memory was judged "not relevant".
  */
 class WindowRelevanceCharacterizationTest {
-    private fun hit(text: String) = ScoredMemory(MemoryEntity("m", null, text, "note", "", MemoryTier.SHORT, 0.9, ReviewState.OK, false, 1, false, text.lowercase()), 1.0, null, 1.0, 1.0)
-    private fun lexical(vararg texts: String) = RetrievalResult(texts.map(::hit), RetrievalMode.LEXICAL, false)
+    private fun hit(text: String, type: String = "note", tags: String = "") = ScoredMemory(MemoryEntity("m", null, text, type, tags, MemoryTier.SHORT, 0.9, ReviewState.OK, false, 1, false, text.lowercase()), 1.0, null, 1.0, 1.0)
+    private fun lexical(vararg hits: ScoredMemory) = RetrievalResult(hits.toList(), RetrievalMode.LEXICAL, false)
+    private val park = "where did I park my car in the last 2 hours"; private val phrase = "in the last 2 hours"
 
     @Test fun theDateOnlyPartOfAQuestionHasNoContentTermsSoAnyHitInTheWindowCounts() {
-        assertTrue(WindowRelevance.contentTerms("what did I see in the last 2 hours", "in the last 2 hours").isEmpty())
-        assertTrue(WindowRelevance.relevant("what did I see in the last 2 hours", "in the last 2 hours", lexical("a red mug")))
+        assertTrue(WindowRelevance.contentTerms("what did I see in the last 2 hours", phrase).isEmpty())
+        assertTrue(WindowRelevance.relevant("what did I see in the last 2 hours", phrase, lexical(hit("a red mug"))))
     }
 
-    @Test fun aMemoryThatAnswersInOtherWordsIsNotRelevantSoTheWindowWidens() {
-        val terms = WindowRelevance.contentTerms("where did I park my car in the last 2 hours", "in the last 2 hours")
-        assertEquals(listOf("park", "car"), terms)
-        assertFalse("today: the parked-car memory holds neither 'park' nor 'car', so the 2-hour window is judged empty and the search widens", WindowRelevance.relevant("where did I park my car in the last 2 hours", "in the last 2 hours", lexical("gray Tata SUV at pillar E 91")))
-        assertTrue("a memory that uses the question's own words keeps the window", WindowRelevance.relevant("where did I park my car in the last 2 hours", "in the last 2 hours", lexical("I parked the car at pillar E 91")))
+    @Test fun theParkedCarMarkAnswersInOtherWordsAndKeepsTheWindow() {
+        assertEquals(listOf("park", "car"), WindowRelevance.contentTerms(park, phrase))
+        assertTrue("the SUV at a pillar is a parked car", WindowRelevance.relevant(park, phrase, lexical(hit("gray Tata SUV at pillar E 91"))))
+        assertTrue("the question's own words still work", WindowRelevance.relevant(park, phrase, lexical(hit("I parked the car at pillar E 91"))))
     }
 
-    /** v1.6.3: the decision that fixes it (a marked moment inside the window keeps the window); marks never rescue an EMPTY window. */
-    @Test fun aMarkInTheWindowKeepsItWhenThereAreHitsButNeverWhenThereAreNone() = kotlinx.coroutines.runBlocking {
-        assertTrue(com.rokid.context.orchestration.RagCore.keepWindow(false, hasHits = true) { true })
-        assertFalse("no mark: the old behaviour (widen)", com.rokid.context.orchestration.RagCore.keepWindow(false, hasHits = true) { false })
-        assertFalse("an empty window widens even with a mark", com.rokid.context.orchestration.RagCore.keepWindow(false, hasHits = false) { true })
-        assertTrue("relevant by words: unchanged", com.rokid.context.orchestration.RagCore.keepWindow(true, hasHits = true) { error("not asked") })
+    @Test fun anUnrelatedMemoryStillDoesNotKeepTheWindow() {
+        assertFalse(WindowRelevance.relevant(park, phrase, lexical(hit("a red mug on the desk"))))
+        assertFalse(WindowRelevance.relevant("what milk did I see yesterday", null, lexical(hit("gray Tata SUV at pillar E 91"))))
+    }
+
+    @Test fun theTagAndTypeDimensionsMatchEvenWhenTheCaptionDoesNot() {
+        val car = hit("Photo note", "VEHICLE", "src:detector cls:car conf:0.80")
+        assertTrue("object class tag", WindowRelevance.relevant("was there a car", null, lexical(car)))
+        val plate = hit("Text in the photo: B204", "OCR_TEXT", "src:ocr text:b204")
+        assertTrue("OCR text token", WindowRelevance.relevant("what was the flat number b204", null, lexical(plate)))
+    }
+
+    @Test fun myCarMatchesOnlyAVehicleTheOwnerRegistered() {
+        val mine = hit("Your Tata Nexon (23BH4235A) is in the photo", "VEHICLE", "src:detector cls:car verdict:verified plate:23bh4235a")
+        val other = hit("Photo note", "VEHICLE", "src:detector cls:truck conf:0.7")
+        assertTrue(WindowRelevance.ownedVehicleAsked("where is my car"))
+        assertFalse(WindowRelevance.ownedVehicleAsked("where is the car"))
+        assertTrue(WindowRelevance.relevant("where is my vehicle", null, lexical(mine)))
+        assertFalse("another vehicle is not mine", WindowRelevance.relevant("where is my vehicle", null, lexical(other).let { it.copy(hits = it.hits.map { h -> h.copy(memory = h.memory.copy(text = "grey photo")) }) }))
     }
 }

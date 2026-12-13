@@ -139,6 +139,20 @@ object TimeWindowRules {
         return w.copy(fromMs = fromMs, toMs = toMs, label = label(from, java.time.Instant.ofEpochMilli(toMs).atZone(zone), toMs == toRaw.toInstant().toEpochMilli()), nightly = false)
     }
 
+    /**
+     * v1.6.1 (owner ruling 13 Dec 2026): when nothing matches the asked window, widen only to the whole calendar day it touches; a window that crosses midnight takes both days it touches.
+     * Clipped to now. Null when it would not grow (the window already is the whole day). Never reaches further than that: a short window must not answer from another day.
+     */
+    fun sameDay(w: TimeWindow, nowMs: Long, zone: ZoneId): TimeWindow? {
+        val first = java.time.Instant.ofEpochMilli(w.fromMs).atZone(zone).toLocalDate()
+        val last = java.time.Instant.ofEpochMilli(maxOf(w.toMs - 1, w.fromMs)).atZone(zone).toLocalDate()   // an end exactly at midnight belongs to the day before
+        val fromMs = first.atStartOfDay(zone).toInstant().toEpochMilli()
+        val toRaw = last.plusDays(1).atStartOfDay(zone)
+        val toMs = minOf(toRaw.toInstant().toEpochMilli(), nowMs)
+        if (fromMs >= w.fromMs && toMs <= w.toMs) return null
+        return w.copy(fromMs = fromMs, toMs = toMs, label = label(first.atStartOfDay(zone), java.time.Instant.ofEpochMilli(toMs).atZone(zone), toMs == toRaw.toInstant().toEpochMilli()), nightly = false)
+    }
+
     /** `Tue 10 Nov 2026 00:00-23:59`, or `Sun 15 Nov 2026 18:00 - Mon 16 Nov 2026 06:00` across days. [boundary]: [to] is a calendar boundary (shown as the minute before). */
     private fun label(from: ZonedDateTime, to: ZonedDateTime, boundary: Boolean): String {
         val end = if (boundary) to.minusMinutes(1) else to

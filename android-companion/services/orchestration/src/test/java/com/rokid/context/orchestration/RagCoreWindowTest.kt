@@ -38,6 +38,8 @@ class RagCoreWindowTest {
     private fun at(s: String) = LocalDateTime.parse(s).toInstant(ZoneOffset.UTC).toEpochMilli()
     private val now = at("2026-11-16T12:04:00")
 
+    private val LEGACY = com.rokid.context.ai.canvas.FlowPlan.BUILT_IN_QUERY.copy(window = com.rokid.context.ai.canvas.WindowSpec(widen = "DAY_THEN_ALL"))   // the pre-v1.6.1 default: a day each side, then all history
+
     @Before fun setUp() { MemoryGraph.resetForTests(DatabaseFactory.inMemory(ctx)); TestAi.bindAll(TestAi.graph(ctx) { "{}" }) }
     @After fun tearDown() { AiGraph.resetForTests(null); MemoryGraph.get(ctx).db.close(); MemoryGraph.resetForTests(null) }
 
@@ -63,20 +65,20 @@ class RagCoreWindowTest {
 
     @Test fun nothingInTheWindowWidensByADay() = runBlocking<Unit> {
         mem("m9", "Bought milk at the shop", "2026-11-09T20:00:00"); mem("m12", "Milk jug", "2026-11-12T09:00:00")
-        val r = service().retrieve("What milk did I see on 10 Nov?", now)
+        val r = service().retrieve("What milk did I see on 10 Nov?", now, LEGACY)
         assertEquals(listOf("m9"), r.memories.map { it.id }) // 11 Nov is empty and 12 Nov is out of reach
         assertEquals("note: nothing matched \"on 10 nov\" (Tue 10 Nov 2026 00:00-23:59); widened to Mon 9 Nov 2026 00:00 - Wed 11 Nov 2026 23:59", lines(r).first())
     }
 
     @Test fun nothingNearDropsTheWindowAndSaysTheMemoriesAreFromOtherDates() = runBlocking<Unit> {
         mem("m1", "Bought milk at the shop", "2026-11-01T20:00:00")
-        val r = service().retrieve("What milk did I see on 10 Nov?", now)
+        val r = service().retrieve("What milk did I see on 10 Nov?", now, LEGACY)
         assertEquals(listOf("m1"), r.memories.map { it.id })
         assertEquals("note: nothing matched the asked time (\"on 10 nov\"); these memories are from other dates", lines(r).first())
     }
 
     @Test fun anEmptyStoreAlsoSaysOtherDatesAndLeavesNoMemories() = runBlocking<Unit> {
-        val r = service().retrieve("What milk did I see on 10 Nov?", now)
+        val r = service().retrieve("What milk did I see on 10 Nov?", now, LEGACY)
         assertTrue(r.memories.isEmpty())
         assertEquals("note: nothing matched the asked time (\"on 10 nov\"); these memories are from other dates", lines(r).first())
     }
@@ -112,5 +114,21 @@ class RagCoreWindowTest {
         assertNull("a budget that fits the note but not the line keeps no line", c.memoryLines.firstOrNull())
         assertTrue(c.windowNote != null)
         assertEquals(emptyList<String>(), c.memoryLines)
+    }
+
+    /** v1.6.1: by default a named time never answers from another day: nothing on 10 Nov means nothing, and the note says so. */
+    @Test fun aNamedDayWithNothingInItShowsNothingFromOtherDays() = runBlocking<Unit> {
+        mem("m9", "Bought milk at the shop", "2026-11-09T20:00:00"); mem("m12", "Milk jug", "2026-11-12T09:00:00")
+        val r = service().retrieve("What milk did I see on 10 Nov?", now)
+        assertEquals(emptyList<String>(), r.memories.map { it.id })
+        assertTrue(lines(r).first(), lines(r).first().contains("no memories from other days are shown"))
+    }
+
+    /** v1.6.1: a short window widens only to the same day: the morning memory is found, yesterday's is not. */
+    @Test fun aShortWindowWidensToTheSameDayAndNoFurther() = runBlocking<Unit> {
+        mem("old", "Keys at the door", "2026-11-15T20:00:00"); mem("morning", "Keys on the hook", "2026-11-16T08:00:00")
+        val r = service().retrieve("where are my keys in the last 2 hours", now)
+        assertEquals(listOf("morning"), r.memories.map { it.id })
+        assertTrue(lines(r).first(), lines(r).first().contains("widened to"))
     }
 }

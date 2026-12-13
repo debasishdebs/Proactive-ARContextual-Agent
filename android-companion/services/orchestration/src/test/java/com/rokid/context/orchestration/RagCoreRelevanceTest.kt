@@ -48,6 +48,8 @@ class RagCoreRelevanceTest {
     private fun at(s: String) = LocalDateTime.parse(s).toInstant(ZoneOffset.UTC).toEpochMilli()
     private val now = at("2026-11-16T12:04:00")
 
+    private val LEGACY = com.rokid.context.ai.canvas.FlowPlan.BUILT_IN_QUERY.copy(window = com.rokid.context.ai.canvas.WindowSpec(widen = "DAY_THEN_ALL"))   // the pre-v1.6.1 default: a day each side, then all history
+
     @Before fun setUp() { MemoryGraph.resetForTests(DatabaseFactory.inMemory(ctx)); TestAi.bindAll(TestAi.graph(ctx) { "{}" }) }
     @After fun tearDown() { AiGraph.resetForTests(null); MemoryGraph.get(ctx).db.close(); MemoryGraph.resetForTests(null) }
 
@@ -83,7 +85,7 @@ class RagCoreRelevanceTest {
 
     @Test fun lexicalUnrelatedHitInTheWindowDoesNotHideTheRelevantMemoryOutsideIt() = runBlocking<Unit> {
         unrelatedInWindowRelevantOutside()
-        val r = service(RetrievalMode.LEXICAL).retrieve(q, now)
+        val r = service(RetrievalMode.LEXICAL).retrieve(q, now, LEGACY)
         assertTrue(ids(r).toString(), "keys" in ids(r))
         assertTrue(note(r), note(r).contains("widened to"))
     }
@@ -91,7 +93,7 @@ class RagCoreRelevanceTest {
     @Test fun semanticUnrelatedHitInTheWindowDoesNotHideTheRelevantMemoryOutsideIt() = runBlocking<Unit> {
         unrelatedInWindowRelevantOutside()
         val retriever = semanticRetriever("cat" to floatArrayOf(0f, 1f), "keys" to floatArrayOf(1f, 0f))
-        val r = service(RetrievalMode.SEMANTIC, retriever).retrieve(q, now)
+        val r = service(RetrievalMode.SEMANTIC, retriever).retrieve(q, now, LEGACY)
         assertTrue(ids(r).toString(), "keys" in ids(r))
         assertTrue(note(r), note(r).contains("widened to"))
     }
@@ -99,7 +101,7 @@ class RagCoreRelevanceTest {
     @Test fun hybridUnrelatedHitInTheWindowDoesNotHideTheRelevantMemoryOutsideIt() = runBlocking<Unit> {
         unrelatedInWindowRelevantOutside()
         val retriever = semanticRetriever("cat" to floatArrayOf(0f, 1f), "keys" to floatArrayOf(1f, 0f))
-        val r = service(RetrievalMode.HYBRID, retriever).retrieve(q, now)
+        val r = service(RetrievalMode.HYBRID, retriever).retrieve(q, now, LEGACY)
         assertTrue(ids(r).toString(), "keys" in ids(r))
         assertTrue(note(r), note(r).contains("widened to"))
     }
@@ -116,7 +118,7 @@ class RagCoreRelevanceTest {
 
     @Test fun aDateOnlyQuestionKeepsAnyHitInTheWindow() = runBlocking<Unit> {
         mem("m10", "Milk carton on the table", "2026-11-10T21:00:00")
-        assertEquals(listOf("m10"), ids(service(RetrievalMode.LEXICAL).retrieve("What happened on 10 Nov?", now)))
+        assertEquals(listOf("m10"), ids(service(RetrievalMode.LEXICAL).retrieve("What happened on 10 Nov?", now, LEGACY)))
     }
 
     private fun hit(text: String, lexical: Double?, semantic: Double?) = ScoredMemory(MemoryEntity("x", null, text, "note", "", MemoryTier.SHORT, 0.9, ReviewState.OK, false, 0, false, ""), lexical, semantic, 1.0, 1.0)

@@ -39,11 +39,11 @@ object RagRetrieveParams {
  * (default off), [widen] says how far the soft filter widens when the window has no relevant hit.
  */
 object WindowParams {
-    val WIDEN = listOf("NONE", "DAY", "DAY_THEN_ALL")
+    val WIDEN = listOf("NONE", "DAY", "SAME_DAY", "DAY_THEN_ALL")
     val schema = ParamSchema(listOf(
         ParamSpec("rules", ParamKind.BOOL, label = "Read date words", default = JsonPrimitive(true)),
         ParamSpec("llmFallback", ParamKind.BOOL, label = "Ask the model when the rules find no window", default = JsonPrimitive(false)),
-        ParamSpec("widen", ParamKind.ENUM, label = "When nothing matches", options = WIDEN, default = JsonPrimitive("DAY_THEN_ALL")),
+        ParamSpec("widen", ParamKind.ENUM, label = "When nothing matches", options = WIDEN, default = JsonPrimitive("SAME_DAY")),
     ))
 }
 
@@ -86,8 +86,8 @@ object CondenseParams {
 /** The `rag.condense` choices a compiled plan carries; null on the plan = the question is searched as asked, no model call. */
 data class CondenseSpec(val translate: Boolean = true)
 
-/** The `rag.window` choices a compiled plan carries; null on the plan = the built-in behaviour (rules only, widen DAY_THEN_ALL, no model call). */
-data class WindowSpec(val rules: Boolean = true, val llmFallback: Boolean = false, val widen: String = "DAY_THEN_ALL")
+/** The `rag.window` choices a compiled plan carries; null on the plan = the built-in behaviour (rules only, widen SAME_DAY, no model call). */
+data class WindowSpec(val rules: Boolean = true, val llmFallback: Boolean = false, val widen: String = "SAME_DAY")
 
 /**
  * The `rag.order` choices a compiled plan carries; null on the plan = the built-in behaviour (relevance order, top-k). [words] maps a row (`night`, `previous`, `first`, `latest`, `count`, `state`) to its
@@ -221,7 +221,7 @@ data class FlowPlan(
 
         private fun windowSpec(o: JsonObject): WindowSpec {
             fun b(n: String, d: Boolean) = (o[n] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: d
-            val widen = (o["widen"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in WindowParams.WIDEN } ?: "DAY_THEN_ALL"
+            val widen = (o["widen"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in WindowParams.WIDEN } ?: "SAME_DAY"
             return WindowSpec(b("rules", true), b("llmFallback", false), widen)
         }
 
