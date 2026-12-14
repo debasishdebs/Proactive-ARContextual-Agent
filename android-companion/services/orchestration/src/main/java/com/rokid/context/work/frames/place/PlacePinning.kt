@@ -70,6 +70,8 @@ class PlacePinning(
     private val schedule: (delayMs: Long, run: () -> Unit) -> () -> Unit = DefaultTimer::schedule,
     /** F4: told the id of a pin right after it was saved (the pin dialog's create only). */
     private val onCreated: (String) -> Unit = {},
+    /** v1.15: told (before the save) that this pin's Moment link is about to change or go: a visited-places answer resting on the old link must be redacted. A throw refuses the change (fail closed). */
+    private val onLinkChanging: suspend (pinId: String) -> Unit = {},
 ) {
     private class Draft(val lat: Double, val lon: Double, val accuracyM: Float, val at: Long) { @Volatile var cancelTimer: () -> Unit = {} }
     @Volatile private var draft: Draft? = null
@@ -171,6 +173,7 @@ class PlacePinning(
         val old = now.firstOrNull { it.id == id } ?: return@withLock PinResult.Refused(PinRefusal.INVALID)
         val pin = old.copy(name = UserPlace.cleanName(form.name), kind = form.kind, radiusM = form.radiusM, parentId = form.parentId?.takeIf { it.isNotBlank() }, note = UserPlace.cleanNote(form.note), momentId = if (form.momentId == null) old.momentId else liveMoment(form.momentId) ?: old.momentId) // an edit never drops the link (Remove link is setMoment); a link to a gone Moment is not taken over
         if (!pin.isValid) return@withLock PinResult.Refused(PinRefusal.INVALID)
+        if (pin.momentId != old.momentId && !linkChanging(id)) return@withLock PinResult.Refused(PinRefusal.NOT_STORED)
         if (!save(now.map { if (it.id == id) pin else it })) return@withLock PinResult.Refused(PinRefusal.NOT_STORED)
         log("pin edited")
         if (pin.momentId != old.momentId) { ShadowCaches.clearAll(); if (pin.momentId != null) log("pin moment linked") else log("pin moment unlinked by user") }
@@ -179,12 +182,15 @@ class PlacePinning(
 
     private suspend fun liveMoment(id: String?): String? = id?.takeIf { com.rokid.context.memory.moment.MomentId.parse(it) != null && try { momentAlive(it) } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { false } }
 
+    private suspend fun linkChanging(id: String): Boolean = try { onLinkChanging(id); true } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { false }
+
     /** Slice 1.4.2: attaches [momentId] to the pin (null = "Remove link"). Under the pin lock; false = unknown pin, a Moment that is gone, or not stored. Logs the event only (no ids). */
     suspend fun setMoment(id: String, momentId: String?): Boolean = writeLock.withLock {
         val now = load()
         val old = now.firstOrNull { it.id == id } ?: return@withLock false
         val m = if (momentId == null) null else liveMoment(momentId) ?: return@withLock false
         if (old.momentId == m) return@withLock true
+        if (!linkChanging(id)) return@withLock false
         if (!save(now.map { if (it.id == id) it.copy(momentId = m) else it })) return@withLock false
         ShadowCaches.clearAll() // a pin link change: the shadow's in-memory reference vectors go at once
         if (m != null) log("pin moment linked") else log("pin moment unlinked by user")

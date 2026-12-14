@@ -3,7 +3,9 @@ package com.rokid.context.work.frames.place
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.rokid.context.memory.db.AskEntity
 import com.rokid.context.memory.db.DatabaseFactory
+import com.rokid.context.memory.db.VisitedCites
 import com.rokid.context.memory.db.FrameMetaEntity
 import com.rokid.context.memory.db.MomentLocationEntity
 import com.rokid.context.memory.db.MomentTombstoneEntity
@@ -13,6 +15,8 @@ import com.rokid.context.memory.place.UserPlace
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -58,6 +62,16 @@ class DbVisitedDataTest {
         seed()
         assertEquals(emptyList<VisitedPlace>(), VisitedPlaces(reader(emptyList())).list(0, 10_000_000, null).places)
         assertEquals(emptyList<KnownPlace>(), reader(emptyList()).pins())
+    }
+
+    @Test fun aVisitThatRestsOnlyOnAPinsLinkedMomentIsRedactedWhenTheLinkIsRemoved() = runBlocking {
+        val r = VisitedPlaces(reader()).list(0, 10_000_000, null)
+        assertEquals(setOf(VisitedCites.LINK + pin.id, VisitedCites.PIN + pin.id), r.deps)
+        db.askDao().upsert(AskEntity("a1", 1, "where", "Asha's Cafe", "[\"${VisitedCites.LINK}${pin.id}\"]", null, "test", false))
+        assertTrue(VisitedPlaces(reader()).stillLive(r.deps))
+        assertFalse("the link is gone: the answer cannot be saved", VisitedPlaces(reader(listOf(pin.copy(momentId = null)))).stillLive(r.deps))
+        db.placeCardLogDao().redactPinLink(pin.id)
+        assertTrue(db.askDao().byId("a1")!!.redacted)
     }
 
     @Test fun theCardWindowIsHalfOpen() = runBlocking {

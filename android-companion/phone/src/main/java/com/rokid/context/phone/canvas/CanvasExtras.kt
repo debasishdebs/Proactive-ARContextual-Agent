@@ -108,6 +108,7 @@ class CanvasExtras(val extras: List<ApiExtra>, val replay: ReplayService, privat
                 load = { PlaceGraph.pins(app).pins() }, save = { PlaceGraph.savePins(app, it) },
                 elapsed = android.os.SystemClock::elapsedRealtime, // no log sink: the import answers with counts, and the logger scan wants literals only
                 momentAlive = { id -> db.momentDao().photoMomentsOf(listOf(id)).isNotEmpty() },
+                onLinkChanging = { id -> db.placeCardLogDao().redactPinLink(id) },
             )
             val importer = com.rokid.context.canvas.dumpimport.DumpImporter(
                 db,

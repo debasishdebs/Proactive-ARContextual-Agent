@@ -165,6 +165,7 @@ class AndroidPlaceGuideControl(
             elapsed = android.os.SystemClock::elapsedRealtime, log = { com.rokid.context.core.log.PcLog.i("PcPlace", it) },
             momentAlive = { id -> momentDao().photoMomentsOf(listOf(id)).isNotEmpty() },
             onCreated = { id -> PlaceGraph.pinCreated.tryEmit(id) },
+            onLinkChanging = { id -> com.rokid.context.memory.MemoryGraph.get(app).db.placeCardLogDao().redactPinLink(id) },
         )
     }
 

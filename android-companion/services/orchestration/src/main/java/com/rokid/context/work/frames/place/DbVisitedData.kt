@@ -51,10 +51,11 @@ class DbVisitedData(
 
     override suspend fun stillLive(deps: Set<String>): Boolean {
         fun ids(prefix: String) = deps.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
-        val cards = ids(VisitedCites.CARD); val locs = ids(VisitedCites.LOC); val pins = ids(VisitedCites.PIN)
+        val cards = ids(VisitedCites.CARD); val locs = ids(VisitedCites.LOC); val pins = ids(VisitedCites.PIN); val links = ids(VisitedCites.LINK)
         if (cards.isNotEmpty() && cards.chunked(CHUNK).sumOf { db.placeCardLogDao().cardIdsAmong(it).size } != cards.size) return false
         if (locs.isNotEmpty() && db.momentLocationDao().of(locs).size != locs.size) return false
         if (pins.isNotEmpty()) { val live = pinList().map { it.id }.toSet(); if (pins.any { it !in live || it in PlaceGraph.removing }) return false } // a pin whose removal is in flight is already gone
+        if (links.isNotEmpty()) { val linked = pinMoments().keys; if (links.any { it !in linked }) return false } // the pin's link was removed or its Moment is gone
         return true
     }
 

@@ -6,7 +6,7 @@ import com.rokid.context.memory.forget.ForgetService
 
 /**
  * v1.11: the base of every DAO that deletes something a "which places did I visit" answer rests on (marks, saved Moment locations, place card rows, pin rows). Such an answer stores one typed id per source in its `sourcesJson`
- * dependencies ([VisitedCites]: `mark:`, `loc:`, `card:`, `pin:`), and the deleting method calls [redactAsksCiting] in its OWN transaction, so the removal of ANY of them redacts the answer (the question stays, the row
+ * dependencies ([VisitedCites]: `mark:`, `loc:`, `card:`, `pin:`, `link:`), and the deleting method calls [redactAsksCiting] in its OWN transaction, so the removal of ANY of them redacts the answer (the question stays, the row
  * says "answered from a forgotten fact", like every other redacted answer). A removal that is not a Forget (retention pruning) does not call it. Never opens a transaction itself: the caller's `@Transaction` method is the one.
  */
 abstract class AskCiteRedactDao {
@@ -24,6 +24,8 @@ object VisitedCites {
     const val LOC = "loc:"
     const val CARD = "card:"
     const val PIN = "pin:"
+    /** A visit that rests only on a pin's linked Moment (id = the pin id): "Remove link" or a new link redacts it. */
+    const val LINK = "link:"
     /** The quoted JSON string the stored array holds for [id]. */
     fun needle(prefix: String, id: String): String = "\"" + prefix + id + "\""
 }
