@@ -9,7 +9,7 @@ import androidx.room.Query
  * derived fields of the Moments holding it INSIDE its own transaction, through the same code that writes the audit rows. None of these methods opens a transaction itself: the
  * caller's `@Transaction` method is the one.
  */
-abstract class DerivedStaleDao {
+abstract class DerivedStaleDao : AskCiteRedactDao() {
     @Query("SELECT COALESCE(MAX(seq), 0) + 1 FROM object_audit WHERE objectKind = :kind AND objectId = :id") abstract suspend fun nextAuditSeq(kind: String, id: String): Int
     @Insert(onConflict = OnConflictStrategy.ABORT) abstract suspend fun insertAuditRow(row: ObjectAuditEntity)
     @Query("SELECT field FROM object_derived WHERE objectKind = :kind AND objectId = :id AND staleSince IS NULL ORDER BY field") abstract suspend fun freshFields(kind: String, id: String): List<String>

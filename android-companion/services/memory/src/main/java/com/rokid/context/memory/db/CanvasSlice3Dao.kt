@@ -95,6 +95,7 @@ abstract class CanvasSlice3Dao : DerivedStaleDao() {
         ids.forEach { tombstoneTrace(it, now) }
         purgeSensorBetween(fromMs, toMs, now, "forget") // the sensor rows of the range go whichever trace they came from
         val labels = deleteLabelsBetween(fromMs, toMs)
+        redactAsksCiting(VisitedCites.LOC, momentIdsLocatedBetween(fromMs, toMs)); redactAsksCiting(VisitedCites.CARD, cardIdsBetween(fromMs, toMs)) // visited-places answers that rest on the span's saved locations or card rows
         deleteMomentLocationsBetween(fromMs, toMs) // v18 WP2: the saved locations of the range go with it
         deletePlaceLinksBetween(fromMs, toMs) // place object S1: the place pointers of the span
         deletePlaceHistoryBetween(fromMs, toMs) // v18 WP3: so do the place card history rows of the span (user Forget only)
@@ -164,11 +165,15 @@ abstract class CanvasSlice3Dao : DerivedStaleDao() {
         for (id in labelIds.distinct()) { val t = "mf:$id"; deleteScoresOfLineageToken(t); deleteItemsOfLineageToken(t); deleteTracesOfLineageToken(t) }
     }
 
+    @Query("SELECT momentId FROM moment_location WHERE anchorKind = 'MARK' AND anchorId = :id") protected abstract suspend fun momentIdsOfMarkLocation(id: String): List<String>
+    @Query("SELECT momentId FROM moment_location WHERE atMs BETWEEN :from AND :to") protected abstract suspend fun momentIdsLocatedBetween(from: Long, to: Long): List<String>
+    @Query("SELECT id FROM place_card_log WHERE `at` BETWEEN :from AND :to") protected abstract suspend fun cardIdsBetween(from: Long, to: Long): List<String>
     @Query("DELETE FROM moment_location WHERE anchorKind = 'MARK' AND anchorId = :id") protected abstract suspend fun deleteMomentLocationOfMark(id: String): Int
 
     /** Deletes one label; the results computed under the old labels (they embody it) are invalidated in the same transaction. */
     @Transaction open suspend fun deleteLabel(id: String): Boolean {
         val n = deleteLabelRow(id)
+        if (n > 0) { redactAsksCiting(VisitedCites.MARK, listOf(id)); redactAsksCiting(VisitedCites.LOC, momentIdsOfMarkLocation(id)) } // a visited-places answer that rests on this mark or its saved location
         if (n > 0) deleteMomentLocationOfMark(id) // v18 WP2: the mark's saved location (user Forget only: the undo and the executor)
         if (n > 0) { deleteRunRowsOfLabels(listOf(id)); bumpLabelRev(); invalidateBySources(emptyList(), null, null, labelRevChanged = true); staleMomentsHolding(listOf(MomentPartKind.MARK), listOf(id)); pruneMarkClaims() }
         return n > 0
@@ -250,6 +255,7 @@ abstract class CanvasSlice3Dao : DerivedStaleDao() {
         if (frameIds.isEmpty()) return 0
         val gone = frameIds.chunked(CHUNK).flatMap { labelIdsOfFrames(it) }
         val n = frameIds.chunked(CHUNK).sumOf { deleteLabelRowsForFrames(it) }
+        if (n > 0) redactAsksCiting(VisitedCites.MARK, gone)
         if (n > 0) { deleteRunRowsOfLabels(gone); bumpLabelRev(); staleMomentsHolding(listOf(MomentPartKind.MARK), gone); pruneMarkClaims() }
         return n
     }
@@ -258,6 +264,7 @@ abstract class CanvasSlice3Dao : DerivedStaleDao() {
     @Transaction open suspend fun deleteLabelsBetween(fromMs: Long, toMs: Long): Int {
         val gone = labelIdsBetweenTimes(fromMs, toMs)
         val n = deleteLabelRowsBetween(fromMs, toMs)
+        if (n > 0) redactAsksCiting(VisitedCites.MARK, gone)
         if (n > 0) { deleteRunRowsOfLabels(gone); bumpLabelRev(); staleMomentsHolding(listOf(MomentPartKind.MARK), gone); pruneMarkClaims() }
         return n
     }

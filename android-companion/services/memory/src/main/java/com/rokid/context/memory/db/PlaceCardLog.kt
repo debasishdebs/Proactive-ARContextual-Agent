@@ -46,11 +46,14 @@ object CardLabel {
 }
 
 @Dao
-abstract class PlaceCardLogDao {
+abstract class PlaceCardLogDao : AskCiteRedactDao() {
     /** ABORT, not REPLACE: a duplicate id is a bug, and a REPLACE would silently resurrect a row a Forget deleted. */
     @Insert(onConflict = OnConflictStrategy.ABORT) abstract suspend fun put(row: PlaceCardLogEntity)
     @Query("SELECT * FROM place_card_log ORDER BY at DESC, id DESC LIMIT :limit") abstract suspend fun recentCardLog(limit: Int): List<PlaceCardLogEntity>
     @Query("SELECT * FROM place_card_log WHERE at >= :since ORDER BY at DESC, id DESC") abstract suspend fun cardLogSince(since: Long): List<PlaceCardLogEntity>
+    /** "Which places did I visit": the rows of [from] until [to] (exclusive) that showed a card (the [shownCount] rule: not held, not POSSIBLE, not NO_MATCH), oldest first, at most [limit]. */
+    @Query("SELECT * FROM place_card_log WHERE at >= :from AND at < :to AND delivery NOT LIKE 'HELD\\_%' ESCAPE '\\' AND kind NOT IN ('POSSIBLE', 'NO_MATCH') ORDER BY at, id LIMIT :limit")
+    abstract suspend fun shownCardLogBetween(from: Long, to: Long, limit: Int): List<PlaceCardLogEntity>
     @Query("SELECT * FROM place_card_log WHERE id = :id") abstract suspend fun cardLog(id: String): PlaceCardLogEntity?
     @Query("SELECT * FROM place_card_log WHERE cardId = :cardId LIMIT 1") abstract suspend fun cardLogByCard(cardId: String): PlaceCardLogEntity?
     @Query("SELECT COUNT(*) FROM place_card_log") abstract suspend fun cardLogCount(): Int
@@ -61,16 +64,30 @@ abstract class PlaceCardLogDao {
     /** Rows a card was sent for: not a held row, not POSSIBLE, not NO_MATCH (the "attempts shown" of the label summary). */
     @Query("SELECT COUNT(*) FROM place_card_log WHERE delivery NOT LIKE 'HELD\\_%' ESCAPE '\\' AND kind NOT IN ('POSSIBLE', 'NO_MATCH')") abstract suspend fun shownCount(): Int
     @Query("SELECT frameId FROM place_card_log WHERE placeId = :placeId AND label = 'RIGHT' AND frameId IS NOT NULL") abstract suspend fun rightFramesOf(placeId: String): List<String>
-    @Query("DELETE FROM place_card_log WHERE id = :id") abstract suspend fun deleteCardLog(id: String): Int
+    @Query("DELETE FROM place_card_log WHERE id = :id") protected abstract suspend fun deleteCardLogRow(id: String): Int
+    /** A user delete of one row: a visited-places answer that rests on it is redacted in the same transaction (v1.11). */
+    @Transaction open suspend fun deleteCardLog(id: String): Int { redactAsksCiting(VisitedCites.CARD, listOf(id)); return deleteCardLogRow(id) }
+    @Query("SELECT id FROM place_card_log WHERE frameId IN (:frameIds)") protected abstract suspend fun cardIdsOfFrames(frameIds: List<String>): List<String>
+    @Query("SELECT id FROM place_card_log WHERE `at` BETWEEN :from AND :to") protected abstract suspend fun cardIdsBetween(from: Long, to: Long): List<String>
+    @Query("SELECT id FROM place_card_log") protected abstract suspend fun allCardIds(): List<String>
+    /** Pin-only visits: which rows (own or cluster) name this pin. */
+    @Query("SELECT id FROM place_card_log WHERE placeId = :pinId OR (members IS NOT NULL AND instr(',' || members || ',', ',' || :pinId || ',') > 0)") protected abstract suspend fun cardIdsOfPin(pinId: String): List<String>
     /** Quota eviction (K6): the photos a card of the history is about (explicit importance). */
     @Query("SELECT DISTINCT frameId FROM place_card_log WHERE frameId IS NOT NULL") abstract suspend fun cardLogFrameIds(): List<String>
-    @Query("DELETE FROM place_card_log WHERE frameId IN (:frameIds)") abstract suspend fun deleteCardLogForFrames(frameIds: List<String>): Int
+    @Query("DELETE FROM place_card_log WHERE frameId IN (:frameIds)") protected abstract suspend fun deleteCardLogForFramesRow(frameIds: List<String>): Int
+    @Transaction open suspend fun deleteCardLogForFrames(frameIds: List<String>): Int { redactAsksCiting(VisitedCites.CARD, cardIdsOfFrames(frameIds)); return deleteCardLogForFramesRow(frameIds) }
     /** Photo retention (retention v3, M3): only `photoGone = 1`. The `frameId` stays as PRIVATE lineage, so a later user Forget of the photo still matches [deleteCardLogForFrames]; a renderer must not load a photo when `photoGone` is 1. */
     @Query("UPDATE place_card_log SET photoGone = 1 WHERE frameId IN (:frameIds)") abstract suspend fun markCardLogPhotoGone(frameIds: List<String>): Int
-    @Query("DELETE FROM place_card_log WHERE at BETWEEN :from AND :to") abstract suspend fun deleteCardLogBetween(from: Long, to: Long): Int
-    @Query("DELETE FROM place_card_log") abstract suspend fun deleteAllCardLog(): Int
+    @Query("DELETE FROM place_card_log WHERE at BETWEEN :from AND :to") protected abstract suspend fun deleteCardLogBetweenRow(from: Long, to: Long): Int
+    @Transaction open suspend fun deleteCardLogBetween(from: Long, to: Long): Int { redactAsksCiting(VisitedCites.CARD, cardIdsBetween(from, to)); return deleteCardLogBetweenRow(from, to) }
+    @Query("DELETE FROM place_card_log") protected abstract suspend fun deleteAllCardLogRow(): Int
+    @Transaction open suspend fun deleteAllCardLog(): Int { redactAsksCiting(VisitedCites.CARD, allCardIds()); return deleteAllCardLogRow() }
     /** Rows of one pin: its own rows and the cluster rows that list it. */
-    @Query("DELETE FROM place_card_log WHERE placeId = :pinId OR (members IS NOT NULL AND instr(',' || members || ',', ',' || :pinId || ',') > 0)") abstract suspend fun deleteCardLogForPin(pinId: String): Int
+    @Query("DELETE FROM place_card_log WHERE placeId = :pinId OR (members IS NOT NULL AND instr(',' || members || ',', ',' || :pinId || ',') > 0)") protected abstract suspend fun deleteCardLogForPinRow(pinId: String): Int
+    /** A removed pin: its rows go, and so does every visited-places answer that rests on the pin or on one of those rows (v1.11). */
+    @Transaction open suspend fun deleteCardLogForPin(pinId: String): Int { redactAsksCiting(VisitedCites.PIN, listOf(pinId)); redactAsksCiting(VisitedCites.CARD, cardIdsOfPin(pinId)); return deleteCardLogForPinRow(pinId) }
+    /** Still there: the card rows among [ids]. */
+    @Query("SELECT id FROM place_card_log WHERE id IN (:ids)") abstract suspend fun cardIdsAmong(ids: List<String>): List<String>
     @Query("DELETE FROM place_card_log WHERE at < :cutoff") abstract suspend fun deleteCardLogBefore(cutoff: Long): Int
     @Query("DELETE FROM place_card_log WHERE id IN (SELECT id FROM place_card_log ORDER BY at DESC, id DESC LIMIT -1 OFFSET :keep)") abstract suspend fun trimCardLogTo(keep: Int): Int
 

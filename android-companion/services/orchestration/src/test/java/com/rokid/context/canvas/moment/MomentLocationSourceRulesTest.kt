@@ -24,6 +24,9 @@ class MomentLocationSourceRulesTest {
         "DumpReader.kt",
         // Developer IMPORT (owner round 7, 26 Nov): the importer is the one writer of a location a dump carried back (source IMPORTED, original time and place, never logged), behind Developer mode, a paired session and the devImport flag.
         "ImportCore.kt",
+        // v1.11 "which places did I visit" (owner, 14 Dec): the one reader behind the visited-places list. It returns names, times and ids only (never a coordinate) and is not an Ask, prompt, export or canvas file; the Ask route
+        // (AnswerService) reaches it through the VisitedList interface and never names the store (pinned by the banned-set test below). The Ask answers this question ON THE PHONE from the list: no prompt, no model call, nothing leaves the phone.
+        "DbVisitedData.kt",
     )
 
     @Test fun momentLocationDaoEntityAndTableAppearOnlyInTheAllowList() {
