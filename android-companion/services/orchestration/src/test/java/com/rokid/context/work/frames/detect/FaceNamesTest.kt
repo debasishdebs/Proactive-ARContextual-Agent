@@ -93,6 +93,16 @@ class FaceNamesTest {
         assertEquals("a later enrolment under the same name gets the note back", 1, write(asha))
     }
 
+    @Test fun theNotesAreGoneBeforeTheVaultEntryIsRemoved() = runBlocking {
+        val inner = InMemoryFaceVault(); inner.save(asha); write(asha)
+        var notesLeftAtRemoval = -1
+        val vault = object : com.rokid.context.ai.detect.FaceVault by inner {
+            override suspend fun remove(personId: String) { notesLeftAtRemoval = found("person:asha").size; inner.remove(personId) }
+        }
+        assertTrue(FaceNames.removePerson(ctx, vault, asha))
+        assertEquals("a cancelled or failed sweep must leave the person listed", 0, notesLeftAtRemoval)
+    }
+
     @Test fun removingSomeoneWithNoNotesIsFine() = runBlocking {
         val vault = InMemoryFaceVault(); vault.save(asha)
         assertTrue(FaceNames.removePerson(ctx, vault, asha)); assertEquals(0, vault.people().size)
@@ -278,6 +288,20 @@ class FaceNamesTest {
         val p = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList<OcrLine>() }, { emptyList() }, people = { listOf(asha) }, nameFaces = { on }, faceTemplates = { _, _, _ -> calls++; if (calls == 2) on = false; listOf(face) })
         runner(p, Cur(), namingOn = { on }).runOnce()
         assertEquals("only the photo analysed while naming was on is named", listOf("f1"), db.memoryDao().all().filter { it.tags.contains("person:asha") }.mapNotNull { it.frameId })
+    }
+
+    @Test fun turningNamingOffWhileThePersonCheckIsSuspendedWritesNothing() = runBlocking {
+        var on = true
+        val p = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList<OcrLine>() }, { emptyList() }, people = { listOf(asha) }, nameFaces = { true }, faceTemplates = { _, _, _ -> listOf(face) })
+        val frames: suspend (Long, Int) -> List<Pair<Long, FrameEntity>> = { after, n -> val rows = db.frameDao().afterRow(after, n); val by = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }; rows.mapNotNull { r -> by[r.id]?.let { r.rid to it } } }
+        DetectionRunner(ctx, frames, { Rgb(ByteArray(80 * 40 * 3), 80, 40) }, pipeline = p, allowed = { true }, cursor = Cur(), signature = "s", namingOn = { on }, personPresent = { on = false; true }).runOnce()
+        assertEquals(0, db.memoryDao().all().count { it.tags.contains("person:asha") })
+    }
+
+    @Test fun anUncheckableProvenanceReadIsAFailedUpgradeNotAFencedOne() {
+        val gate = com.rokid.context.provenance.ProvenanceGate.Verdict.Denied(com.rokid.context.provenance.ProvenanceGate.Reason.UNCHECKABLE)
+        assertEquals(DetectionTagWriter.Upgrade.FAILED, DetectionTagWriter.deniedAs(gate))
+        assertEquals(DetectionTagWriter.Upgrade.FENCED, DetectionTagWriter.deniedAs(com.rokid.context.provenance.ProvenanceGate.Verdict.Denied(com.rokid.context.provenance.ProvenanceGate.Reason.PHOTO_GONE)))
     }
 
     @Test fun theRunnerUpgradesAnOldNoteThroughTheScan() = runBlocking {

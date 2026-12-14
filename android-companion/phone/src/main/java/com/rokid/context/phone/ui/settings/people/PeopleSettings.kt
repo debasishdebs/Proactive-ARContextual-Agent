@@ -138,7 +138,7 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
     override fun setSwitch(on: Boolean) { FaceNames.setSwitch(app, on); flow.update { it.copy(switchOn = on) } }   // in force at once: the worker asks before every run
 
     override fun remove(personId: String) {
-        scope.launch {
+        removalScope.launch {   // not [scope]: leaving the screen must not stop the sweep of the notes
             val vault = FaceVaults.get()
             val person = vault.people().firstOrNull { it.id == personId } ?: return@launch reload()
             val ok = runCatching { FaceNames.removePerson(app, vault, person) }.getOrDefault(false)
@@ -195,7 +195,11 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
 
     override fun dismissMessage() { flow.update { it.copy(message = null) } }
 
-    private companion object { const val MAX_PHOTO_BYTES = 25_000_000 }
+    private companion object {
+        const val MAX_PHOTO_BYTES = 25_000_000
+        /** App-lifetime scope for removals (the screen's [scope] is cancelled when it closes). */
+        val removalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
 }
 
 @Composable

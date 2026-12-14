@@ -8,6 +8,8 @@ import com.rokid.context.ai.detect.InMemoryFaceVault
 import com.rokid.context.memory.MemoryGraph
 import com.rokid.context.orchestration.forget.ForgetActions
 import com.rokid.context.orchestration.forget.OnDeviceModels
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * "Recognise people by name" (v1.4.1): the one opt-in for faces. OFF by default and OFF when the prefs cannot be read; effective only while the master switch "Use on-device models" is also on. Its own prefs file, excluded from
@@ -31,10 +33,15 @@ object FaceNames {
     fun token(name: String): String = DetectionTags.token("person", name)
 
     /**
-     * Removing a person: their vault entry first (matching stops at once), then every note that names them, through the Forget service. The count tag ("2 people in the photo") names nobody and stays.
-     * Returns false when the notes could not all be deleted (the vault entry is gone either way; a later sweep with [sweep] finishes it).
+     * Removing a person: every note that names them first, through the Forget service, then their vault entry (and a last sweep for a note written meanwhile). The count tag ("2 people in the photo") names nobody and stays.
+     * Not cancellable (leaving the screen cannot stop it halfway). When the notes cannot all be deleted it returns false and the person stays enrolled, so the owner can retry; matching is switched off per person by the switch anyway.
      */
-    suspend fun removePerson(context: Context, vault: FaceVault, person: EnrolledPerson): Boolean { vault.remove(person.id); return sweep(context, token(person.name)) }
+    suspend fun removePerson(context: Context, vault: FaceVault, person: EnrolledPerson): Boolean = withContext(NonCancellable) {
+        val token = token(person.name)
+        if (!sweep(context, token)) return@withContext false
+        vault.remove(person.id)
+        sweep(context, token)
+    }
 
     /**
      * The newest [limit] photos on which [person] was identified, one per photo with the face box stored on the note (null for a note from before boxes): the PERSON notes carrying `person:<slug>`, newest first.
