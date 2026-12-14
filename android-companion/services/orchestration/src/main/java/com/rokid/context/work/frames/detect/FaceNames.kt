@@ -9,6 +9,7 @@ import com.rokid.context.memory.MemoryGraph
 import com.rokid.context.orchestration.forget.ForgetActions
 import com.rokid.context.orchestration.forget.OnDeviceModels
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -36,6 +37,10 @@ object FaceNames {
     private val removing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     fun isRemoving(personId: String): Boolean = personId in removing
 
+    /** Held by every named-note write (its gate and its commit) and awaited by a removal after the mark: a write that passed its gate before the mark has committed before the sweep starts. */
+    private val nameWrites = kotlinx.coroutines.sync.Mutex()
+    suspend fun <T> nameWrite(block: suspend () -> T): T = nameWrites.withLock { block() }
+
     /**
      * Removing a person: they are first marked as being removed (no new note can commit for them), then every note that names them is deleted through the Forget service, and ONLY when none is left is the vault entry removed. The
      * count tag ("2 people in the photo") names nobody and stays. Not cancellable. When the notes cannot all be deleted, or the process dies before the vault entry goes, the person is still listed and the owner can retry.
@@ -43,6 +48,7 @@ object FaceNames {
     suspend fun removePerson(context: Context, vault: FaceVault, person: EnrolledPerson): Boolean = withContext(NonCancellable) {
         removing += person.id
         try {
+            nameWrites.withLock { }   // an in-flight write finishes (its gate ran before the mark); later ones are refused by the gate
             if (!sweep(context, token(person.name))) return@withContext false
             vault.remove(person.id)
             true

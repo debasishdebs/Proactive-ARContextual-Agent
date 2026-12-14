@@ -86,7 +86,7 @@ class DetectionRunner(
                             if (!personPresent(personId)) continue
                             if (!namingOn()) break   // switched off while personPresent() was suspended
                             val source = DetectionTagWriter.faceNameSource(personId)
-                            tagged += DetectionTagWriter.write(context, f.id, source, named, generation, model = "yunet+sface", gate = { namingOn() && personPresent(personId) })
+                            tagged += FaceNames.nameWrite { DetectionTagWriter.write(context, f.id, source, named, generation, model = "yunet+sface", gate = { personPresent(personId) && namingOn() }) }
                             // a note written before boxes existed gets its box added IN PLACE (same row); a refused store keeps the frame for the next run
                             val box = named.firstNotNullOfOrNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("box:") } }
                             if (box != null && namingOn() && addBox(f.id, source, box, generation) == DetectionTagWriter.Upgrade.FAILED) return Result(processed, tagged, Stop.BUSY)

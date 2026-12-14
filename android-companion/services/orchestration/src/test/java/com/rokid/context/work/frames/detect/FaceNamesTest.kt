@@ -17,6 +17,7 @@ import com.rokid.context.memory.db.SearchNormalizer
 import com.rokid.context.orchestration.MemoryWipe
 import com.rokid.context.orchestration.PipelineRecords
 import com.rokid.context.orchestration.forget.OnDeviceModels
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -111,6 +112,20 @@ class FaceNamesTest {
         }
         assertTrue(FaceNames.removePerson(ctx, vault, asha))
         assertTrue("marked as removing until the vault entry is gone", blockedAtRemoval); assertFalse(FaceNames.isRemoving(asha.id))
+    }
+
+    @Test fun aWriteThatPassedItsGateBeforeTheMarkCommitsBeforeTheSweepAndIsSwept() = runBlocking {
+        val vault = InMemoryFaceVault(); vault.save(asha)
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>(); val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val w = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+            FaceNames.nameWrite { DetectionTagWriter.write(ctx, "f1", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed(asha.name, FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface", gate = { entered.complete(Unit); release.await(); true }) }
+        }
+        entered.await()
+        val rm = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async { FaceNames.removePerson(ctx, vault, asha) }
+        kotlinx.coroutines.delay(300)
+        assertEquals("removal waits for the in-flight write", 1, vault.people().size)
+        release.complete(Unit); assertEquals(1, w.await()); assertTrue(rm.await())
+        assertEquals("the note that committed meanwhile was swept", 0, found("person:asha").size); assertEquals(0, vault.people().size)
     }
 
     @Test fun aWriteWhoseGateSaysNoInsideTheTransactionStoresNothing() = runBlocking {
