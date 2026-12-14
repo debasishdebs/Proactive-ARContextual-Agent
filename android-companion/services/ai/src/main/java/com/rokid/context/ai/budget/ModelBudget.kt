@@ -41,20 +41,24 @@ class ModelBudget(
 
     fun register(model: BudgetedModel) { entries.getOrPut(model.name) { Entry(model) } }
 
-    /** Runs [block] holding a lease on [model]; admits it first (unloading idle models, waiting for a competing heavy lease). */
-    suspend fun <T> lease(model: BudgetedModel, block: suspend () -> T): T {
+    /**
+     * Runs [block] holding a lease on [model]; admits it first (unloading idle models, waiting for a competing heavy lease). [check] runs under the state lock at every admission attempt BEFORE anything is evicted or reserved
+     * (it throws to refuse): a request whose model was retired while it waited evicts nothing and reserves nothing.
+     */
+    suspend fun <T> lease(model: BudgetedModel, check: () -> Unit = {}, block: suspend () -> T): T {
         var granted: Entry? = null // set inside the state lock the moment the lease is counted, so a timeout or cancellation after that point still releases it
         try {
-            admit(model) { granted = it }
+            admit(model, check) { granted = it }
             return block()
         } finally { granted?.let { release(it) } }
     }
 
-    private suspend fun admit(model: BudgetedModel, onGranted: (Entry) -> Unit): Entry {
+    private suspend fun admit(model: BudgetedModel, check: () -> Unit, onGranted: (Entry) -> Unit): Entry {
         try {
             return withTimeout(waitTimeoutMs) {
                 while (true) {
                     val wait = lock.withLock {
+                        check()
                         var e = entries.getOrPut(model.name) { Entry(model) }
                         if (e.model !== model) { // a newer instance under the same name (a recreated engine): the old one is unloaded and replaced, so a later trim reaches the live sessions
                             if (e.leases > 0) return@withLock changed

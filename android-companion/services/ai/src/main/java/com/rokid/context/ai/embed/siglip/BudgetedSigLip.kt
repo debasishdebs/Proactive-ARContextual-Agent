@@ -35,11 +35,11 @@ class BudgetedSigLip(
     override suspend fun embedImage(bytes: ByteArray): FloatArray = embedImages(listOf(bytes)).single()
 
     /** One lease for the whole batch (one ORT run per photo inside). */
-    suspend fun embedImages(images: List<ByteArray>): List<FloatArray> = budget.lease(visionModel.also { check(!retired) { RETIRED } }) { check(!retired) { RETIRED }; inner.embedImages(images) }   // checked again once the lease is held: a request queued behind the budget must not load a tower retired meanwhile
+    suspend fun embedImages(images: List<ByteArray>): List<FloatArray> = budget.lease(visionModel.also { check(!retired) { RETIRED } }, { check(!retired) { RETIRED } }) { check(!retired) { RETIRED }; inner.embedImages(images) }   // checked again once the lease is held: a request queued behind the budget must not load a tower retired meanwhile
 
     override suspend fun embedText(text: String): FloatArray = embedTexts(listOf(text)).single()
 
-    override suspend fun embedTexts(texts: List<String>): List<FloatArray> = budget.lease(textModel.also { check(!retired) { RETIRED } }) { check(!retired) { RETIRED }; inner.embedTexts(texts) }
+    override suspend fun embedTexts(texts: List<String>): List<FloatArray> = budget.lease(textModel.also { check(!retired) { RETIRED } }, { check(!retired) { RETIRED } }) { check(!retired) { RETIRED }; inner.embedTexts(texts) }
 
     /** Starts loading the text tower in the background (the Ask box was opened or typed in), through the same lease. A warm-up already running is not started twice; any failure is dropped. */
     fun warm() {

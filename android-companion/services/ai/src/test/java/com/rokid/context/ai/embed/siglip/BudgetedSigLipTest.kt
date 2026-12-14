@@ -48,6 +48,24 @@ class BudgetedSigLipTest {
         assertFalse("a retired tower is never loaded", towers.visionLoaded)
     }
 
+    @Test fun aRetiredWaiterEvictsNothingAndReservesNothing() = runBlocking {
+        val tight = ModelBudget({ now }, 60_000, 700_000_000L, waitTimeoutMs = 5_000)
+        var idleLoaded = false
+        val idle = ModelBudgets.Named("idle", heavy = false, estimatedBytes = 400_000_000L) { idleLoaded = false }
+        tight.lease(idle) { idleLoaded = true }
+        val vision = ModelBudgets.Named("v", heavy = true, estimatedBytes = 400_000_000L) { towers.releaseVision() }
+        val s = BudgetedSigLip(towers, tight, vision)
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val holder = async { tight.lease(ModelBudgets.Named("holder", heavy = true, estimatedBytes = 50_000_000L)) { release.await() } }
+        delay(100)
+        val queued = async { try { s.embedImages(listOf(ByteArray(1))); "ran" } catch (e: IllegalStateException) { "refused" } }
+        delay(100)
+        s.retire(); release.complete(Unit); holder.await()
+        assertEquals("refused", queued.await())
+        assertTrue("the live model was not evicted for a retired request", idleLoaded)
+        assertFalse("nothing reserved for the retired tower", tight.residentNames().contains("v"))
+    }
+
     @Test fun theBudgetCountsEveryLoadedEmbedderAsResident() = runBlocking {
         val s = BudgetedSigLip(towers, budget)
         useNomic(); s.embedImages(listOf(ByteArray(1))); s.embedText("a red door")
