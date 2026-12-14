@@ -92,5 +92,29 @@ class SecureFaceVaultTest {
         real.wipe(); assertEquals(0, real.people().size)
     }
 
+    @Test fun aRelationRoundTripsAndAnEntryFromBeforeRelationsReadsAsNull() = runBlocking {
+        vault.save(person("p-1").withRelation("sister")); assertEquals("sister", vault.people().single().relation)
+        mem.put("faces/p-1/meta", """{"name":"Asha"}""".toByteArray())   // the shape written before v1.16
+        assertNull(vault.people().single().relation)
+        vault.save(person("p-1").withRelation("   ")); assertNull("blank is not stored", vault.people().single().relation)
+    }
+
+    @Test fun removeAndWipeClearTheRelation() = runBlocking {
+        vault.save(person("p-1").withRelation("sister")); vault.save(person("p-2", "Ravi").withRelation("mom"))
+        vault.remove("p-1"); assertEquals(listOf("mom"), vault.people().map { it.relation })
+        assertEquals(emptyList<String>(), mem.names("faces/p-1/"))
+        vault.wipe(); assertEquals(emptyList<String>(), mem.names("faces/"))
+        assertEquals(0, vault.people().size)
+    }
+
+    @Test fun theRelationIsSealedOnDiskAndNotInToString() = runBlocking {
+        val real = SecureFaceVault(KeystoreSecureStore(ctx, InMemoryKeys()))
+        val p = person().withRelation("sister"); real.save(p)
+        assertEquals("sister", real.people().single().relation); assertFalse(p.toString().contains("sister"))
+        val all = File(ctx.filesDir, KeystoreSecureStore.DIR).listFiles().orEmpty().map { it.readBytes() }
+        assertFalse(all.any { indexOf(it, "sister".toByteArray()) >= 0 })
+        real.wipe()
+    }
+
     private fun indexOf(h: ByteArray, n: ByteArray): Int { outer@ for (i in 0..h.size - n.size) { for (j in n.indices) if (h[i + j] != n[j]) continue@outer; return i }; return -1 }
 }

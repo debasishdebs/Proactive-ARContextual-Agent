@@ -7,7 +7,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.assertTextEquals
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.rokid.context.core.ui.theme.PcTheme
 import com.rokid.context.phone.ui.settings.SettingsRootScreen
@@ -15,6 +17,7 @@ import com.rokid.context.phone.ui.settings.SettingsRootUiState
 import com.rokid.context.phone.ui.shell.Routes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -108,10 +111,35 @@ class PeopleScreenTest {
         compose.onNodeWithTag("people_report").assertTextContains("Enrolled 1.")
     }
 
-    @Test fun tappingAPersonOpensTheirPhotos() {
+    @Test fun tappingAPersonOpensTheirCardAndShowTheirMomentsOpensThePhotos() {
         var opened: String? = null
-        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null), PersonRow("p2", "Ravi", null))), {}, {}, {}, {}, {}, null, { opened = it }) } }
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null, "sister"), PersonRow("p2", "Ravi", null))), {}, {}, {}, {}, {}, null, { opened = it }) } }
+        compose.onNodeWithTag("person_relation_0", useUnmergedTree = true).assertTextContains("sister")
         compose.onNodeWithTag("person_open_1").performClick()
+        assertNull("the card opens first", opened)
+        compose.onNodeWithTag("contact_name").assertTextContains("Ravi")
+        compose.onNodeWithTag("contact_moments").performClick()
         assertEquals("p2", opened)
+        compose.onNodeWithTag("contact_card").assertDoesNotExist()
+    }
+
+    @Test fun theCardSavesTheTypedRelationForThatPersonAndShowsTheOldOne() {
+        var saved: Pair<String, String>? = null
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null, "sister"))), {}, {}, {}, {}, {}, null, {}, { id, r -> saved = id to r }) } }
+        compose.onNodeWithTag("person_open_0").performClick()
+        compose.onNodeWithTag("contact_relation").assertTextContains("sister")
+        compose.onNodeWithTag("contact_relation").performTextClearance()
+        compose.onNodeWithTag("contact_relation").performTextInput("mom")
+        compose.onNodeWithTag("contact_save").performClick()
+        assertEquals("p1" to "mom", saved)
+        compose.onNodeWithTag("contact_card").assertDoesNotExist()
+    }
+
+    @Test fun theRelationFieldStopsAtFortyCharacters() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null))), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("person_open_0").performClick()
+        compose.onNodeWithTag("contact_relation").performTextInput("x".repeat(60))
+        compose.onNodeWithTag("contact_relation").assertTextContains("x".repeat(40))
+        compose.onNodeWithTag("contact_relation").assertTextEquals("Relation", "x".repeat(40), "e.g. sister, mom. Stays on this phone, encrypted; removing the person deletes it.")
     }
 }

@@ -43,6 +43,7 @@ import com.rokid.context.work.frames.detect.FaceNames
 import com.rokid.context.work.frames.detect.FaceVaults
 import com.rokid.context.work.mydetails.FaceFromDetails
 import com.rokid.context.work.mydetails.MyDetailsStore
+import com.rokid.context.work.mydetails.RelationLookup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,7 +55,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** One enrolled person as the screen shows it. The thumbnail is a small JPEG (or null). */
-class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?)
+class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?, val relation: String? = null)
 
 /** What the outcome of the last add or remove was (shown once, in words). */
 enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED }
@@ -115,6 +116,8 @@ interface PeopleControl {
     fun refresh()
     fun setSwitch(on: Boolean)
     fun remove(personId: String)
+    /** Saves the owner's relation note for a person (blank clears it). */
+    fun setRelation(personId: String, relation: String)
     fun add(name: String, photos: List<Uri>)
     fun dismissMessage()
     /** Enrols the pack's people from My details (one person at a time, off the main thread). */
@@ -130,12 +133,21 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
     override fun refresh() { scope.launch { reload() } }
 
     private suspend fun reload(message: PeopleMessage? = null, keep: Boolean = false) {
-        val rows = FaceVaults.get().people().map { PersonRow(it.id, it.name, it.thumbnail) }
+        val rows = FaceVaults.get().people().map { PersonRow(it.id, it.name, it.thumbnail, it.relation) }
         val pending = runCatching { fromDetails().pending() }.getOrDefault(0)
         flow.update { it.copy(switchOn = FaceNames.switchOn(app), masterOn = OnDeviceModels.enabled(app), people = rows, busy = false, message = if (keep) it.message else message, pendingFromDetails = pending, modelsReady = DetectionEngines.faceNamesReady(app)) }
     }
 
     override fun setSwitch(on: Boolean) { FaceNames.setSwitch(app, on); flow.update { it.copy(switchOn = on) } }   // in force at once: the worker asks before every run
+
+    override fun setRelation(personId: String, relation: String) {
+        scope.launch {
+            val vault = FaceVaults.get()
+            val person = vault.people().firstOrNull { it.id == personId } ?: return@launch reload()
+            val ok = runCatching { vault.save(person.withRelation(RelationLookup.clean(relation))) }.isSuccess
+            reload(if (ok) null else PeopleMessage.FAILED)
+        }
+    }
 
     override fun remove(personId: String) {
         removalScope.launch {   // not [scope]: leaving the screen must not stop the sweep of the notes
@@ -209,12 +221,14 @@ fun PeopleRoute(control: PeopleControl, back: () -> Unit, scan: DetectionProgres
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidPeopleControl)?.close() } }
     var pendingName by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> control.add(pendingName, uris) }
-    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan, openPhotos)
+    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan, openPhotos, control::setRelation)
 }
 
 @Composable
-fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit, scan: DetectionProgress? = null, onOpenPerson: (String) -> Unit = {}) {
+fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit, scan: DetectionProgress? = null, onOpenPerson: (String) -> Unit = {}, onSetRelation: (String, String) -> Unit = { _, _ -> }) {
     var name by remember { mutableStateOf("") }
+    var cardId by remember { mutableStateOf<String?>(null) }   // the person whose contact card is open
+    state.people.firstOrNull { it.id == cardId }?.let { p -> ContactCardDialog(p, { onSetRelation(p.id, it) }, { cardId = null; onOpenPerson(p.id) }, { cardId = null }) }
     SettingsPage(PeopleModel.TITLE, back, tag = "people_settings") {
         item {
             SettingsCard {
@@ -228,10 +242,11 @@ fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> 
             SettingsCard {
                 if (state.people.isEmpty()) NoticeText(PeopleModel.EMPTY, tag = "people_empty")
                 state.people.forEachIndexed { i, p ->
-                    Row(Modifier.clickable { onOpenPerson(p.id) }.testTag("person_open_$i"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.clickable { cardId = p.id }.testTag("person_open_$i"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         val image = remember(p.id, p.thumbnail) { p.thumbnail?.let { b -> runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() } }
                         if (image != null) Image(image, contentDescription = null, modifier = Modifier.size(48.dp))
                         Text(p.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        p.relation?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("person_relation_$i")) }
                         SecondaryAction("Remove", { onRemove(p.id) }, tag = "person_remove_$i")
                     }
                 }

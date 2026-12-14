@@ -10,7 +10,7 @@ import java.io.DataOutputStream
 import java.io.IOException
 
 /**
- * The face vault kept in the encrypted [SecureStore] (v1.4.1): per person `faces/<id>/meta` (JSON name), `faces/<id>/templates` (a small binary float table) and, optionally, `faces/<id>/thumb` (JPEG). Everything is sealed
+ * The face vault kept in the encrypted [SecureStore] (v1.4.1): per person `faces/<id>/meta` (JSON name and, optionally, relation), `faces/<id>/templates` (a small binary float table) and, optionally, `faces/<id>/thumb` (JPEG). Everything is sealed
  * at rest by the store. A missing, corrupt or tampered entry drops that person from [people] and never throws. [save] writes the templates LAST and clears them FIRST, so a failed save never leaves a visible half person.
  * Only `faces/` entries are touched (My details entries are not). Nothing here logs a name or a number.
  */
@@ -21,9 +21,10 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
     }
 
     private suspend fun read(id: String): EnrolledPerson? {
-        val name = JSONObject(String(store.get("$PREFIX$id$META") ?: return null, Charsets.UTF_8)).getString("name").takeIf { it.isNotBlank() } ?: return null
+        val meta = JSONObject(String(store.get("$PREFIX$id$META") ?: return null, Charsets.UTF_8))
+        val name = meta.getString("name").takeIf { it.isNotBlank() } ?: return null
         val templates = decode(store.get("$PREFIX$id$TEMPLATES") ?: return null) ?: return null
-        return EnrolledPerson(id, name, templates, store.get("$PREFIX$id$THUMB"))
+        return EnrolledPerson(id, name, templates, store.get("$PREFIX$id$THUMB"), meta.optString("relation", "").takeIf { it.isNotBlank() })   // entries from before relations have none
     }
 
     /** Replaces the person's entries. Throws [IOException] when anything could not be stored; then no part of this person remains. */
@@ -32,7 +33,7 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
         val base = "$PREFIX${person.id}"
         try {
             store.delete(base + TEMPLATES)      // an older version of this person is invisible from here until the new templates are written
-            store.put(base + META, JSONObject().put("name", person.name).toString().toByteArray(Charsets.UTF_8))
+            store.put(base + META, JSONObject().put("name", person.name).apply { person.relation?.takeIf { it.isNotBlank() }?.let { put("relation", it) } }.toString().toByteArray(Charsets.UTF_8))
             val thumb = person.thumbnail
             if (thumb != null) store.put(base + THUMB, thumb) else store.delete(base + THUMB)
             store.put(base + TEMPLATES, encode(person.templates))

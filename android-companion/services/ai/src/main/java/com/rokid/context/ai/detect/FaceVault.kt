@@ -2,9 +2,10 @@ package com.rokid.context.ai.detect
 
 /**
  * One person the owner enrolled (v1.4.1): [templates] are L2-normalised SFace embeddings, one per reference photo, [thumbnail] a small JPEG so the owner can see who is who. Biometric data: never logged
- * (the [toString] says neither the name nor any number), never a memory.
+ * (the [toString] says neither the name nor any number), never a memory. [relation] is what the owner typed on the contact card ("sister"); personal data like the name, null when not set.
  */
-class EnrolledPerson(val id: String, val name: String, val templates: List<FloatArray>, val thumbnail: ByteArray?) {
+class EnrolledPerson(val id: String, val name: String, val templates: List<FloatArray>, val thumbnail: ByteArray?, val relation: String? = null) {
+    fun withRelation(relation: String?) = EnrolledPerson(id, name, templates, thumbnail, relation)
     override fun toString() = "EnrolledPerson(templates=${templates.size})"
 }
 
