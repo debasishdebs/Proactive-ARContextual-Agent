@@ -42,7 +42,7 @@ class PhotoSpaceIndexer(
         while (budget > 0) {
             if (stopped() || !bulkAllowed()) { log(stored, "paused"); return Outcome.PAUSED }
             val want = minOf(batch, budget)
-            val ids = spaces.missingPhotoImages(spaceId, want + skip.size).filter { it !in skip }.take(want)
+            val ids = nextIds(want, skip)
             if (ids.isEmpty()) { log(stored, "done"); return Outcome.DONE }
             yield()
             budget -= ids.size
@@ -74,10 +74,27 @@ class PhotoSpaceIndexer(
                     ImagePut.DROPPED -> Unit // forgotten or expired meanwhile: nothing to write
                 }
             }
-            toMark.forEach { spaces.markUnembeddable(it, keepValidSpace = it in unreadableMark); readAttempts.forget(it) }   // a read failure never overwrites the pointer to a space that holds a valid vector
+            toMark.forEach { spaces.markUnembeddable(it, keepValidSpace = it in unreadableMark); if (it !in unreadableMark) readAttempts.forget(it) } // an unreadable photo that kept its pointer (it holds a vector elsewhere) keeps its attempts: they back it off   // a read failure never overwrites the pointer to a space that holds a valid vector
         }
         log(stored, "quota")
-        return if (spaces.missingPhotoImages(spaceId, 1 + skip.size).any { it !in skip }) Outcome.MORE else Outcome.DONE
+        return if (nextIds(1, skip).isNotEmpty()) Outcome.MORE else Outcome.DONE
+    }
+
+    /** The next [want] photos to embed: not skipped this run and not backed off after failed reads (a persistently unreadable photo must not take every run's quota; it joins [skip], which costs no budget). */
+    private suspend fun nextIds(want: Int, skip: MutableSet<String>): List<String> {
+        var limit = want + skip.size
+        while (true) {
+            val listed = spaces.missingPhotoImages(spaceId, limit)
+            val ids = ArrayList<String>()
+            for (id in listed) {
+                if (id in skip) continue
+                if (readAttempts.blocked(id, now())) { skip += id; continue }
+                ids += id
+                if (ids.size == want) return ids
+            }
+            if (listed.size < limit) return ids   // the list ended
+            limit = want + skip.size
+        }
     }
 
     private fun log(stored: Int, why: String) = PcLog.i(TAG, "photo space run: $stored stored ($why)")

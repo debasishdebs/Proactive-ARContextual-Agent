@@ -67,6 +67,8 @@ interface ReadAttempts {
     /** Records a failed read at [at]; returns how many attempts (spaced apart) the photo has now. */
     fun record(frameId: String, at: Long): Int
     fun forget(frameId: String)
+    /** True while the photo should not be read again yet: it failed within the last [IndexMaintenance.READ_RETRY_GAP_MS], or (after [IndexMaintenance.UNREADABLE_MARK_AFTER] attempts) within the last day. Keeps a persistently unreadable photo from taking every run's quota. */
+    fun blocked(frameId: String, at: Long): Boolean = false
 }
 
 class InMemoryReadAttempts : ReadAttempts {
@@ -75,6 +77,14 @@ class InMemoryReadAttempts : ReadAttempts {
         if (v == null) 1 to at else if (at - v.second >= IndexMaintenance.READ_RETRY_GAP_MS) (v.first + 1) to at else v
     }!!.first
     override fun forget(frameId: String) { map.remove(frameId) }
+    override fun blocked(frameId: String, at: Long): Boolean = map[frameId]?.let { ReadAttemptRule.blocked(it.first, it.second, at) } ?: false
+}
+
+/** The back-off of a photo that could not be read: see [ReadAttempts.blocked]. */
+internal object ReadAttemptRule {
+    const val LONG_BACKOFF_MS = 24 * 60 * 60 * 1000L
+    fun blocked(attempts: Int, lastAt: Long, at: Long): Boolean =
+        attempts >= 1 && at - lastAt < (if (attempts >= IndexMaintenance.UNREADABLE_MARK_AFTER) LONG_BACKOFF_MS else IndexMaintenance.READ_RETRY_GAP_MS)
 }
 
 class PrefsReadAttempts(context: Context) : ReadAttempts {
@@ -86,6 +96,8 @@ class PrefsReadAttempts(context: Context) : ReadAttempts {
         return next.first
     }
     @Synchronized override fun forget(frameId: String) { prefs.edit().remove(frameId).commit() }
+    @Synchronized override fun blocked(frameId: String, at: Long): Boolean =
+        prefs.getString(frameId, null)?.split(',')?.takeIf { it.size == 2 }?.let { ReadAttemptRule.blocked(it[0].toIntOrNull() ?: 0, it[1].toLongOrNull() ?: 0L, at) } ?: false
 }
 
 /** The last pre-swap drift discard: which model, when, and how many in a row for that model. */

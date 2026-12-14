@@ -128,6 +128,15 @@ class PhotoSpaceIndexerTest {
         assertEquals(0, spaces.unembeddableImages())
     }
 
+    @Test fun persistentlyUnreadablePhotosDoNotTakeEveryRunsQuota() = runBlocking {
+        photo("p1", 10); photo("p7", 70); photo("p8", 80); photo("p9", 90)
+        for (id in listOf("p7", "p8", "p9")) { unreadable += id; db.frameVectorDao().upsert(listOf(FrameVectorEntity(id, "space_nomic", VectorCodec.encode(floatArrayOf(9f, 9f))))) }
+        indexer(batch = 3, maxPerRun = 3).run()
+        assertTrue("the first run spent its quota on the unreadable newest photos", have().isEmpty())
+        indexer(batch = 3, maxPerRun = 3).run()
+        assertEquals("the second run backs them off and reaches the older readable photo", listOf("p1"), have())
+    }
+
     @Test fun aPhotoForgottenMeanwhileIsNeverWritten() = runBlocking {
         photo("p1", 10); photo("p2", 20)
         val ix = PhotoSpaceIndexer(spaces, space, 3, { imgs -> db.frameDao().deleteByIds(listOf("p2")); imgs.map { floatArrayOf(1f, 0f, 1f) } }, { ids -> ids.associateWith { PhotoRead.Bytes(byteArrayOf(1)) } }, batch = 2)
