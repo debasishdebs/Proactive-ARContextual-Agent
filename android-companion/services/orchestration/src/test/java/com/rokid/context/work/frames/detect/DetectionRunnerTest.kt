@@ -161,4 +161,22 @@ class DetectionRunnerTest {
         assertEquals("every photo got its ownership note from the plate source", 3, db.memoryDao().tagged("VEHICLE", "verdict:verified", Long.MAX_VALUE, "\uFFFF", 10).size)
         assertEquals("and none from the detector source", 0, db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM memory WHERE id LIKE 'rokid_tag_detector_%'").use { c -> c.moveToFirst(); c.getInt(0) })
     }
+
+    @Test fun hittingTheLimitWithFramesLeftIsMoreAndFinishingIsDone() = runBlocking {
+        val r1 = runner(pipe()).runOnce(limit = 2)
+        assertEquals(2, r1.processed); assertEquals(DetectionRunner.Stop.MORE, r1.stop); assertEquals(2L, cursor)
+        val r2 = runner(pipe()).runOnce(limit = 2)
+        assertEquals(1, r2.processed); assertEquals(DetectionRunner.Stop.DONE, r2.stop)
+    }
+
+    @Test fun aLimitThatEndsExactlyOnTheLastFrameIsDoneNotMore() = runBlocking {
+        val r = runner(pipe()).runOnce(limit = 3)
+        assertEquals(3, r.processed); assertEquals(DetectionRunner.Stop.DONE, r.stop)
+    }
+
+    @Test fun repeatingBatchesAnalysesTheWholeLibrary() = runBlocking {
+        var batches = 0; var total = 0
+        do { val r = runner(pipe()).runOnce(limit = 1); batches++; total += r.processed } while (r.stop == DetectionRunner.Stop.MORE && batches < 10)
+        assertEquals(3, total); assertEquals(3, batches)
+    }
 }

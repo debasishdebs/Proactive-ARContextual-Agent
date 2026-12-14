@@ -48,10 +48,17 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             idAt = { row -> db.frameDao().idAt(row) },
             personPresent = { id -> vault.people().any { it.id == id } },
             selfTest = { runCatching { pipeline.analyse(ByteArray(64 * 64 * 3), 64, 64); true }.getOrDefault(false) })
-        val r = runner.runOnce()
-        val n = r.processed; val saved = r.tagged; val state = r.stop.name     // counts and an enum name only: the log-content rule
-        PcLog.i(TAG, "detection run processed=$n tagged=$saved stop=$state")
-        return if (r.stop == DetectionRunner.Stop.BUSY || r.stop == DetectionRunner.Stop.FAILED) Result.retry() else Result.success()
+        // the periodic request and its chained successor must never analyse the same library twice at once
+        if (!running.compareAndSet(false, true)) return Result.success()
+        try {
+            val o = DetectionDrain(runner::runOnce, android.os.SystemClock::elapsedRealtime, stopped = { isStopped }).drain()
+            PcLog.i(TAG, "detection run processed=${o.processed} tagged=${o.tagged} batches=${o.batches} stop=${o.last.name}")     // counts and an enum name only: the log-content rule
+            return when (DetectionDrain.next(o)) {
+                DetectionDrain.Next.CHAIN -> { enqueueChain(app); Result.success() }
+                DetectionDrain.Next.RETRY -> Result.retry()
+                DetectionDrain.Next.FINISHED -> Result.success()
+            }
+        } finally { running.set(false) }
     }
 
     /** The same rules as the caption queue: no background model work while the phone is hot (MODERATE and above), in battery saver, or at or below the user's battery limit while unplugged. */
@@ -93,12 +100,22 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
     companion object {
         const val TAG = "PcDetect"
         const val WORK_NAME = "detection_worker"
+        const val CHAIN_NAME = "detection_chain"
+        private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /** The continuation of a drain that ran out of time with photos left (replaces the finished request, like the photo index), or, with [successor] false, a first start that keeps one already queued. */
+        fun enqueueChain(context: Context, successor: Boolean = true) {
+            val req = androidx.work.OneTimeWorkRequestBuilder<DetectionWorker>().setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).build()
+            WorkManager.getInstance(context).enqueueUniqueWork(CHAIN_NAME, if (successor) androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE else androidx.work.ExistingWorkPolicy.KEEP, req)
+        }
+
         /** Frames younger than this are never passed by the "already tagged" shortcut: they are re-analysed (cheap, few) so the writer can still request their Moment rebuild. */
         const val RECENT_MS = 2L * 3600 * 1000
         /** Called at app start and when the master switch goes on: a periodic run (every 15 minutes) with the battery-not-low constraint; the worker itself refuses while the switch is off. */
         fun ensureScheduled(context: Context) {
             val req = PeriodicWorkRequestBuilder<DetectionWorker>(15, TimeUnit.MINUTES).setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, req)
+            enqueueChain(context, successor = false)     // start draining now; the worker ends at once while the switch is off
         }
     }
 }

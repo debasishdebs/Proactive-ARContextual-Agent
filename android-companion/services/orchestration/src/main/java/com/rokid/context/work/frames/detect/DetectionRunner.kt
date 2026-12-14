@@ -47,7 +47,8 @@ class DetectionRunner(
     /** v1.4.1: whether an enrolled person still exists. Asked right before and after a name is written: a person removed meanwhile never keeps a note. */
     private val personPresent: suspend (personId: String) -> Boolean = { true },
 ) {
-    enum class Stop { DONE, NOT_ALLOWED, BUSY, MODELS_MISSING, FAILED }
+    /** [MORE]: the per-run limit was reached and frames remain (run again); [DONE]: nothing is left to analyse (or a Delete all restarted the table). */
+    enum class Stop { DONE, MORE, NOT_ALLOWED, BUSY, MODELS_MISSING, FAILED }
     class Result(val processed: Int, val tagged: Int, val stop: Stop)
 
     suspend fun runOnce(limit: Int = 8): Result {
@@ -62,7 +63,7 @@ class DetectionRunner(
             for ((row, f) in batch) {
                 // a Delete all while this run was working restarted the table: the cursor no longer means anything, start over next time
                 if (com.rokid.context.provenance.ProvenanceGate.forGraph(com.rokid.context.memory.MemoryGraph.get(context)).check(emptyList<String>(), startGeneration) is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied) { cursor.reset(signature); return Result(processed, tagged, Stop.DONE) }   // the gate's wipe check
-                if (analysed >= limit) return Result(processed, tagged, Stop.DONE)
+                if (analysed >= limit) return Result(processed, tagged, Stop.MORE)
                 if (!allowed()) return Result(processed, tagged, Stop.NOT_ALLOWED)
                 if (done(f)) { cursor.set(row); cursor.setLast(row, f.id); processed++; continue }      // nothing to do: not an analysed frame
                 analysed++
@@ -95,7 +96,7 @@ class DetectionRunner(
                 cursor.clearFailures(f.id); cursor.set(row); cursor.setLast(row, f.id); processed++
             }
         }
-        return Result(processed, tagged, Stop.DONE)
+        return Result(processed, tagged, if (frames(cursor.get(), 1).isEmpty()) Stop.DONE else Stop.MORE)   // the limit ended the loop: is anything really left?
     }
 
     companion object { const val MAX_FAILURES = 3; private const val BATCH = 100 }
