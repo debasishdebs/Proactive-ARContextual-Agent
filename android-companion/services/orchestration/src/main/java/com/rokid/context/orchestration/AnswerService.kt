@@ -153,6 +153,8 @@ class AnswerService(
         val markIds: Set<String> = emptySet(),
         /** v1.11: the visited-places answer, written on the phone from the list (one header line, one line per place). Set = no model call at all: no prompt, no endpoint, nothing leaves the phone. */
         val localAnswer: String? = null,
+        /** v1.11: the typed ids (`card:`, `loc:`, `pin:`, `mark:`) the visited-places answer rests on; stored as its dependencies so removing any of them redacts it. */
+        val visitedDeps: Set<String> = emptySet(),
     ) {
         val ids: Set<String> get() = memories.map { it.id }.toSet() + photos.map { it.citeId }
 
@@ -248,6 +250,7 @@ class AnswerService(
      */
     private suspend fun visitedTry(q: String, nowMs: Long): VisitedTry? {
         val src = visited ?: return null
+        if (!builtInPlan()) return null // a published Query pipeline of the owner's own keeps its route
         val ask = com.rokid.context.orchestration.retrieval.VisitedIntent.parse(q, nowMs, zone()) ?: return null
         val r = try {
             src.list(ask.window?.fromMs ?: 0L, ask.window?.toMs ?: (nowMs + 1), ask.region)
@@ -259,22 +262,24 @@ class AnswerService(
         val lines = AskText.bounded(com.rokid.context.work.frames.place.VisitedPlaces.lines(r, zone()), VISITED_CHARS)
         val head = "Places visited ($what)" + (if (r.unplaced > 0) "; ${r.unplaced} more saved locations matched no known place" else "") + ":"
         return VisitedTry(Retrieved(
-            PromptVars(
-                question = PromptComposer.dataBlock("question", listOf(q)),
-                retrievedMemories = PromptComposer.dataBlock("memories", listOf(head) + lines), // never sent: the answer is local (below)
-                contextSources = PromptComposer.dataBlock("sources", emptyList()),
-            ),
+            PromptVars(), // no prompt variable ever holds a visit: the answer is local
             emptyList(), fenceIds = r.frameIds.map { PHOTO_CITE_PREFIX + it }.toSet(), listed = true, markIds = r.markIds,
-            localAnswer = (listOf(head) + lines).joinToString("\n"),
+            localAnswer = (listOf(head) + lines).joinToString("\n"), visitedDeps = r.deps,
         ), null)
     }
 
-    /** [plan]: the sources and params of the Query flow; the built-in plan is today's Ask (the memory and photo stores, the user's settings). */
-    suspend fun retrieve(question: String, nowMs: Long, plan: FlowPlan = FlowPlan.BUILT_IN_QUERY): Retrieved {
+    private suspend fun builtInPlan(): Boolean {
+        val plan = try { flows.plan(FlowPlan.Kind.QUERY) } catch (c: CancellationException) { throw c } catch (e: Exception) { null }
+        return plan == null || plan == FlowPlan.BUILT_IN_QUERY
+    }
+
+    /**
+     * [plan]: the sources and params of the Query flow; the built-in plan is today's Ask (the memory and photo stores, the user's settings). [visitedNote]: the visited-places route found nothing ([visitedTry]), so this normal
+     * Ask carries a note line saying so. The visited-places route itself is NEVER taken here: callers of this function (the Prompt Editor's test bed, the debug views) always get an ordinary retrieval, with no visit in any prompt variable.
+     */
+    suspend fun retrieve(question: String, nowMs: Long, plan: FlowPlan = FlowPlan.BUILT_IN_QUERY, visitedNote: String? = null): Retrieved {
         val q = AskText.collapse(question).take(MAX_QUESTION)
         val builtIn = plan == FlowPlan.BUILT_IN_QUERY
-        val visitedTry = if (builtIn) visitedTry(q, nowMs) else null
-        visitedTry?.hit?.let { return it }
         val ragSources = plan.askSources(windowOf(q, nowMs, plan.window)).map { if (builtIn && it is RagSource.MemoryStore) it.copy(stateNewest = true) else it }
         // T10: the search words (and the own-language probe) replace the question for the SEARCH only; the Answer prompt below still gets the original question.
         // Multilingual flag ON: the built-in plan gets the same step (same fences); its failure falls back to the offline lexicon. OFF: exactly the plan's own node, if any.
@@ -286,7 +291,7 @@ class AnswerService(
             PromptVars(
                 // The question is user (later ASR) text: a data block folds look-alike markers as for memories.
                 question = PromptComposer.dataBlock("question", listOf(q)),
-                retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(visitedTry?.note, c.windowNote) + c.memoryLines + c.photoLines + c.recentLines + c.history),
+                retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(visitedNote, c.windowNote) + c.memoryLines + c.photoLines + c.recentLines + c.history),
                 contextSources = PromptComposer.dataBlock("sources", sources.lines(q, nowMs)),
             ),
             c.memories + c.recent, c.photos, c.images, c.imageEndpointId, c.historyIds, semanticOff = c.semanticOff, historyRefs = c.historyRefs,
@@ -393,7 +398,10 @@ class AnswerService(
         zoneGuard.prepare() // the stored zone records, before the first check (a process that died in a zone refuses until the controller judged)
         val ticket = zoneGuard.ticket() // taken BEFORE the first check: a zone that starts after it closes it, and every provider dispatch below is fenced by it
         zoneGuard.check() // Z1 point 0: nothing starts in a zone (the backlog extraction below is a model call too)
-        try {
+        // v1.11: a "which places did I visit" question is selected FIRST. A local answer does no backlog extraction, reads no photo for upload and calls no endpoint of any kind.
+        val visitedTry = visitedTry(q, nowMs)
+        val local = visitedTry?.hit
+        if (local == null) try {
             zoned(ticket) { beforeRetrieve() }
         } catch (c: CancellationException) {
             throw c
@@ -403,7 +411,7 @@ class AnswerService(
         val lease = com.rokid.context.orchestration.DataOpGate.shared.lease(com.rokid.context.memory.forget.lifecycle.Leases.Kind.ASK, emptyList(), generation)
         try {
             zoneGuard.check() // Z1 point 1
-            val r = zoned(ticket) { retrieveWithFlow(q, nowMs) }
+            val r = local ?: zoned(ticket) { retrieveWithFlow(q, nowMs, visitedTry?.note) }
             lease.extend(com.rokid.context.memory.forget.lifecycle.Leases.refsOf(r.ids + r.fenceIds) + com.rokid.context.memory.forget.lifecycle.Leases.marks(r.markIds)) // what this answer reads: a Forget that reaches it revokes the lease
             // An action command ("note that…") needs no memory: only other asks stop at "nothing yet" (user notes). The visited-places list stands on places, not memories.
             if (r.memories.isEmpty() && r.photos.isEmpty() && !r.listed && !ActionTriggers.matches(q)) {
@@ -433,11 +441,11 @@ class AnswerService(
                 // model answered, so the reply may hold forgotten text: store it redacted, with no sources and no proposal. One gate: a wipe writes nothing, a forgotten source redacts.
                 val verdict = com.rokid.context.provenance.ProvenanceGate.forGraph(memory).check(com.rokid.context.model.PayloadSources.stored(emptyList(), r.ids + r.fenceIds + out.sources, r.markIds), generation)
                 if (verdict == com.rokid.context.provenance.ProvenanceGate.Verdict.Denied(com.rokid.context.provenance.ProvenanceGate.Reason.WIPED)) return@commit false
-                redacted = verdict != com.rokid.context.provenance.ProvenanceGate.Verdict.Live
+                redacted = verdict != com.rokid.context.provenance.ProvenanceGate.Verdict.Live || (r.visitedDeps.isNotEmpty() && visited?.stillLive(r.visitedDeps) == false) // a card, saved location or pin the list rests on was removed meanwhile
                 memory.asks.add(
                     if (redacted) AskEntity(id, nowMs, q, com.rokid.context.memory.forget.ForgetService.REDACTED, "[]", null, source, true,
                         sourceStates = if (com.rokid.context.memory.forget.lifecycle.ForgetV2.on && source != AskSourceStates.EVAL_SOURCE) AskSourceStates.forgotten() else null) // forgetV2: a source forgotten while the model answered is the same state as one forgotten later
-                    else AskEntity(id, nowMs, q, text, AskSources.encodeWithDeps(cited, r.fenceIds + r.ids) /* codex r15: every input, cited or not, is a dependency (the forgetV2 rules read the source states instead) */, null, source, false,
+                    else AskEntity(id, nowMs, q, text, AskSources.encodeWithDeps(cited, r.fenceIds + r.ids + r.visitedDeps) /* codex r15: every input, cited or not, is a dependency (the forgetV2 rules read the source states instead) */, null, source, false,
                         sourceStates = if (source != AskSourceStates.EVAL_SOURCE) AskSourceStates.live(cited, r.historyRefs) else null /* M5: cited ids + history items, ids only; an eval ask is unaffected */),
                 )
                 // v18 WP11a: the model that wrote the answer, in the same commit; a redacted answer has no text, so no attribution (and a re-saved id loses an older row)
@@ -518,11 +526,11 @@ class AnswerService(
     }
 
     /** The published Query pipeline's retrieval; any problem with it (lookup, compile, retrieval) runs the built-in flow instead. Cancellation propagates. */
-    private suspend fun retrieveWithFlow(q: String, nowMs: Long): Retrieved {
+    private suspend fun retrieveWithFlow(q: String, nowMs: Long, visitedNote: String? = null): Retrieved {
         val plan = try { flows.plan(FlowPlan.Kind.QUERY) } catch (c: CancellationException) { throw c } catch (e: Exception) {
             PcLog.w(TAG, "query pipeline lookup failed (${e.javaClass.simpleName}); built-in flow"); null
         }
-        if (plan == null || plan == FlowPlan.BUILT_IN_QUERY) return retrieve(q, nowMs)
+        if (plan == null || plan == FlowPlan.BUILT_IN_QUERY) return retrieve(q, nowMs, visitedNote = visitedNote)
         // the delivery target belongs to the plan, not to its retrieval: a retrieval that fell back still answers where the flow says
         return try { retrieve(q, nowMs, plan).copy(target = plan.target) } catch (c: CancellationException) { throw c } catch (e: Exception) {
             PcLog.w(TAG, "query pipeline failed (${e.javaClass.simpleName}); built-in flow"); retrieve(q, nowMs).copy(target = plan.target)

@@ -47,14 +47,14 @@ class VisitedPlacesDaoTest {
         mark("m1"); loc("x1", 1, "MARK", "m1"); loc("x2", 2, "MARK", "gone")
         val got = located()
         assertEquals(listOf("x1"), got.map { it.momentId })
-        assertTrue(got.single().marked); assertEquals("MARK", got.single().anchorKind); assertEquals("m1", got.single().anchorId)
+        assertEquals("m1", got.single().markLabelId); assertEquals("MARK", got.single().anchorKind); assertEquals("m1", got.single().anchorId)
     }
 
     @Test fun aPhotoIsMarkedOnlyByARealMarkOnIt() = runBlocking {
         frame("f-p"); frame("f-q"); frame("f-r")
         loc("p", 1); loc("q", 2); loc("r", 3)
         mark("m-p", "voice", frameId = "f-p"); mark("m-q", "ask_tap", frameId = "f-q"); mark("m-r:i", "tap", frameId = "f-r") // a tap that only started an Ask and an intent row are not marks
-        assertEquals(mapOf("p" to true, "q" to false, "r" to false), located().associate { it.momentId to it.marked })
+        assertEquals(mapOf("p" to true, "q" to false, "r" to false), located().associate { it.momentId to (it.markLabelId != null) })
     }
 
     @Test fun placeLinksInTheWindowSkipATombstonedMoment() = runBlocking {

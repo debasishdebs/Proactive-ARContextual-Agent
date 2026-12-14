@@ -43,13 +43,13 @@ data class LocatedMoment(val momentId: String, val lat: Double, val lon: Double,
 data class SceneLocatedMoment(val sceneId: String, val momentId: String, val lat: Double, val lon: Double, val atMs: Long)
 
 /**
- * One LIVE saved location for the visited-places list: [marked] = a mark of the user's (tap or voice, not the tap that only started an Ask) is this Moment's anchor or sits on its photo.
+ * One LIVE saved location for the visited-places list: [markLabelId] = the id of a mark of the user's (tap or voice, not the tap that only started an Ask) that is this Moment's anchor or sits on its photo, else null.
  * The caller must never log it.
  */
-data class VisitedLocated(val momentId: String, val atMs: Long, val lat: Double, val lon: Double, val anchorKind: String, val anchorId: String, val marked: Boolean)
+data class VisitedLocated(val momentId: String, val atMs: Long, val lat: Double, val lon: Double, val anchorKind: String, val anchorId: String, val markLabelId: String?)
 
 @Dao
-abstract class MomentLocationDao {
+abstract class MomentLocationDao : AskCiteRedactDao() {
     @Query("SELECT * FROM moment_location WHERE momentId IN (:ids)") protected abstract suspend fun ofChunk(ids: List<String>): List<MomentLocationEntity>
     @Query("SELECT COUNT(*) FROM moment_location") abstract suspend fun count(): Int
 
@@ -69,7 +69,7 @@ abstract class MomentLocationDao {
      * and a mark anchor whose mark is gone are left out even if a location row is still there. Read only.
      */
     @Query("SELECT l.momentId AS momentId, l.atMs AS atMs, l.lat AS lat, l.lon AS lon, l.anchorKind AS anchorKind, l.anchorId AS anchorId, " +
-        "EXISTS(SELECT 1 FROM canvas_label c WHERE c.kind = 'MOMENT' AND c.labelId NOT LIKE '%:i' AND c.source <> 'ask_tap' AND (c.labelId = l.anchorId OR c.frameId = l.anchorId)) AS marked " +
+        "(SELECT MIN(c.labelId) FROM canvas_label c WHERE c.kind = 'MOMENT' AND c.labelId NOT LIKE '%:i' AND c.source <> 'ask_tap' AND (c.labelId = l.anchorId OR c.frameId = l.anchorId)) AS markLabelId " +
         "FROM moment_location l WHERE l.atMs >= :from AND l.atMs < :to AND l.momentId NOT IN (SELECT momentId FROM moment_tombstone) AND " +
         "((l.anchorKind = 'FRAME' AND EXISTS(SELECT 1 FROM frame_meta f WHERE f.frameId = l.anchorId) AND l.anchorId NOT IN (SELECT frameId FROM forget_tombstone)) OR " +
         "(l.anchorKind = 'MARK' AND EXISTS(SELECT 1 FROM canvas_label k WHERE k.labelId = l.anchorId AND k.kind = 'MOMENT'))) ORDER BY l.atMs, l.momentId LIMIT :limit")
@@ -92,16 +92,22 @@ abstract class MomentLocationDao {
     /** INSERT OR IGNORE: the first writer wins and a backfill never overwrites a row. Returns the new rowid, or -1 when the row was already there. */
     @Insert(onConflict = OnConflictStrategy.IGNORE) abstract suspend fun insertIfAbsent(row: MomentLocationEntity): Long
 
+    @Query("SELECT momentId FROM moment_location WHERE anchorId IN (:ids)") protected abstract suspend fun momentIdsOfAnchors(ids: List<String>): List<String>
+    @Query("SELECT momentId FROM moment_location WHERE atMs BETWEEN :from AND :to") protected abstract suspend fun momentIdsBetween(from: Long, to: Long): List<String>
+    @Query("SELECT momentId FROM moment_location") protected abstract suspend fun allMomentIds(): List<String>
     @Query("DELETE FROM moment_location WHERE anchorId IN (:ids)") protected abstract suspend fun deleteAnchorChunk(ids: List<String>): Int
     @Query("DELETE FROM moment_location WHERE momentId IN (:ids)") protected abstract suspend fun deleteMomentChunk(ids: List<String>): Int
 
     /** Inclusive on both ends, on [MomentLocationEntity.atMs]. */
-    @Query("DELETE FROM moment_location WHERE atMs BETWEEN :from AND :to") abstract suspend fun deleteBetween(from: Long, to: Long): Int
-    @Query("DELETE FROM moment_location") abstract suspend fun deleteAllMomentLocations(): Int
+    @Query("DELETE FROM moment_location WHERE atMs BETWEEN :from AND :to") protected abstract suspend fun deleteBetweenRow(from: Long, to: Long): Int
+    /** A removed location redacts the visited-places answers that rest on it (v1.11), in the same transaction. */
+    @Transaction open suspend fun deleteBetween(from: Long, to: Long): Int { redactAsksCiting(VisitedCites.LOC, momentIdsBetween(from, to)); return deleteBetweenRow(from, to) }
+    @Query("DELETE FROM moment_location") protected abstract suspend fun deleteAllMomentLocationsRow(): Int
+    @Transaction open suspend fun deleteAllMomentLocations(): Int { redactAsksCiting(VisitedCites.LOC, allMomentIds()); return deleteAllMomentLocationsRow() }
 
     @Transaction open suspend fun of(ids: Collection<String>): List<MomentLocationEntity> = ids.distinct().chunked(CHUNK).flatMap { ofChunk(it) }
-    @Transaction open suspend fun deleteForAnchors(ids: Collection<String>): Int = ids.distinct().chunked(CHUNK).sumOf { deleteAnchorChunk(it) }
-    @Transaction open suspend fun deleteForMoments(ids: Collection<String>): Int = ids.distinct().chunked(CHUNK).sumOf { deleteMomentChunk(it) }
+    @Transaction open suspend fun deleteForAnchors(ids: Collection<String>): Int = ids.distinct().chunked(CHUNK).sumOf { c -> redactAsksCiting(VisitedCites.LOC, momentIdsOfAnchors(c)); deleteAnchorChunk(c) }
+    @Transaction open suspend fun deleteForMoments(ids: Collection<String>): Int = ids.distinct().chunked(CHUNK).sumOf { c -> redactAsksCiting(VisitedCites.LOC, c); deleteMomentChunk(c) }
 
     private companion object { const val CHUNK = 500 }
 }

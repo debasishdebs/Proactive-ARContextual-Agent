@@ -41,6 +41,15 @@ class VisitedIntentTest {
         ).forEach { assertNull(it, ask(it)) }
     }
 
+    @Test fun aNoteOrReminderCommandIsNeverThisQuestionEvenWhenItMentionsPlacesVisited() {
+        listOf(
+            "Note that the places I visited today were closed", "note that the places I visited yesterday were great", "Make a note: which places did I visit in Sikkim", "remember that I visited Gangtok yesterday",
+            "Remind me which places I visited last week", "add a note about the places I visited", "take a note: places I've been to", "jot down the places I visited today", "write this down: places I visited yesterday",
+            "Please note the places I visited", "set a reminder about the places I visited", "Remember to list the places I visited",
+        ).forEach { assertNull(it, ask(it)) }
+        assertNotNull(ask("which places did I visit yesterday")); assertNotNull(ask("did I visit in Sikkim"))
+    }
+
     @Test fun theRegionIsThePlaceNameAfterInAroundNearOrAtOrAfterVisit() {
         assertEquals("darjeeling", ask("which places did I visit in Darjeeling yesterday")!!.region)
         assertEquals("darjeeling", ask("which places did I visit in Darjeeling last week?")!!.region)

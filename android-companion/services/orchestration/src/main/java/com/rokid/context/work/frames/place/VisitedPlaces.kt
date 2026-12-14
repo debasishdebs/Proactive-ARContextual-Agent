@@ -1,5 +1,6 @@
 package com.rokid.context.work.frames.place
 
+import com.rokid.context.memory.db.VisitedCites
 import com.rokid.context.memory.place.Geo
 import java.time.Instant
 import java.time.ZoneId
@@ -21,9 +22,9 @@ data class VisitedArea(val id: String, val name: String, val south: Double, val 
 }
 
 /** A card that was shown (the history rows of the window, already filtered to shown ones). [members] = the cluster's places. [frameId] = its photo (null when the photo is gone or there was none). */
-data class VisitedCard(val at: Long, val placeId: String, val title: String, val members: List<String>, val kind: String, val frameId: String? = null)
+data class VisitedCard(val at: Long, val placeId: String, val title: String, val members: List<String>, val kind: String, val frameId: String? = null, val id: String = "")
 
-/** A Moment with a saved location, live (the reader already left out forgotten ones). [marked] = the user marked it. [frameId] / [markId] = what anchors it (a photo or a mark), for the Forget fence of the answer. */
+/** A Moment with a saved location, live (the reader already left out forgotten ones). [marked] = the user marked it. [frameId] = the photo that anchors it; [markId] = the user's mark on it (the mark itself, or a mark on its photo); both for the Forget fence of the answer. */
 data class VisitedMoment(val momentId: String, val at: Long, val lat: Double, val lon: Double, val marked: Boolean, val frameId: String? = null, val markId: String? = null)
 
 /** A pointer from a place to a Moment of the window (a card's link, or an extra reference photo). [frameId] = the photo the link was made from. */
@@ -45,6 +46,8 @@ interface VisitedData {
     suspend fun packAt(lat: Double, lon: Double): List<KnownPlace>
     suspend fun packByIds(ids: List<String>): List<KnownPlace>
     suspend fun areas(): List<VisitedArea>
+    /** Whether every typed dependency in [deps] still exists (cards, saved locations, pins; marks are fenced by the answer's own mark check). Default: yes. */
+    suspend fun stillLive(deps: Set<String>): Boolean = true
 }
 
 /** One place of the list. [visits]: separate stays (events more than [VisitedPlaces.VISIT_GAP_MS] apart count as another). */
@@ -54,13 +57,19 @@ data class VisitedPlace(val id: String, val name: String, val firstAt: Long, val
  * [unplaced]: located Moments of the window that matched no known place and no named seed area (counted, never named). [frameIds] / [markIds]: the photos and marks the listed places rest on (ids only), so the Ask
  * can fence its answer against a Forget of any of them.
  */
-data class VisitedResult(val places: List<VisitedPlace>, val unplaced: Int, val frameIds: Set<String> = emptySet(), val markIds: Set<String> = emptySet()) {
+data class VisitedResult(
+    val places: List<VisitedPlace>, val unplaced: Int, val frameIds: Set<String> = emptySet(), val markIds: Set<String> = emptySet(),
+    /** Every other source the list rests on, typed ([com.rokid.context.memory.db.VisitedCites]: `card:`, `loc:`, `pin:`, `mark:`): the answer stores them as dependencies and is redacted when ANY is removed. */
+    val deps: Set<String> = emptySet(),
+) {
     val isEmpty: Boolean get() = places.isEmpty()
 }
 
-/** What the Ask route and the list view call: the window as asked (half-open, `[fromMs, toMs)`) and an optional region phrase. */
+/** What the Ask route calls: the window as asked (half-open, `[fromMs, toMs)`) and an optional region phrase. */
 fun interface VisitedList {
     suspend fun list(fromMs: Long, toMs: Long, region: String?): VisitedResult
+    /** Whether every typed dependency in [deps] (a [VisitedResult.deps] set) still exists; asked inside the answer's commit. Default: yes (a fake list). */
+    suspend fun stillLive(deps: Set<String>): Boolean = true
 }
 
 /**
@@ -72,7 +81,9 @@ fun interface VisitedList {
  * area it lies in contains the phrase as whole words: the pack has no admin-region field, so a region the data does not name finds nothing.
  */
 class VisitedPlaces(private val data: VisitedData) : VisitedList {
-    private class Ev(val at: Long, val why: VisitWhy, val frame: String? = null, val mark: String? = null)
+    override suspend fun stillLive(deps: Set<String>): Boolean = data.stillLive(deps)
+
+    private class Ev(val at: Long, val why: VisitWhy, val frame: String? = null, val mark: String? = null, val dep: String? = null)
 
     override suspend fun list(fromMs: Long, toMs: Long, region: String?): VisitedResult {
         if (toMs <= fromMs) return VisitedResult(emptyList(), 0)
@@ -80,7 +91,7 @@ class VisitedPlaces(private val data: VisitedData) : VisitedList {
         val areas = data.areas()
         val events = HashMap<String, MutableList<Ev>>()
         val known = HashMap<String, KnownPlace>().apply { putAll(pins) }
-        fun add(id: String, at: Long, why: VisitWhy, frame: String? = null, mark: String? = null) { events.getOrPut(id) { ArrayList() } += Ev(at, why, frame, mark) }
+        fun add(id: String, at: Long, why: VisitWhy, frame: String? = null, mark: String? = null, dep: String? = null) { events.getOrPut(id) { ArrayList() } += Ev(at, why, frame, mark, dep) }
 
         val cards = data.cards(fromMs, toMs)
         val links = data.links(fromMs, toMs)
@@ -92,9 +103,9 @@ class VisitedPlaces(private val data: VisitedData) : VisitedList {
             val ids = (if (c.members.isEmpty()) listOf(c.placeId) else c.members).filter { it != NO_PLACE && it.isNotBlank() }
             for (id in ids) {
                 val p = known[id]
-                if (p != null) add(id, c.at, VisitWhy.CARD, c.frameId)
+                if (p != null) add(id, c.at, VisitWhy.CARD, c.frameId, dep = card(c))
                 else if (c.members.isEmpty() && !id.startsWith(USER) && c.title.isNotBlank()) { // a pack place that was evicted: the card's own title still names it
-                    known.getOrPut(id) { KnownPlace(id, c.title, 0.0, 0.0, 0) }; add(id, c.at, VisitWhy.CARD, c.frameId)
+                    known.getOrPut(id) { KnownPlace(id, c.title, 0.0, 0.0, 0) }; add(id, c.at, VisitWhy.CARD, c.frameId, dep = card(c))
                 }
             }
         }
@@ -106,27 +117,31 @@ class VisitedPlaces(private val data: VisitedData) : VisitedList {
             val place = nearest(m, pins.values, data.packAt(m.lat, m.lon))
             if (place != null) {
                 known.getOrPut(place.id) { place }
-                add(place.id, m.at, if (m.marked) VisitWhy.MARK else VisitWhy.MOMENT, m.frameId, m.markId)
+                add(place.id, m.at, if (m.marked) VisitWhy.MARK else VisitWhy.MOMENT, m.frameId, m.markId, VisitedCites.LOC + m.momentId)
                 continue
             }
             val area = areas.firstOrNull { it.contains(m.lat, m.lon) }
             if (area == null) { unplaced++; continue }
             known.getOrPut(area.id) { KnownPlace(area.id, area.name, 0.0, 0.0, 0, area = true) }
-            add(area.id, m.at, if (m.marked) VisitWhy.MARK else VisitWhy.MOMENT, m.frameId, m.markId)
+            add(area.id, m.at, if (m.marked) VisitWhy.MARK else VisitWhy.MOMENT, m.frameId, m.markId, VisitedCites.LOC + m.momentId)
         }
 
         val keep = if (region.isNullOrBlank()) events.keys else matching(events.keys, known, areas, region)
         val used = HashSet<Ev>()
+        val pinDeps = HashSet<String>()
         val places = keep.mapNotNull { id ->
             val p = known[id] ?: return@mapNotNull null
             val evs = events[id].orEmpty().sortedBy { it.at }
             if (p.name.isBlank() || evs.isEmpty()) return@mapNotNull null
             used += evs
+            if (p.user) pinDeps += VisitedCites.PIN + id
             val why = evs.map { it.why }.toMutableSet().also { if (p.user) it += VisitWhy.PIN else if (!p.area) it += VisitWhy.SEED }
             VisitedPlace(id, p.name, evs.first().at, evs.last().at, visitsOf(evs.map { it.at }), why)
         }.sortedWith(compareBy({ it.firstAt }, { it.name.lowercase(Locale.ROOT) }, { it.id })).take(MAX_PLACES)
-        return VisitedResult(places, unplaced, used.mapNotNull { it.frame }.toSet(), used.mapNotNull { it.mark }.toSet())
+        return VisitedResult(places, unplaced, used.mapNotNull { it.frame }.toSet(), used.mapNotNull { it.mark }.toSet(), used.mapNotNull { it.dep }.toSet() + used.mapNotNull { it.mark }.map { VisitedCites.MARK + it } + pinDeps)
     }
+
+    private fun card(c: VisitedCard): String? = c.id.takeIf { it.isNotEmpty() }?.let { VisitedCites.CARD + it }
 
     /** The known place whose radius contains [m] and whose centre is nearest (a small place inside a big site wins over the site); a pin wins a tie. [pack] is what the pack holds at the point. */
     private fun nearest(m: VisitedMoment, pins: Collection<KnownPlace>, pack: List<KnownPlace>): KnownPlace? =

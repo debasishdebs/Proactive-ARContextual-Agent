@@ -23,6 +23,8 @@ object VisitedIntent {
     private val PLACES_VISITED = rx("\\b$NOUN\\s+visited\\b|\\bvisited\\s+$NOUN\\b")
     private val WHERE = rx("\\bwhere\\s+(?:all\\s+)?(?:did|have|had|do)\\s+$SUBJ\\s+(?:ever\\s+)?(?:go|gone|been|visit|travel|travelled|traveled|went|stop|stopped|roam|wander|walk|walked|explore|explored)\\b|\\bwhere\\s+(?:have\\s+)?(?:i|we)\\s*(?:'ve)?\\s+been\\b")
     private val DID_VISIT = rx("\\b(?:did|have|had)\\s+$SUBJ\\s+(?:ever\\s+|already\\s+)?(?:visit(?:ed)?|been\\s+(?:to|in)|gone\\s+to|go\\s+to|went\\s+to|travel(?:l)?ed\\s+to|traveled\\s+to|stop(?:ped)?\\s+(?:at|in|by))\\b")
+    /** A command is never this question, whatever it mentions ("note that the places I visited were closed"): [com.rokid.context.orchestration.ActionTriggers] plus the other note and reminder phrasings. */
+    private val COMMAND = rx("\\b(?:add|take|write|jot|save|keep|put)\\s+(?:a\\s+|this\\s+|that\\s+)?(?:note|reminder)\\b|\\b(?:jot|write)\\s+(?:this\\s+|that\\s+|it\\s+)?down\\b|\\bnote\\s+(?:down|to\\s+self)\\b|\\bremember\\s+(?:that|this|to)\\b|\\bset\\s+a\\s+reminder\\b|^\\s*(?:please\\s+)?(?:note|remember|remind)\\b")
     private val WHEN = rx("^\\s*when\\b|\\bwhen\\s+(?:did|was|were)\\b")
 
     private val OBJECT = rx("\\b(?:visit(?:ed)?|been\\s+to|been\\s+in|gone\\s+to|go\\s+to|went\\s+to|travel(?:l)?ed\\s+to|traveled\\s+to|stop(?:ped)?\\s+(?:at|in|by))\\s+(?:the\\s+)?")
@@ -42,7 +44,7 @@ object VisitedIntent {
     /** Null when [question] is not a visited-places question. */
     fun parse(question: String, nowMs: Long, zone: ZoneId): VisitedAsk? {
         val q = question.lowercase(Locale.ROOT).replace('’', '\'').replace(Regex("\\s+"), " ").trim()
-        if (q.isEmpty() || WHEN.matcher(q).find()) return null
+        if (q.isEmpty() || WHEN.matcher(q).find() || com.rokid.context.orchestration.ActionTriggers.matches(q) || COMMAND.matcher(q).find()) return null
         val hit = listOf(WHICH, PLACES_I, PLACES_VISITED, WHERE, DID_VISIT).any { it.matcher(q).find() }
         if (!hit) return null
         val window = TimeWindowRules.parse(question, nowMs, zone)
