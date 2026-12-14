@@ -62,12 +62,12 @@ class HubVoiceWiringTest {
         override suspend fun aiHealth(nowMs: Long): Health = Health.Ok
     }
 
-    private fun TestScope.hub(link: FakeGlassesLink): Hub {
+    private fun TestScope.hub(link: FakeGlassesLink, warm: () -> Unit = {}): Hub {
         val pauses = HubPauses(db.pauseDao()) { now }
         val ledger = ReceivedFrameLedger(File(tmp.root, "ledger.txt"))
         val ingestor = FrameIngestor(File(tmp.root, "inbox"), FrameReassembler(), FrameAdmission(ledger, pauses), ledger, onStored = {})
         val settings = HubSettingsStore(ctx.getSharedPreferences("hub_voice_${tmp.root.name}", 0)) { "hud" }
-        return Hub(backgroundScope, link, pauses, settings, ingestor, sources, clock = { now }, io = StandardTestDispatcher(testScheduler), voice = voice)
+        return Hub(backgroundScope, link, pauses, settings, ingestor, sources, clock = { now }, io = StandardTestDispatcher(testScheduler), voice = voice, warmOnListen = warm)
             .also { it.start(); runCurrent() }
     }
     private fun FakeGlassesLink.lastOn(channel: String) = sent.last { it.first == channel }.second
@@ -132,5 +132,22 @@ class HubVoiceWiringTest {
         link.emit(GlassesEvent.ListenEnd); runCurrent()
         assertEquals(listOf("start", "end"), voice.calls)
         assertEquals(listOf(3_200), voice.audio)
+    }
+
+    /** A glasses voice ask starting warms the photo-search text model (so the first question does not wait for a cold load); other commands and audio do not. */
+    @Test fun aGlassesListenStartWarmsThePhotoSearchOnce() = runTest {
+        val link = FakeGlassesLink(); var warms = 0
+        hub(link) { warms++ }
+        link.emit(GlassesEvent.Audio(ByteArray(3_200))); link.emit(GlassesEvent.Cmd(Command.Cancel)); runCurrent()
+        assertEquals("audio and cancel do not warm", 0, warms)
+        link.emit(GlassesEvent.Cmd(Command.ListenStart)); runCurrent()
+        assertEquals(1, warms)
+    }
+
+    @Test fun aFailingWarmUpNeverBreaksTheVoiceAsk() = runTest {
+        val link = FakeGlassesLink()
+        hub(link) { error("no models") }
+        link.emit(GlassesEvent.Cmd(Command.ListenStart)); link.emit(GlassesEvent.Audio(ByteArray(3_200))); link.emit(GlassesEvent.ListenEnd); runCurrent()
+        assertEquals(listOf("start", "end"), voice.calls)
     }
 }

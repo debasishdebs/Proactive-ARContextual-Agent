@@ -292,6 +292,7 @@ object HubGraph {
         return Hub(
             scope, link, pauses, settings, ingestor, LegacyHubSources(app),
             startService = { ContextHubService.ensureRunning(app, force = true) }, voice = com.rokid.context.phone.voice.VoiceGraph.get(app).hubVoice,
+            warmOnListen = { com.rokid.context.ai.embed.siglip.PhotoSearch.get(app).warm() },
             actions = PhoneActions.hubPort(app) { settings.read() }, nudges = PhoneNudges.hubPort(app) { settings.read() },
             reopenGuards = AndroidRelaunchGuards(app, { link.wearing.value }).also { callGuards = it }, reopenEnabled = { KeepRunningNearby.of(app).enabled() }, paired = { com.rokid.context.link.CxrGlassesLink.isPaired(app) },
             onPositiveSignal = { watchdogRef.get()?.onPositiveSignal() }, inFront = ContextHubService::appInForeground,

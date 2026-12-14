@@ -65,6 +65,8 @@ class Hub(
     private val startService: () -> Unit = {},
     /** Voice (Phase 6): glasses voice events go here; its overlay goes into every StateFrame. */
     private val voice: HubVoice = HubVoice.None,
+    /** A glasses voice ask is starting: the photo-search text model starts loading now, so the question's photo search does not wait for a cold load (it runs on [io], never blocks the command). */
+    private val warmOnListen: () -> Unit = {},
     /** Actions (Phase 7): HUD Confirm/Undo go here; its Confirm/undo-toast overlay goes into every StateFrame. */
     private val actions: HubActions = HubActions.None,
     /** Nudges (Phase 7): the latest nudge line and the HUD nudge overlay. */
@@ -722,7 +724,7 @@ class Hub(
                 PcLog.i(TAG, "resume asked for ${c.clears.size} pause(s)")
                 pushSettings(); broadcaster.markDirty()
             }
-            Command.ListenStart -> { PcLog.i(TAG, "listen start"); try { onGlassesListenStart(clock()) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { PcLog.w(TAG, "listen join failed (${e.javaClass.simpleName})") }; voice.onListenStart() }
+            Command.ListenStart -> { PcLog.i(TAG, "listen start"); scope.launch(io) { try { warmOnListen() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { PcLog.w(TAG, "listen warm-up failed (${e.javaClass.simpleName})") } }; try { onGlassesListenStart(clock()) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { PcLog.w(TAG, "listen join failed (${e.javaClass.simpleName})") }; voice.onListenStart() }
             Command.Cancel -> { PcLog.i(TAG, "voice cancel"); voice.onCancel() }
             is Command.Confirm -> { PcLog.i(TAG, "confirm answered"); actions.onConfirm(c.proposalId, c.yes) }
             is Command.DismissPlace -> onPlaceDismissed(c.title, c.cardId, c.why, c.shownMs)
