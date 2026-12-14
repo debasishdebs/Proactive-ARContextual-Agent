@@ -81,6 +81,17 @@ class DbVisitedDataTest {
         assertTrue(db.askDao().byId("a2")!!.redacted)
     }
 
+    @Test fun aFirstLinkKeepsCardBackedVisitsAndTheNewLinkAnswerSurvivesTheRepeatRedaction() = runBlocking {
+        db.askDao().upsert(AskEntity("card", 1, "where", "Asha's Cafe", "[\"${VisitedCites.PIN}${pin.id}\",\"${VisitedCites.CARD}c1\"]", null, "test", false))
+        db.askDao().upsert(AskEntity("old", 1, "where", "Asha's Cafe", "[\"${VisitedCites.PIN}${pin.id}\",\"${VisitedCites.LINK}${pin.id}@2000000\"]", null, "test", false))
+        db.placeCardLogDao().redactPinLink(pin.id, keepLinkAtMs = null, pinCites = false)   // before the write of a FIRST link
+        assertFalse(db.askDao().byId("card")!!.redacted); assertTrue(db.askDao().byId("old")!!.redacted)
+        db.askDao().upsert(AskEntity("old2", 1, "where", "x", "[\"${VisitedCites.LINK}${pin.id}@2000000\"]", null, "test", false)) // saved by an in-flight Ask before the write
+        db.askDao().upsert(AskEntity("new", 1, "where", "Asha's Cafe", "[\"${VisitedCites.PIN}${pin.id}\",\"${VisitedCites.LINK}${pin.id}@3000000\"]", null, "test", false))
+        db.placeCardLogDao().redactPinLink(pin.id, keepLinkAtMs = 3_000_000, pinCites = false)   // after the write
+        assertFalse("an answer that already cites the new link stays", db.askDao().byId("new")!!.redacted); assertTrue(db.askDao().byId("old2")!!.redacted)
+    }
+
     @Test fun aCardMarkedWrongAfterTheAskReadItFailsTheCommitCheck() = runBlocking {
         seed()
         val r = VisitedPlaces(reader()).list(0, 10_000_000, null)

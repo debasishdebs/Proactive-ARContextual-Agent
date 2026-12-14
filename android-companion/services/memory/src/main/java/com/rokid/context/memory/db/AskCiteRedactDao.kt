@@ -13,9 +13,18 @@ abstract class AskCiteRedactDao {
     @Query("UPDATE ask SET answer = :text, sourcesJson = '[]', redacted = 1, sourceStates = :states WHERE redacted = 0 AND instr(sourcesJson, :needle) > 0")
     protected abstract suspend fun redactAsksWith(needle: String, text: String, states: String): Int
 
-    /** Redacts every unredacted answer that rests on [pinId]'s Moment link (whichever Moment) or cites the pin alone (answers from before links were typed). */
-    suspend fun redactAsksOfPinLink(pinId: String): Int =
-        redactAsksWith(VisitedCites.linkNeedle(pinId), ForgetService.REDACTED, AskSourceStates.forgotten()) + redactAsksCiting(VisitedCites.PIN, listOf(pinId))
+    @Query("UPDATE ask SET answer = :text, sourcesJson = '[]', redacted = 1, sourceStates = :states WHERE redacted = 0 AND instr(sourcesJson, :needle) > 0 AND instr(sourcesJson, :keep) = 0")
+    protected abstract suspend fun redactAsksWithExcept(needle: String, keep: String, text: String, states: String): Int
+
+    /**
+     * Redacts every unredacted answer that rests on one of [pinId]'s Moment links, except one that already cites the link starting at [keepLinkAtMs] (the NEW link). With [pinCites] (the pin HAD a link that is going or changing)
+     * answers that cite only the pin (from before links were typed) go too; adding a FIRST link leaves them, since cards still back them.
+     */
+    suspend fun redactAsksOfPinLink(pinId: String, keepLinkAtMs: Long? = null, pinCites: Boolean = true): Int {
+        val keep = if (keepLinkAtMs == null) "\u0000none" else VisitedCites.needle(VisitedCites.LINK, "$pinId@$keepLinkAtMs")
+        val n = redactAsksWithExcept(VisitedCites.linkNeedle(pinId), keep, ForgetService.REDACTED, AskSourceStates.forgotten())
+        return n + if (pinCites) redactAsksCiting(VisitedCites.PIN, listOf(pinId)) else 0
+    }
 
     /** Redacts every unredacted answer that depends on one of [ids] (typed with [prefix]). Returns how many answers were redacted. */
     suspend fun redactAsksCiting(prefix: String, ids: Collection<String>): Int =

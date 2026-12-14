@@ -277,7 +277,7 @@ object PinMomentLinks {
     /** Non-explicit removal: settles any leftover arming (so it never blocks), then clears every link whose Moment is gone (the pins stay). Skipped while an explicit operation runs in this process. */
     suspend fun sweep(context: Context): Int? = sweepGuardedRedacting(PlaceGraph.pins(context), momentsOf(context), { PlaceGraph.savePins(context, it) }, wipePendingOf(context), redactOf(context))
 
-    private fun redactOf(context: Context): suspend (String) -> Unit = { pinId -> MemoryGraph.get(context).db.placeCardLogDao().redactPinLink(pinId) }
+    private fun redactOf(context: Context): suspend (String) -> Unit = { pinId -> MemoryGraph.get(context).db.placeCardLogDao().redactPinLink(pinId, null, true) }
 
     internal suspend fun sweepGuarded(store: UserPinStore, alive: suspend (List<String>) -> Set<String>, save: suspend (List<UserPlace>) -> Boolean, wipePending: () -> Boolean = { false }): Int? = sweepGuardedRedacting(store, alive, save, wipePending) {}
 

@@ -87,7 +87,7 @@ abstract class PlaceCardLogDao : AskCiteRedactDao() {
     /** A removed pin: its rows go, and so does every visited-places answer that rests on the pin or on one of those rows (v1.11). */
     @Transaction open suspend fun deleteCardLogForPin(pinId: String): Int { redactAsksCiting(VisitedCites.PIN, listOf(pinId)); redactAsksCiting(VisitedCites.CARD, cardIdsOfPin(pinId)); return deleteCardLogForPinRow(pinId) }
     /** A pin's Moment link changed or was removed: every visited-places answer that rests on the old link is redacted (v1.15). */
-    @Transaction open suspend fun redactPinLink(pinId: String): Int = redactAsksOfPinLink(pinId)
+    @Transaction open suspend fun redactPinLink(pinId: String, keepLinkAtMs: Long? = null, pinCites: Boolean = true): Int = redactAsksOfPinLink(pinId, keepLinkAtMs, pinCites)
     /** Still a shown, unrejected card (a commit check): the rows among [ids] that were actually sent and are not labelled WRONG or NOT_A_PLACE now. */
     @Query("SELECT id FROM place_card_log WHERE id IN (:ids) AND delivery IN ('SENT', 'SHOWN') AND (label IS NULL OR label NOT IN ('WRONG', 'NOT_A_PLACE'))") abstract suspend fun shownCardIdsAmong(ids: List<String>): List<String>
     /** Still there: the card rows among [ids]. */

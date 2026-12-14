@@ -71,7 +71,7 @@ class PlacePinning(
     /** F4: told the id of a pin right after it was saved (the pin dialog's create only). */
     private val onCreated: (String) -> Unit = {},
     /** v1.15: told (before the save) that this pin's Moment link is about to change or go: a visited-places answer resting on the old link must be redacted. A throw refuses the change (fail closed). */
-    private val onLinkChanging: suspend (pinId: String) -> Unit = {},
+    private val onLinkChanging: suspend (pinId: String, keepLinkAtMs: Long?, pinCites: Boolean) -> Unit = { _, _, _ -> },
 ) {
     private class Draft(val lat: Double, val lon: Double, val accuracyM: Float, val at: Long) { @Volatile var cancelTimer: () -> Unit = {} }
     @Volatile private var draft: Draft? = null
@@ -173,10 +173,11 @@ class PlacePinning(
         val old = now.firstOrNull { it.id == id } ?: return@withLock PinResult.Refused(PinRefusal.INVALID)
         val pin = old.copy(name = UserPlace.cleanName(form.name), kind = form.kind, radiusM = form.radiusM, parentId = form.parentId?.takeIf { it.isNotBlank() }, note = UserPlace.cleanNote(form.note), momentId = if (form.momentId == null) old.momentId else liveMoment(form.momentId) ?: old.momentId) // an edit never drops the link (Remove link is setMoment); a link to a gone Moment is not taken over
         if (!pin.isValid) return@withLock PinResult.Refused(PinRefusal.INVALID)
-        if (pin.momentId != old.momentId && !linkChanging(id)) return@withLock PinResult.Refused(PinRefusal.NOT_STORED)
+        if (pin.momentId != old.momentId && !linkChanging(id, old.momentId != null)) return@withLock PinResult.Refused(PinRefusal.NOT_STORED)
         if (!save(now.map { if (it.id == id) pin else it })) return@withLock PinResult.Refused(PinRefusal.NOT_STORED)
+        if (pin.momentId != old.momentId && !linkChanged(id, pin.momentId)) { save(now); return@withLock PinResult.Refused(PinRefusal.NOT_STORED) } // the repeat redaction failed: the old link is put back, so an old answer stays true
         log("pin edited")
-        if (pin.momentId != old.momentId) { linkChanged(id)
+        if (pin.momentId != old.momentId) {
              ShadowCaches.clearAll(); if (pin.momentId != null) log("pin moment linked") else log("pin moment unlinked by user") }
         PinResult.Saved(pin)
     }
@@ -184,9 +185,9 @@ class PlacePinning(
     private suspend fun liveMoment(id: String?): String? = id?.takeIf { com.rokid.context.memory.moment.MomentId.parse(it) != null && try { momentAlive(it) } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { false } }
 
     /** After the pin write: an Ask that saved the old visit between the first redaction and the write is redacted now (a save after the write fails its liveness check, which names the current link). */
-    private suspend fun linkChanged(id: String) { try { onLinkChanging(id) } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (_: Exception) { log("pin link redaction repeat failed") } }
+    private suspend fun linkChanged(id: String, newMoment: String?): Boolean = try { onLinkChanging(id, newMoment?.let { com.rokid.context.memory.moment.MomentId.startMs(it) }, false); true } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (_: Exception) { log("pin link redaction repeat failed"); false }
 
-    private suspend fun linkChanging(id: String): Boolean = try { onLinkChanging(id); true } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { false }
+    private suspend fun linkChanging(id: String, hadLink: Boolean): Boolean = try { onLinkChanging(id, null, hadLink); true } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { false }
 
     /** Slice 1.4.2: attaches [momentId] to the pin (null = "Remove link"). Under the pin lock; false = unknown pin, a Moment that is gone, or not stored. Logs the event only (no ids). */
     suspend fun setMoment(id: String, momentId: String?): Boolean = writeLock.withLock {
@@ -194,9 +195,9 @@ class PlacePinning(
         val old = now.firstOrNull { it.id == id } ?: return@withLock false
         val m = if (momentId == null) null else liveMoment(momentId) ?: return@withLock false
         if (old.momentId == m) return@withLock true
-        if (!linkChanging(id)) return@withLock false
+        if (!linkChanging(id, old.momentId != null)) return@withLock false
         if (!save(now.map { if (it.id == id) it.copy(momentId = m) else it })) return@withLock false
-        linkChanged(id)
+        if (!linkChanged(id, m)) { save(now); return@withLock false } // the repeat redaction failed: the old link is put back, so an old answer stays true
         ShadowCaches.clearAll() // a pin link change: the shadow's in-memory reference vectors go at once
         if (m != null) log("pin moment linked") else log("pin moment unlinked by user")
         true

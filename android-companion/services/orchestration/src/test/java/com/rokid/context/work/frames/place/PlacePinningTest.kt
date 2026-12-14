@@ -36,10 +36,11 @@ class PlacePinningTest {
 
     private fun pinning() = PlacePinning(
         fix = { fixCalls++; fix }, zoneBlocked = { zone }, zones = { zoneList }, schedule = { d, r -> timers += d to r; { cancelled++ } }, nearby = { _, _ -> sites }, load = { stored }, save = { if (saveOk) { stored = it; true } else false },
-        elapsed = { now }, newId = { "user:00000000-0000-0000-0000-%012d".format(++ids) }, log = { logs += it }, onCreated = { created += it }, onLinkChanging = { if (linkFails) error("redaction failed"); linkChanges += it; linkSeen += stored.singleOrNull()?.momentId },
+        elapsed = { now }, newId = { "user:00000000-0000-0000-0000-%012d".format(++ids) }, log = { logs += it }, onCreated = { created += it }, onLinkChanging = { id, _, _ -> if (linkFails || (repeatFails && linkSeen.size % 2 == 1)) error("redaction failed"); linkChanges += id; linkSeen += stored.singleOrNull()?.momentId },
     )
     private val linkChanges = mutableListOf<String>()
     private var linkFails = false
+    private var repeatFails = false
     private val linkSeen = mutableListOf<String?>()
     private val created = mutableListOf<String>()
     private val form = PlacePinning.KINDS.let { PinForm("  Mirror   Wall ", PlaceKinds.ARCHAEOLOGICAL_SITE, 60, "wd:Q1", "Polished wall,\nold graffiti.") }
@@ -53,6 +54,12 @@ class PlacePinningTest {
         assertFalse("a redaction that failed keeps the link", p.setMoment(pin.id, null)); assertEquals("00000bb8", stored.single().momentId)
         linkFails = false
         assertTrue(p.setMoment(pin.id, null)); assertEquals(4, linkChanges.size); assertNull(stored.single().momentId)
+    }
+
+    @Test fun aFailedRepeatRedactionAfterTheWritePutsTheOldLinkBack() = runBlocking {
+        val p = pinning(); p.begin().getOrThrow(); val pin = (p.create(form) as PinResult.Saved).place
+        repeatFails = true
+        assertFalse(p.setMoment(pin.id, "00000bb8")); assertNull("the old (no) link is restored", stored.single().momentId)
     }
 
     @Test fun create_emitsPinCreatedOnlyOnSave() = runBlocking {
