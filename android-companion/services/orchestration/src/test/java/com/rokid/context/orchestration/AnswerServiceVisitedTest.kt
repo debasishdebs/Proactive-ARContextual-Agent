@@ -32,6 +32,7 @@ class AnswerServiceVisitedTest {
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
     private lateinit var ai: AiGraph
     private var prompt = ""
+    private var calls = 0
     private var reply = """{"answer":"You visited Rumtek Monastery.","sources":[]}"""
     private val now = 1_800_000_000_000L // 2027-01-15 08:00 UTC
     private val zone = ZoneOffset.UTC
@@ -46,29 +47,37 @@ class AnswerServiceVisitedTest {
     @Before fun setUp() {
         com.rokid.context.memory.forget.lifecycle.ForgetV2.testOverride = false
         MemoryGraph.resetForTests(DatabaseFactory.inMemory(ctx))
-        ai = TestAi.graph(ctx) { p -> prompt = p; reply }
+        ai = TestAi.graph(ctx) { p -> calls++; prompt = p; reply }
         TestAi.bindAll(ai)
     }
 
     @After fun tearDown() { com.rokid.context.memory.forget.lifecycle.ForgetV2.testOverride = null; AiGraph.resetForTests(null); MemoryGraph.get(ctx).db.close(); MemoryGraph.resetForTests(null) }
 
-    @Test fun theListIsTheWholeMemoryBlockForTheWindowAsAskedAndTheRegion() = runBlocking {
-        MemoryGraph.get(ctx).memories.add(LegacyImporter.toMemory("rokid_mem_1", "short_term", 0.9, 10, "A temple with prayer flags")) // a memory that must NOT reach this prompt
+    @Test fun aNonEmptyListIsAnsweredLocallyWithNoModelCall() = runBlocking {
+        MemoryGraph.get(ctx).memories.add(LegacyImporter.toMemory("rokid_mem_1", "short_term", 0.9, 10, "A temple with prayer flags"))
         val s = service(fake(VisitedResult(listOf(place("Rumtek Monastery", now - 20 * 3_600_000L)), unplaced = 2)))
         val r = s.answerOrThrow("which places did I visit yesterday in Sikkim", "phone_typed", nowMs = now)
-        assertEquals("You visited Rumtek Monastery.", MemoryGraph.get(ctx).asks.byId(r.askId)!!.answer)
+        assertEquals("no prompt was built and no endpoint was called", 0, calls); assertEquals("", prompt)
+        val row = MemoryGraph.get(ctx).asks.byId(r.askId)!!
+        assertEquals("the stored answer is the list", "Places visited (Thu 14 Jan 2027 00:00-23:59, in sikkim); 2 more saved locations matched no known place:\nRumtek Monastery · Thu 14 Jan 2027 12:00 · 1 visit · card shown, seeded place", row.answer)
         assertEquals("sikkim", asked.region)
         assertEquals("yesterday, half-open, as asked (no widening): 14 Jan 2027 00:00 until 15 Jan 00:00 UTC", 1_799_884_800_000L to 1_799_971_200_000L, asked.from to asked.to)
-        assertTrue(prompt, "Rumtek Monastery · " in prompt && "· 1 visit · card shown, seeded place" in prompt)
-        assertTrue(prompt, "places visited" in prompt && "2 more saved locations matched no known place" in prompt)
-        assertFalse("no free retrieval noise", "prayer flags" in prompt)
+        assertEquals("a model attribution is not recorded for a local answer", null, MemoryGraph.get(ctx).db.modelAttributionDao().get("ANSWER", r.askId))
+    }
+
+    @Test fun theLocalAnswerWorksWithOfflineOnlyAndNoModelBound() = runBlocking {
+        AiGraph.resetForTests(null) // nothing bound, nothing reachable: a model call would fail
+        val r = service(fake(VisitedResult(listOf(place("Rumtek Monastery", now - 3_600_000L)), 0))).answer("which places did I visit today", "phone_typed", now)
+        assertTrue("$r", r is AskOutcome.Answered)
+        assertEquals(0, calls)
     }
 
     @Test fun anEmptyListFallsBackToTheNormalAskWithANote() = runBlocking {
         MemoryGraph.get(ctx).memories.add(LegacyImporter.toMemory("rokid_mem_1", "short_term", 0.9, 10, "A temple with prayer flags"))
         reply = """{"answer":"Nothing about Sikkim.","sources":["rokid_mem_1"]}"""
+        calls = 0
         val r = service(fake(VisitedResult(emptyList(), 0))).answerOrThrow("did I visit in Sikkim", "phone_typed", nowMs = now)
-        assertNotNull(MemoryGraph.get(ctx).asks.byId(r.askId))
+        assertNotNull(MemoryGraph.get(ctx).asks.byId(r.askId)); assertEquals(1, calls)
         assertTrue(prompt, "note: no visited places were found for all the history, in sikkim" in prompt)
         assertTrue("the normal retrieval still ran", "prayer flags" in prompt)
     }
@@ -92,16 +101,18 @@ class AnswerServiceVisitedTest {
         assertNotNull(MemoryGraph.get(ctx).asks.byId(r.askId)); assertTrue(prompt, "Milk carton" in prompt)
     }
 
-    @Test fun theAnswerCitesThePhotosItRestsOnAndIsRedactedIfOneIsForgottenWhileTheModelAnswers() = runBlocking {
+    @Test fun theLocalAnswerCitesThePhotosItRestsOnAndIsRedactedIfOneIsForgottenBeforeItIsSaved() = runBlocking {
         val db = MemoryGraph.get(ctx).db
         db.frameMetaDao().upsert(FrameMetaEntity("f1", null, null, "STILL", false, null, null, null, 640, 0.9f, null, null, null, null, 1))
         val list = fake(VisitedResult(listOf(place("Rumtek Monastery", now - 3_600_000L)), 0, frameIds = setOf("f1")))
         val r = service(list).answerOrThrow("which places did I visit today", "phone_typed", nowMs = now)
         val row = MemoryGraph.get(ctx).asks.byId(r.askId)!!
-        assertFalse(row.redacted); assertTrue(row.sourcesJson, "frame:f1" in AskSources.parse(row.sourcesJson))
+        assertFalse(row.redacted); assertTrue(row.sourcesJson, "frame:f1" in AskSources.parse(row.sourcesJson)); assertTrue(row.answer.contains("Rumtek Monastery"))
         val s2 = service(list)
-        s2.testBeforeCommit = { db.openHelper.writableDatabase.execSQL("DELETE FROM frame_meta WHERE frameId = 'f1'") } // the photo is forgotten while the model answers
+        s2.testBeforeCommit = { db.openHelper.writableDatabase.execSQL("DELETE FROM frame_meta WHERE frameId = 'f1'") } // the photo is forgotten just before the answer is saved
         val r2 = s2.answerOrThrow("which places did I visit today", "phone_typed", nowMs = now + 1)
-        assertTrue("redacted: the answer was built from a forgotten photo", MemoryGraph.get(ctx).asks.byId(r2.askId)!!.redacted)
+        val row2 = MemoryGraph.get(ctx).asks.byId(r2.askId)!!
+        assertTrue("redacted: the list rested on a forgotten photo", row2.redacted); assertFalse("Rumtek" in row2.answer)
+        assertEquals(0, calls)
     }
 }

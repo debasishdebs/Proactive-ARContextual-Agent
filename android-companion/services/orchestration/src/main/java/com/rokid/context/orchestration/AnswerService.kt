@@ -151,6 +151,8 @@ class AnswerService(
         /** v1.11: the prompt carries the visited-places list instead of memories (no memory is needed to answer). [fenceIds] then hold the `frame:` cites it rests on and [markIds] its marks. */
         val listed: Boolean = false,
         val markIds: Set<String> = emptySet(),
+        /** v1.11: the visited-places answer, written on the phone from the list (one header line, one line per place). Set = no model call at all: no prompt, no endpoint, nothing leaves the phone. */
+        val localAnswer: String? = null,
     ) {
         val ids: Set<String> get() = memories.map { it.id }.toSet() + photos.map { it.citeId }
 
@@ -241,8 +243,8 @@ class AnswerService(
     private class VisitedTry(val hit: Retrieved?, val note: String?)
 
     /**
-     * v1.11: a "which places did I visit" question (words, [com.rokid.context.orchestration.retrieval.VisitedIntent]) asks [visited] for the window AS ASKED (no widening) and the region phrase. A list becomes the whole
-     * memory block (one line per place, no photos, no other retrieval); an empty one falls back to the normal Ask with a note line. Never fails the ask.
+     * v1.11: a "which places did I visit" question (words, [com.rokid.context.orchestration.retrieval.VisitedIntent]) asks [visited] for the window AS ASKED (no widening) and the region phrase. A list becomes the answer itself, written
+     * on the phone (one header line, one line per place; [Retrieved.localAnswer]): no model call, no photos, no other retrieval. An empty one falls back to the normal Ask with a note line. Never fails the ask.
      */
     private suspend fun visitedTry(q: String, nowMs: Long): VisitedTry? {
         val src = visited ?: return null
@@ -255,15 +257,15 @@ class AnswerService(
         val what = (ask.window?.label ?: "all the history") + (ask.region?.let { ", in $it" } ?: "")
         if (r.isEmpty) return VisitedTry(null, "note: no visited places were found for $what")
         val lines = AskText.bounded(com.rokid.context.work.frames.place.VisitedPlaces.lines(r, zone()), VISITED_CHARS)
-        val head = "note: places visited ($what), one line per place as name · when · visits · why; answer from this list only, one place per line" +
-            (if (r.unplaced > 0) "; ${r.unplaced} more saved locations matched no known place" else "")
+        val head = "Places visited ($what)" + (if (r.unplaced > 0) "; ${r.unplaced} more saved locations matched no known place" else "") + ":"
         return VisitedTry(Retrieved(
             PromptVars(
                 question = PromptComposer.dataBlock("question", listOf(q)),
-                retrievedMemories = PromptComposer.dataBlock("memories", listOf(head) + lines),
+                retrievedMemories = PromptComposer.dataBlock("memories", listOf(head) + lines), // never sent: the answer is local (below)
                 contextSources = PromptComposer.dataBlock("sources", emptyList()),
             ),
             emptyList(), fenceIds = r.frameIds.map { PHOTO_CITE_PREFIX + it }.toSet(), listed = true, markIds = r.markIds,
+            localAnswer = (listOf(head) + lines).joinToString("\n"),
         ), null)
     }
 
@@ -412,11 +414,11 @@ class AnswerService(
             // unsent, PhotoForgottenException; it is never re-asked as text).
             zoneGuard.check() // Z1 point 2: the last step before the dispatch (the call itself is cancelled by [zoned] if a zone comes later)
             var answerAttribution: com.rokid.context.memory.db.ModelAttribution? = null // v18 WP11a
-            val out = zoned(ticket) { runner.run(RoleCall(PromptKey.ANSWER, r.vars, images = r.images, imagesOnlyOnEndpoint = r.imageEndpointId, inputIds = r.ids, callClass = com.rokid.context.model.CallClass.USER,
+            val out = if (r.localAnswer != null) AnswerOutput(r.localAnswer, emptyList(), null) else zoned(ticket) { runner.run(RoleCall(PromptKey.ANSWER, r.vars, images = r.images, imagesOnlyOnEndpoint = r.imageEndpointId, inputIds = r.ids, callClass = com.rokid.context.model.CallClass.USER,
                 // codex r12: everything stored the prompt carries (memories, photo lines, history dependencies) is re-checked live by the router inside the permit
                 sources = r.sources, liveness = AskZoneLiveness(com.rokid.context.work.frames.FrameLiveness.forGraph(memory, generation), zoneGuard, ticket)))
                 .also { answerAttribution = com.rokid.context.memory.db.ModelAttribution.of(it.reply.model, it.promptVersion) }.output as AnswerOutput }
-            val text = AskText.collapse(out.answer).take(MAX_ANSWER)
+            val text = if (r.localAnswer != null) r.localAnswer.take(MAX_LOCAL_ANSWER) else AskText.collapse(out.answer).take(MAX_ANSWER) // the local list keeps its line breaks
             // The visited-places list names no memory the model could cite: the photos it rests on are the answer's sources, so a Forget of one of them redacts the answer like any other.
             val cited = if (r.listed) (out.sources + r.fenceIds).distinct() else out.sources
             if (text.isEmpty()) throw ModelCallException("ANSWER reply was empty", retryable = true, kind = FailureKind.INVALID_OUTPUT)
@@ -547,6 +549,7 @@ class AnswerService(
         private const val TAG = "AnswerService"
         private const val MAX_QUESTION = 500
         private const val MAX_ANSWER = 2_000
+        private const val MAX_LOCAL_ANSWER = 5_200
         /** The visited-places lines of one prompt (about 40 places). */
         private const val VISITED_CHARS = 5_000
         private const val ASK_EXTRACT_TIMEOUT_MS = 30_000L
