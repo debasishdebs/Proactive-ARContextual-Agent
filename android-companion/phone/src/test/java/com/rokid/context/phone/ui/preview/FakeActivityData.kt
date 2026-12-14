@@ -12,7 +12,10 @@ class FakeActivityData(
         val mems: List<MemoryEntity> = emptyList(), val frames: List<FrameEntity> = emptyList(), val marks: List<MarkRowUi> = emptyList(),
         var asks: List<AskEntity> = emptyList(), val nudges: List<NudgeEntity> = emptyList(),
         val scenes: List<com.rokid.context.memory.SceneCard> = emptyList(), val members: Map<String, List<com.rokid.context.memory.SceneMember>> = emptyMap(),
+        /** The visited-places lines by ask id (v1.11). */
+        val visited: Map<String, List<String>> = emptyMap(),
     ) : ActivityData {
+        override suspend fun visitedPlaces(ask: AskEntity): List<String> = visited[ask.id].orEmpty()
         override suspend fun memories(ids: List<String>) = mems.filter { it.id in ids }
         override suspend fun frames(ids: List<String>) = frames.filter { it.id in ids }
         override suspend fun marks(ids: List<String>) = marks.filter { it.labelId in ids }

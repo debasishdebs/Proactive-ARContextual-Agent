@@ -23,8 +23,15 @@ data class PlaceLinkEntity(
     val linkedAt: Long,
 )
 
+/** A place link as the visited-places list reads it: which place, which Moment, when (the Moment's second times 1000) and the photo it was made from. No coordinates. */
+data class PlaceLinkAt(val placeId: String, val momentId: String, val atMs: Long, val anchorId: String)
+
 @Dao
 abstract class PlaceLinkDao {
+    /** "Which places did I visit": the links whose Moment is in [from] until [to] (exclusive) and not tombstoned, oldest first, at most [limit]. Read only. */
+    @Query("SELECT placeId AS placeId, momentId AS momentId, atMs AS atMs, anchorId AS anchorId FROM place_link WHERE atMs >= :from AND atMs < :to AND momentId NOT IN (SELECT momentId FROM moment_tombstone) ORDER BY atMs, momentId LIMIT :limit")
+    abstract suspend fun linksIn(from: Long, to: Long, limit: Int): List<PlaceLinkAt>
+
     /** INSERT OR IGNORE: one link per (place, Moment); a second photo of the same Moment does nothing. Returns the new rowid, or -1. */
     @Insert(onConflict = OnConflictStrategy.IGNORE) abstract suspend fun insertIfAbsent(row: PlaceLinkEntity): Long
     @Query("SELECT COUNT(*) FROM place_link") abstract suspend fun count(): Int

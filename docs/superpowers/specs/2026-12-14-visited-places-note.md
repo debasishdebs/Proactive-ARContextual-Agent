@@ -1,0 +1,15 @@
+# Visited places ("which places did I visit yesterday / in Sikkim") - design note, v1.11
+
+Owner ask (14 Dec): one visited-places history built from marks, pins, seeds, the card history and Moments, answered in Ask.
+
+**Data found (verified in code).** Card history `place_card_log` (placeId, at, kind, members, delivery, frameId): a card was shown unless the row is held (`HELD_*`), POSSIBLE or NO_MATCH (the existing `shownCount` rule). Saved Moment locations `moment_location` (lat, lon, atMs, anchor FRAME or MARK; written only when the Developer flag `momentLocation` is on). Marks `canvas_label` kind MOMENT (a mark is "marked" when it is the anchor or sits on the anchor photo; the tap that only started an Ask is not a mark). Pins in prefs `place_pins` (lat, lon, radius, parent site, reference Moment) and `place_link` rows (place -> Moment). Pack places (`places.db`: name, kind, lat, lon, radius, parent site, Wikipedia summary) and the owner-named seed areas (`area.name`, box).
+
+**Not in the data.** The pack has no admin-region field (no state, district or country), and no global gazetteer is added. A region phrase therefore matches, as whole words, a place name, an ancestor site name, the place's description, or the name of a seed area the place lies in. A region the data never names ("Sikkim" with no such text and no seed area of that name) finds nothing, and the Ask says so and falls back to the normal route.
+
+**Aggregator** (`VisitedPlaces`, pure over `VisitedData`): for a half-open window `[from, to)` it gathers evidence per place: card shown, a Moment located inside the place's radius (nearest edge first, a pin wins a tie), a marked Moment, a place link or a pin's reference Moment in the window. A place named by several sources is one entry with every reason (card shown, moment there, marked, your pin, seeded place), first/last time and a visit count (events more than 2 h apart are separate visits). A Moment inside no radius is counted, never named, unless it lies in an owner-named seed area (then the area name is the entry). Ordered by first time.
+
+**Forget.** Nothing is cached. Every read is live: tombstoned Moments, anchors whose photo or mark is gone, deleted card rows, removed pins are not returned. The Ask answer rests on the listed photos (`frame:` cites become its cited sources) and marks (lease and commit check), so a Forget while the model answers or later redacts it like any other answer.
+
+**Ask route.** `VisitedIntent` (words, like `NAMES_MARKS`) detects the question; `TimeWindowRules` gives the window (none = all history), the region is the place name after in/around/near/at or visit/been to. A hit replaces the whole memory block with one line per place (no photos, no other retrieval, no context sources). An empty result runs the normal Ask with a note line that nothing was found for that time and place.
+
+**Show.** The answer detail (Activity) shows a "Places" section, re-derived from the stored question and its ask time, one line per place (existing text section; no new screen).

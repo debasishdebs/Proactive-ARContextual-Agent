@@ -51,6 +51,9 @@ abstract class PlaceCardLogDao {
     @Insert(onConflict = OnConflictStrategy.ABORT) abstract suspend fun put(row: PlaceCardLogEntity)
     @Query("SELECT * FROM place_card_log ORDER BY at DESC, id DESC LIMIT :limit") abstract suspend fun recentCardLog(limit: Int): List<PlaceCardLogEntity>
     @Query("SELECT * FROM place_card_log WHERE at >= :since ORDER BY at DESC, id DESC") abstract suspend fun cardLogSince(since: Long): List<PlaceCardLogEntity>
+    /** "Which places did I visit": the rows of [from] until [to] (exclusive) that showed a card (the [shownCount] rule: not held, not POSSIBLE, not NO_MATCH), oldest first, at most [limit]. */
+    @Query("SELECT * FROM place_card_log WHERE at >= :from AND at < :to AND delivery NOT LIKE 'HELD\\_%' ESCAPE '\\' AND kind NOT IN ('POSSIBLE', 'NO_MATCH') ORDER BY at, id LIMIT :limit")
+    abstract suspend fun shownCardLogBetween(from: Long, to: Long, limit: Int): List<PlaceCardLogEntity>
     @Query("SELECT * FROM place_card_log WHERE id = :id") abstract suspend fun cardLog(id: String): PlaceCardLogEntity?
     @Query("SELECT * FROM place_card_log WHERE cardId = :cardId LIMIT 1") abstract suspend fun cardLogByCard(cardId: String): PlaceCardLogEntity?
     @Query("SELECT COUNT(*) FROM place_card_log") abstract suspend fun cardLogCount(): Int

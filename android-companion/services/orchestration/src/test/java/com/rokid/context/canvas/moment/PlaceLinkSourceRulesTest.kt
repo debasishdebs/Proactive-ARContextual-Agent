@@ -21,6 +21,7 @@ class PlaceLinkSourceRulesTest {
         // the writer and the pin removal
         "PlaceCardHistory.kt",
         "PlaceRefSweep.kt", // round 10: drops REF links of places that are gone
+        "DbVisitedData.kt", // v1.11 "which places did I visit" (owner, 14 Dec): the one reader of the links of a window, ids and times only; the Ask route sees it only through the VisitedList interface
 
         // the Forget choke points, the wipe and the lifecycle tables
         "CanvasSlice3Dao.kt", "ForgetService.kt", "ForgetExecutor.kt", "MomentForget.kt", "WipeDao.kt", "Families.kt", "ForgetPolicy.kt", "DeletionGraph.kt", "DesignDivergence.kt",

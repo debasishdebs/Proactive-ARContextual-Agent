@@ -42,6 +42,12 @@ data class LocatedMoment(val momentId: String, val lat: Double, val lon: Double,
 /** The same, tagged with the Scene whose member Moment it is (rows come in member order: partTimeMs, refId). */
 data class SceneLocatedMoment(val sceneId: String, val momentId: String, val lat: Double, val lon: Double, val atMs: Long)
 
+/**
+ * One LIVE saved location for the visited-places list: [marked] = a mark of the user's (tap or voice, not the tap that only started an Ask) is this Moment's anchor or sits on its photo.
+ * The caller must never log it.
+ */
+data class VisitedLocated(val momentId: String, val atMs: Long, val lat: Double, val lon: Double, val anchorKind: String, val anchorId: String, val marked: Boolean)
+
 @Dao
 abstract class MomentLocationDao {
     @Query("SELECT * FROM moment_location WHERE momentId IN (:ids)") protected abstract suspend fun ofChunk(ids: List<String>): List<MomentLocationEntity>
@@ -58,6 +64,16 @@ abstract class MomentLocationDao {
     /** The saved locations of the member Moments of the Scenes starting in [from] until [to] (exclusive), per Scene in member order; Moments without a location are simply absent. */
     @Query("SELECT p.sceneId AS sceneId, p.refId AS momentId, l.lat AS lat, l.lon AS lon, l.atMs AS atMs FROM scene s JOIN scene_part p ON p.sceneId = s.sceneId AND p.kind = 'MOMENT' JOIN moment_location l ON l.momentId = p.refId WHERE s.startMs >= :from AND s.startMs < :to ORDER BY s.startMs, p.sceneId, p.partTimeMs, p.refId LIMIT :limit")
     abstract suspend fun sceneLocated(from: Long, to: Long, limit: Int): List<SceneLocatedMoment>
+    /**
+     * "Which places did I visit": the saved locations in [from] until [to] (exclusive), oldest first, at most [limit]. Live only: a Moment a Forget tombstoned, a photo anchor whose `frame_meta` row is gone or whose photo is tombstoned,
+     * and a mark anchor whose mark is gone are left out even if a location row is still there. Read only.
+     */
+    @Query("SELECT l.momentId AS momentId, l.atMs AS atMs, l.lat AS lat, l.lon AS lon, l.anchorKind AS anchorKind, l.anchorId AS anchorId, " +
+        "EXISTS(SELECT 1 FROM canvas_label c WHERE c.kind = 'MOMENT' AND c.labelId NOT LIKE '%:i' AND c.source <> 'ask_tap' AND (c.labelId = l.anchorId OR c.frameId = l.anchorId)) AS marked " +
+        "FROM moment_location l WHERE l.atMs >= :from AND l.atMs < :to AND l.momentId NOT IN (SELECT momentId FROM moment_tombstone) AND " +
+        "((l.anchorKind = 'FRAME' AND EXISTS(SELECT 1 FROM frame_meta f WHERE f.frameId = l.anchorId) AND l.anchorId NOT IN (SELECT frameId FROM forget_tombstone)) OR " +
+        "(l.anchorKind = 'MARK' AND EXISTS(SELECT 1 FROM canvas_label k WHERE k.labelId = l.anchorId AND k.kind = 'MOMENT'))) ORDER BY l.atMs, l.momentId LIMIT :limit")
+    abstract suspend fun visitedLocated(from: Long, to: Long, limit: Int): List<VisitedLocated>
     @Query("SELECT MIN(atMs) FROM moment_location") abstract suspend fun firstAt(): Long?
     @Query("SELECT MAX(atMs) FROM moment_location") abstract suspend fun lastAt(): Long?
 
