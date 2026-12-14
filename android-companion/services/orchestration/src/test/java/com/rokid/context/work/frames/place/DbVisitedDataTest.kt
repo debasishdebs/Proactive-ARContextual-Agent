@@ -66,12 +66,27 @@ class DbVisitedDataTest {
 
     @Test fun aVisitThatRestsOnlyOnAPinsLinkedMomentIsRedactedWhenTheLinkIsRemoved() = runBlocking {
         val r = VisitedPlaces(reader()).list(0, 10_000_000, null)
-        assertEquals(setOf(VisitedCites.LINK + pin.id, VisitedCites.PIN + pin.id), r.deps)
-        db.askDao().upsert(AskEntity("a1", 1, "where", "Asha's Cafe", "[\"${VisitedCites.LINK}${pin.id}\"]", null, "test", false))
+        assertEquals(setOf(VisitedCites.LINK + pin.id + "@3000000", VisitedCites.PIN + pin.id), r.deps)
+        db.askDao().upsert(AskEntity("a1", 1, "where", "Asha's Cafe", "[\"${VisitedCites.LINK}${pin.id}@3000000\"]", null, "test", false))
         assertTrue(VisitedPlaces(reader()).stillLive(r.deps))
         assertFalse("the link is gone: the answer cannot be saved", VisitedPlaces(reader(listOf(pin.copy(momentId = null)))).stillLive(r.deps))
+        assertFalse("relinked to another Moment: the old timestamp no longer holds", VisitedPlaces(reader(listOf(pin.copy(momentId = "00000bb9")))).stillLive(r.deps))
         db.placeCardLogDao().redactPinLink(pin.id)
         assertTrue(db.askDao().byId("a1")!!.redacted)
+    }
+
+    @Test fun anAnswerThatCitesOnlyThePinIsRedactedWhenItsLinkChanges() = runBlocking {
+        db.askDao().upsert(AskEntity("a2", 1, "where", "Asha's Cafe", "[\"${VisitedCites.PIN}${pin.id}\"]", null, "test", false))
+        db.placeCardLogDao().redactPinLink(pin.id)
+        assertTrue(db.askDao().byId("a2")!!.redacted)
+    }
+
+    @Test fun aCardMarkedWrongAfterTheAskReadItFailsTheCommitCheck() = runBlocking {
+        seed()
+        val r = VisitedPlaces(reader()).list(0, 10_000_000, null)
+        assertTrue(VisitedPlaces(reader()).stillLive(r.deps))
+        db.placeCardLogDao().setCardLabel("c1", "WRONG", 5)
+        assertFalse(VisitedPlaces(reader()).stillLive(r.deps))
     }
 
     @Test fun theCardWindowIsHalfOpen() = runBlocking {

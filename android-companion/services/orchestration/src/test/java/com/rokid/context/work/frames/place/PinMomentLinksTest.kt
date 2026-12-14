@@ -612,6 +612,15 @@ class PinMomentLinksTest {
         assertEquals(listOf("Pin 0", "Pin 1", "Pin 2"), names()); assertEquals(listOf(id1, null, null), links())
     }
 
+    @Test fun aSweepRedactsTheVisitsOfAPinWhoseMomentIsGoneBeforeClearingItsLink() = runBlocking<Unit> {
+        lose("a")
+        val redacted = ArrayList<String>()
+        PlacePinning.underPinLock { PinMomentLinks.sweepStoreRedacting(store, alive) { redacted += it } }
+        assertEquals(listOf(ids[0]), redacted); assertEquals(listOf(null, id2, null), links())
+        redacted.clear(); PlacePinning.underPinLock { PinMomentLinks.sweepStoreRedacting(store, alive) { redacted += it } }
+        assertEquals("nothing left to redact", emptyList<String>(), redacted)
+    }
+
     @Test fun theSweepIsIdempotentAndAnUnreadablePinListIsLeftAlone() = runBlocking<Unit> {
         assertEquals(0, sweep()); assertEquals(listOf(id1, id2, null), links())
         rawPrefs.edit().putString("pins", "garbage").commit()

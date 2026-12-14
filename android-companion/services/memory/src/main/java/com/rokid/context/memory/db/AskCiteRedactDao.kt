@@ -13,6 +13,10 @@ abstract class AskCiteRedactDao {
     @Query("UPDATE ask SET answer = :text, sourcesJson = '[]', redacted = 1, sourceStates = :states WHERE redacted = 0 AND instr(sourcesJson, :needle) > 0")
     protected abstract suspend fun redactAsksWith(needle: String, text: String, states: String): Int
 
+    /** Redacts every unredacted answer that rests on [pinId]'s Moment link (whichever Moment) or cites the pin alone (answers from before links were typed). */
+    suspend fun redactAsksOfPinLink(pinId: String): Int =
+        redactAsksWith(VisitedCites.linkNeedle(pinId), ForgetService.REDACTED, AskSourceStates.forgotten()) + redactAsksCiting(VisitedCites.PIN, listOf(pinId))
+
     /** Redacts every unredacted answer that depends on one of [ids] (typed with [prefix]). Returns how many answers were redacted. */
     suspend fun redactAsksCiting(prefix: String, ids: Collection<String>): Int =
         ids.distinct().sumOf { redactAsksWith(VisitedCites.needle(prefix, it), ForgetService.REDACTED, AskSourceStates.forgotten()) }
@@ -24,8 +28,10 @@ object VisitedCites {
     const val LOC = "loc:"
     const val CARD = "card:"
     const val PIN = "pin:"
-    /** A visit that rests only on a pin's linked Moment (id = the pin id): "Remove link" or a new link redacts it. */
+    /** A visit that rests only on a pin's linked Moment (id = `<pinId>@<moment start ms>`): "Remove link", a new link or the Moment's removal redacts it. */
     const val LINK = "link:"
+    /** The open-ended needle of every link dependency of [pinId] (any Moment). */
+    fun linkNeedle(pinId: String): String = "\"" + LINK + pinId + "@"
     /** The quoted JSON string the stored array holds for [id]. */
     fun needle(prefix: String, id: String): String = "\"" + prefix + id + "\""
 }

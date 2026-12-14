@@ -110,7 +110,7 @@ class VisitedPlaces(private val data: VisitedData) : VisitedList {
             }
         }
         for (l in links) if (known[l.placeId] != null) add(l.placeId, l.at, VisitWhy.MOMENT, l.frameId)
-        for ((pinId, at) in data.pinMoments()) if (at >= fromMs && at < toMs && pins[pinId] != null) add(pinId, at, VisitWhy.MOMENT, dep = VisitedCites.LINK + pinId)
+        for ((pinId, at) in data.pinMoments()) if (at >= fromMs && at < toMs && pins[pinId] != null) add(pinId, at, VisitWhy.MOMENT, dep = VisitedCites.LINK + pinId + "@" + at)
 
         var unplaced = 0
         for (m in data.moments(fromMs, toMs)) {

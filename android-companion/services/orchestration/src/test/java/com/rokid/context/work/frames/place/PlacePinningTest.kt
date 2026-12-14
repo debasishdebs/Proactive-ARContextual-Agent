@@ -36,21 +36,23 @@ class PlacePinningTest {
 
     private fun pinning() = PlacePinning(
         fix = { fixCalls++; fix }, zoneBlocked = { zone }, zones = { zoneList }, schedule = { d, r -> timers += d to r; { cancelled++ } }, nearby = { _, _ -> sites }, load = { stored }, save = { if (saveOk) { stored = it; true } else false },
-        elapsed = { now }, newId = { "user:00000000-0000-0000-0000-%012d".format(++ids) }, log = { logs += it }, onCreated = { created += it }, onLinkChanging = { if (linkFails) error("redaction failed"); linkChanges += it },
+        elapsed = { now }, newId = { "user:00000000-0000-0000-0000-%012d".format(++ids) }, log = { logs += it }, onCreated = { created += it }, onLinkChanging = { if (linkFails) error("redaction failed"); linkChanges += it; linkSeen += stored.singleOrNull()?.momentId },
     )
     private val linkChanges = mutableListOf<String>()
     private var linkFails = false
+    private val linkSeen = mutableListOf<String?>()
     private val created = mutableListOf<String>()
     private val form = PlacePinning.KINDS.let { PinForm("  Mirror   Wall ", PlaceKinds.ARCHAEOLOGICAL_SITE, 60, "wd:Q1", "Polished wall,\nold graffiti.") }
 
     @Test fun removingOrChangingAPinsMomentLinkRedactsFirstAndAFailedRedactionRefusesTheChange() = runBlocking {
         val p = pinning(); p.begin().getOrThrow(); val pin = (p.create(form) as PinResult.Saved).place
-        assertTrue(p.setMoment(pin.id, "00000bb8")); assertEquals(listOf(pin.id), linkChanges)
-        assertTrue("same link: nothing changes", p.setMoment(pin.id, "00000bb8")); assertEquals(1, linkChanges.size)
+        assertTrue(p.setMoment(pin.id, "00000bb8")); assertEquals(listOf(pin.id, pin.id), linkChanges)
+        assertEquals("redacted before the write (old link stored) and again after it (new link stored)", listOf(null, "00000bb8"), linkSeen)
+        assertTrue("same link: nothing changes", p.setMoment(pin.id, "00000bb8")); assertEquals(2, linkChanges.size)
         linkFails = true
         assertFalse("a redaction that failed keeps the link", p.setMoment(pin.id, null)); assertEquals("00000bb8", stored.single().momentId)
         linkFails = false
-        assertTrue(p.setMoment(pin.id, null)); assertEquals(listOf(pin.id, pin.id), linkChanges); assertNull(stored.single().momentId)
+        assertTrue(p.setMoment(pin.id, null)); assertEquals(4, linkChanges.size); assertNull(stored.single().momentId)
     }
 
     @Test fun create_emitsPinCreatedOnlyOnSave() = runBlocking {

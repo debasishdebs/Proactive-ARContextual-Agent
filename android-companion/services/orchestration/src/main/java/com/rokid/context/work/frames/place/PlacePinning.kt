@@ -176,11 +176,15 @@ class PlacePinning(
         if (pin.momentId != old.momentId && !linkChanging(id)) return@withLock PinResult.Refused(PinRefusal.NOT_STORED)
         if (!save(now.map { if (it.id == id) pin else it })) return@withLock PinResult.Refused(PinRefusal.NOT_STORED)
         log("pin edited")
-        if (pin.momentId != old.momentId) { ShadowCaches.clearAll(); if (pin.momentId != null) log("pin moment linked") else log("pin moment unlinked by user") }
+        if (pin.momentId != old.momentId) { linkChanged(id)
+             ShadowCaches.clearAll(); if (pin.momentId != null) log("pin moment linked") else log("pin moment unlinked by user") }
         PinResult.Saved(pin)
     }
 
     private suspend fun liveMoment(id: String?): String? = id?.takeIf { com.rokid.context.memory.moment.MomentId.parse(it) != null && try { momentAlive(it) } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { false } }
+
+    /** After the pin write: an Ask that saved the old visit between the first redaction and the write is redacted now (a save after the write fails its liveness check, which names the current link). */
+    private suspend fun linkChanged(id: String) { try { onLinkChanging(id) } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (_: Exception) { log("pin link redaction repeat failed") } }
 
     private suspend fun linkChanging(id: String): Boolean = try { onLinkChanging(id); true } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { false }
 
@@ -192,6 +196,7 @@ class PlacePinning(
         if (old.momentId == m) return@withLock true
         if (!linkChanging(id)) return@withLock false
         if (!save(now.map { if (it.id == id) it.copy(momentId = m) else it })) return@withLock false
+        linkChanged(id)
         ShadowCaches.clearAll() // a pin link change: the shadow's in-memory reference vectors go at once
         if (m != null) log("pin moment linked") else log("pin moment unlinked by user")
         true

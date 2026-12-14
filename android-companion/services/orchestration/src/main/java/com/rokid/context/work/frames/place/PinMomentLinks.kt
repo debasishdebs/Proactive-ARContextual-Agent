@@ -263,7 +263,7 @@ object PinMomentLinks {
         if (busy(op)) return@underPinLock 0
         val store = PlaceGraph.pins(context)
         val deleted = resolveStore(store, momentsOf(context), { PlaceGraph.savePins(context, it) }, op, wipePendingOf(context))
-        sweepStore(store, momentsOf(context)) ?: return@underPinLock null
+        sweepStoreRedacting(store, momentsOf(context), redactOf(context)) ?: return@underPinLock null
         if (armingOwed(store, wipePendingOf(context))) return@underPinLock null // pin deletion is still owed (a committed arming that could not be finished, or the wipe's own unpromoted one): not done
         deleted
     }
@@ -275,24 +275,36 @@ object PinMomentLinks {
     }
 
     /** Non-explicit removal: settles any leftover arming (so it never blocks), then clears every link whose Moment is gone (the pins stay). Skipped while an explicit operation runs in this process. */
-    suspend fun sweep(context: Context): Int? = sweepGuarded(PlaceGraph.pins(context), momentsOf(context), { PlaceGraph.savePins(context, it) }, wipePendingOf(context))
+    suspend fun sweep(context: Context): Int? = sweepGuardedRedacting(PlaceGraph.pins(context), momentsOf(context), { PlaceGraph.savePins(context, it) }, wipePendingOf(context), redactOf(context))
 
-    internal suspend fun sweepGuarded(store: UserPinStore, alive: suspend (List<String>) -> Set<String>, save: suspend (List<UserPlace>) -> Boolean, wipePending: () -> Boolean = { false }): Int? =
-        PlacePinning.underPinLock { if (busy(null)) 0 else sweepAll(store, alive, save, wipePending) }
+    private fun redactOf(context: Context): suspend (String) -> Unit = { pinId -> MemoryGraph.get(context).db.placeCardLogDao().redactPinLink(pinId) }
 
-    internal suspend fun sweepAll(store: UserPinStore, alive: suspend (List<String>) -> Set<String>, save: suspend (List<UserPlace>) -> Boolean, wipePending: () -> Boolean = { false }): Int? {
+    internal suspend fun sweepGuarded(store: UserPinStore, alive: suspend (List<String>) -> Set<String>, save: suspend (List<UserPlace>) -> Boolean, wipePending: () -> Boolean = { false }): Int? = sweepGuardedRedacting(store, alive, save, wipePending) {}
+
+    internal suspend fun sweepGuardedRedacting(store: UserPinStore, alive: suspend (List<String>) -> Set<String>, save: suspend (List<UserPlace>) -> Boolean, wipePending: () -> Boolean, redact: suspend (String) -> Unit): Int? =
+        PlacePinning.underPinLock { if (busy(null)) 0 else sweepAllRedacting(store, alive, save, wipePending, redact) }
+
+    internal suspend fun sweepAll(store: UserPinStore, alive: suspend (List<String>) -> Set<String>, save: suspend (List<UserPlace>) -> Boolean, wipePending: () -> Boolean = { false }): Int? = sweepAllRedacting(store, alive, save, wipePending) {}
+
+    internal suspend fun sweepAllRedacting(store: UserPinStore, alive: suspend (List<String>) -> Set<String>, save: suspend (List<UserPlace>) -> Boolean, wipePending: () -> Boolean, redact: suspend (String) -> Unit): Int? {
         resolveStore(store, alive, save, null, wipePending)
-        return sweepStore(store, alive)
+        return sweepStoreRedacting(store, alive, redact)
     }
 
     internal fun abortWipeStore(store: UserPinStore, op: String) = dropIfOp(store, op)
 
-    internal suspend fun sweepStore(store: UserPinStore, alive: suspend (List<String>) -> Set<String>): Int? {
+    internal suspend fun sweepStore(store: UserPinStore, alive: suspend (List<String>) -> Set<String>): Int? = sweepStoreRedacting(store, alive) {}
+
+    /** [sweepStore] that first calls [redact] for every pin whose linked Moment is gone (the saved visits that rest on that link). */
+    internal suspend fun sweepStoreRedacting(store: UserPinStore, alive: suspend (List<String>) -> Set<String>, redact: suspend (pinId: String) -> Unit): Int? {
         val linked = store.pins().mapNotNull { it.momentId }.toSet()
         if (store.corrupt) return null
         if (linked.isEmpty()) return 0
         val armed = store.arming()?.let { it.pairs.keys + it.dead.keys } ?: emptySet() // an unfinished arming (a wipe not yet committed, a dead set not yet deleted) still needs these pins' links: never cleared here
-        val cleared = store.clearMomentsExcept(alive(linked.toList()), armed) ?: return null
+        val live = alive(linked.toList())
+        // a saved visit that rests on a Moment link about to go is redacted FIRST (a failure keeps the link for the next sweep)
+        for (p in store.pins()) if (p.momentId != null && p.momentId !in live && p.id !in armed) redact(p.id)
+        val cleared = store.clearMomentsExcept(live, armed) ?: return null
         val n = cleared.size
         if (n > 0) { ShadowCaches.clearAll(); PcLog.i("PcPlace", "pin moment link cleared by removal count=$n") }
         return n
