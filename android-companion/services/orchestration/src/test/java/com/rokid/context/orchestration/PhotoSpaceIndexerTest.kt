@@ -117,6 +117,17 @@ class PhotoSpaceIndexerTest {
         assertEquals(1, spaces.unembeddableImages()); assertTrue(have().isEmpty())
     }
 
+    @Test fun unreadableReadsNeverOverwriteThePointerToAValidNomicVector() = runBlocking {
+        photo("p1", 10)
+        db.frameMetaDao().get("p1")!!.let { db.frameMetaDao().upsert(it.copy(imageVectorSpace = "space_nomic")) }
+        db.frameVectorDao().upsert(listOf(FrameVectorEntity("p1", "space_nomic", VectorCodec.encode(floatArrayOf(9f, 9f)))))
+        val clock = longArrayOf(0L)
+        val ix = { PhotoSpaceIndexer(spaces, space, 3, { it.map { floatArrayOf(1f, 0f, 1f) } }, { ids -> ids.associateWith { PhotoRead.Unreadable } }, readAttempts = attempts, now = { clock[0] }) }
+        repeat(4) { clock[0] += IndexMaintenance.READ_RETRY_GAP_MS; ix().run() }
+        assertEquals("space_nomic", db.frameMetaDao().get("p1")!!.imageVectorSpace)
+        assertEquals(0, spaces.unembeddableImages())
+    }
+
     @Test fun aPhotoForgottenMeanwhileIsNeverWritten() = runBlocking {
         photo("p1", 10); photo("p2", 20)
         val ix = PhotoSpaceIndexer(spaces, space, 3, { imgs -> db.frameDao().deleteByIds(listOf("p2")); imgs.map { floatArrayOf(1f, 0f, 1f) } }, { ids -> ids.associateWith { PhotoRead.Bytes(byteArrayOf(1)) } }, batch = 2)

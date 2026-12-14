@@ -184,6 +184,8 @@ abstract class EmbeddingDao {
     @Query("SELECT COUNT(*) FROM frame WHERE id = :frameId") protected abstract suspend fun frameRows(frameId: String): Int
     @Insert(onConflict = OnConflictStrategy.IGNORE) protected abstract suspend fun insertMetaIfAbsent(m: FrameMetaEntity)
     @Query("UPDATE frame_meta SET imageVectorSpace = 'unembeddable' WHERE frameId = :frameId") protected abstract suspend fun setUnembeddable(frameId: String)
+    /** Only a photo that holds no vector in any space: a pointer to a space with a valid vector is kept. */
+    @Query("UPDATE frame_meta SET imageVectorSpace = 'unembeddable' WHERE frameId = :frameId AND NOT EXISTS (SELECT 1 FROM frame_vector v WHERE v.frameId = :frameId)") protected abstract suspend fun setUnembeddableIfUnset(frameId: String)
 
     /**
      * THE write point of image vectors (the scene indexer and the backfill both use it): a vector whose width differs from [expectedDims]
@@ -251,10 +253,10 @@ abstract class EmbeddingDao {
 
     /** Marks a photo that cannot be decoded; a legacy frame without a `frame_meta` row gets a minimal one. */
     @Transaction
-    open suspend fun markUnembeddable(frameId: String, at: Long) {
+    open suspend fun markUnembeddable(frameId: String, at: Long, keepValidSpace: Boolean = false) {
         if (frameRows(frameId) == 0) return // the photo expired meanwhile: no orphan meta row
         insertMetaIfAbsent(FrameMetaEntity(frameId, null, null, "UNKNOWN", false, null, null, null, null, null, null, null, null, null, at, at))
-        setUnembeddable(frameId)
+        if (keepValidSpace) setUnembeddableIfUnset(frameId) else setUnembeddable(frameId)
     }
 
     @Query("SELECT id FROM embedding_space WHERE state = 'RETIRED'") abstract suspend fun retiredIds(): List<String>

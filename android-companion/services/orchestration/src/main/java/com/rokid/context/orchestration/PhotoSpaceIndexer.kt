@@ -50,6 +50,7 @@ class PhotoSpaceIndexer(
             val readable = ids.filter { reads[it] is PhotoRead.Bytes }
             val vectors = HashMap<String, FloatArray>()
             val toMark = ArrayList<String>()
+            val unreadableMark = HashSet<String>() // marked for failing to READ (maybe transient), not for failing to decode
             if (readable.isNotEmpty()) {
                 val batchVectors = try { embed(readable.map { (reads.getValue(it) as PhotoRead.Bytes).data }) } catch (c: CancellationException) { throw c } catch (_: ImageDecodeException) { null }
                 if (batchVectors != null && batchVectors.size == readable.size) readable.zip(batchVectors).forEach { (id, v) -> vectors[id] = v }
@@ -63,7 +64,7 @@ class PhotoSpaceIndexer(
                 if (v == null) {
                     when (reads[id]) {
                         is PhotoRead.Bytes -> if (id !in toMark) skip += id
-                        else -> if (readAttempts.record(id, now()) >= IndexMaintenance.UNREADABLE_MARK_AFTER) toMark += id else skip += id
+                        else -> if (readAttempts.record(id, now()) >= IndexMaintenance.UNREADABLE_MARK_AFTER) { unreadableMark += id; toMark += id } else skip += id
                     }
                     continue
                 }
@@ -73,7 +74,7 @@ class PhotoSpaceIndexer(
                     ImagePut.DROPPED -> Unit // forgotten or expired meanwhile: nothing to write
                 }
             }
-            toMark.forEach { spaces.markUnembeddable(it); readAttempts.forget(it) }
+            toMark.forEach { spaces.markUnembeddable(it, keepValidSpace = it in unreadableMark); readAttempts.forget(it) }   // a read failure never overwrites the pointer to a space that holds a valid vector
         }
         log(stored, "quota")
         return if (spaces.missingPhotoImages(spaceId, 1 + skip.size).any { it !in skip }) Outcome.MORE else Outcome.DONE

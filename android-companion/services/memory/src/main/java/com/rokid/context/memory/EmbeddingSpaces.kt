@@ -126,7 +126,7 @@ class EmbeddingSpaces(
     suspend fun imageCoverage(spaceId: String): Coverage { val have = dao.storedPhotoVectorCount(spaceId); return Coverage(have, have + dao.missingImageCount(spaceId)) }
     /** Log-only: photos currently marked `unembeddable`. */
     suspend fun unembeddableImages(): Int = dao.unembeddablePhotoCount()
-    suspend fun markUnembeddable(frameId: String) = dao.markUnembeddable(frameId, now())
+    suspend fun markUnembeddable(frameId: String, keepValidSpace: Boolean = false) = dao.markUnembeddable(frameId, now(), keepValidSpace)
     suspend fun coverage(spaceId: String): Coverage = Coverage(dao.coveredCount(spaceId), dao.eligibleCount(recallSince()))
     /** [requireImages]: the building embedder declares IMAGE, so every stored photo (bar `unembeddable` ones) needs a vector in [buildingId] (Ruling 15). */
     suspend fun swapIfComplete(buildingId: String, requireImages: Boolean = false): Boolean {
