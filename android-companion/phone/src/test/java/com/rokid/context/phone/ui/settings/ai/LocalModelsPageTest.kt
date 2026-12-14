@@ -547,4 +547,14 @@ class LocalModelsPageTest {
         assertEquals("Freed 7 old photo vectors", (s.freeOldPhotoVectors() as ActionResult.Message).text)
         assertEquals(1, p.frees)
     }
+
+    /** The photo index grows in the background: a refresh re-reads its progress (the destination calls this every few seconds while the page is open; owner: the number only updated after leaving and returning). */
+    @Test fun refreshingThePhotoSearchReadsTheNewIndexProgress() = runBlocking<Unit> {
+        val p = FakePhotoSearch(photoState(com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2, indexed = 2, total = 23_013))
+        val s = withPhoto(p); s.load()
+        assertEquals("Photo index: 2 of 23,013 with SigLIP 2", s.header.value.photoSearch.progressLine())
+        p.state = photoState(com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2, indexed = 664, total = 23_013)      // the worker stored photos meanwhile
+        s.refreshPhotoSearch()
+        assertEquals("Photo index: 664 of 23,013 with SigLIP 2", s.header.value.photoSearch.progressLine())
+    }
 }

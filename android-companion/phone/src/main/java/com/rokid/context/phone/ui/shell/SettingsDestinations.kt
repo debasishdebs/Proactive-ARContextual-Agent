@@ -258,6 +258,8 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
             )
         }
         val app = LocalContext.current.applicationContext
+        // the photo index grows in the background, so this page re-reads its progress every few seconds while it is shown (the effect ends when the page leaves)
+        androidx.compose.runtime.LaunchedEffect(source) { while (true) { kotlinx.coroutines.delay(com.rokid.context.phone.ui.settings.ai.LocalModelsSource.PHOTO_INDEX_REFRESH_MS); if (source.header.value.photoSearch.available) source.refreshPhotoSearch() } }
         LocalModelsRoute(source, onBack = back, selfTest = {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {   // memory sampling and model loading never run on the main thread
                 val t = com.rokid.context.work.frames.detect.ModelSelfTest({ com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app) }, { android.os.Debug.getPss().toInt() / 1024 }, android.os.SystemClock::elapsedRealtime)

@@ -266,7 +266,8 @@ class LocalModelsSource(
         return if (n > 0) ActionResult.Message("Freed $n old photo vectors") else ActionResult.Message("Nothing to free yet")
     }
 
-    private suspend fun refreshPhotoSearch() {
+    /** Re-reads the photo index progress (the index grows in the background while this page is open). */
+    suspend fun refreshPhotoSearch() {
         val st = withContext(io) { try { photoSearch.state() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { PhotoSearchState.None } }
         headerState.value = headerState.value.copy(photoSearch = st)
     }
@@ -393,6 +394,8 @@ class LocalModelsSource(
     }
 
     companion object {
+        /** How often the open page re-reads the photo index progress. */
+        const val PHOTO_INDEX_REFRESH_MS = 5_000L
         const val PHOTO_FILES_MISSING = "SigLIP 2 needs its three files downloaded and verified first"
         const val NOT_ARM64 = "On-device models need a 64-bit ARM phone"
         const val KEYWORDS_ONLY = "Search will use keywords only until you pick another embeddings model"
