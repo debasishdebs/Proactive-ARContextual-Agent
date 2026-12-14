@@ -114,6 +114,9 @@ class EmbeddingSpaces(
     /** [ImagePut.DROPPED] when the space is no longer writable or the photo is gone; [ImagePut.WIDTH_MISMATCH] (never stored) when the width differs from [expectedDims] or the space's stored image width. */
     suspend fun putImage(frameId: String, spaceId: String, vector: FloatArray, expectedDims: Int): ImagePut =
         dao.putImageChecked(frameId, spaceId, VectorCodec.encode(vector), expectedDims)
+    /** The photo-search space's work list, count and coverage: stored photos with a `frame_meta` row only (what recall can return). */
+    suspend fun missingPhotoImages(spaceId: String, limit: Int): List<String> = dao.missingPhotoSpaceIds(spaceId, limit)
+    suspend fun photoCoverage(spaceId: String): Coverage { val have = dao.storedPhotoSpaceVectorCount(spaceId); return Coverage(have, have + dao.missingPhotoSpaceCount(spaceId)) }
     /** [putImage] for the photo-search space (SigLIP 2): no `embedding_space` row is needed, the photo must still exist and not be forgotten. */
     suspend fun putPhotoSpaceImage(frameId: String, spaceId: String, vector: FloatArray, expectedDims: Int): ImagePut =
         dao.putPhotoSpaceVector(frameId, spaceId, VectorCodec.encode(vector), expectedDims)

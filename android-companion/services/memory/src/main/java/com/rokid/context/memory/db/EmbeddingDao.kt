@@ -224,13 +224,30 @@ abstract class EmbeddingDao {
 
     /**
      * [putImageVector] for the PHOTO-SEARCH space (SigLIP 2), which has no `embedding_space` row (it is not a text space and never becomes `current()`): the same live-photo fence as [putImageChecked]
-     * (the photo exists and has no Forget tombstone, so a vector embedded before a Forget and written after it is dropped), minus the space-row check.
+     * (the photo exists WITH its `frame_meta` row, which every recall scan requires, and has no Forget tombstone, so a vector embedded before a Forget and written after it is dropped), minus the space-row check.
      */
     @Transaction
     open suspend fun putPhotoSpaceVector(frameId: String, spaceId: String, blob: ByteArray, expectedDims: Int): ImagePut {
-        if (frameRows(frameId) == 0 || tombstoneRows(frameId) > 0) return ImagePut.DROPPED
+        if (frameRows(frameId) == 0 || metaRows(frameId) == 0 || tombstoneRows(frameId) > 0) return ImagePut.DROPPED
         return putImageVector(frameId, spaceId, blob, expectedDims)
     }
+
+    /** The photo-space eligibility rule, shared by the work list, the count, the progress and the write: a stored photo WITH a `frame_meta` row (the recall scans join it, so a legacy photo without one could never be returned). */
+    @Query(
+        "SELECT COUNT(*) FROM frame f WHERE NOT EXISTS (SELECT 1 FROM frame_vector v WHERE v.frameId = f.id AND v.spaceId = :spaceId) AND EXISTS (SELECT 1 FROM frame_meta m0 WHERE m0.frameId = f.id) " +
+            "AND NOT EXISTS (SELECT 1 FROM frame_meta m WHERE m.frameId = f.id AND m.imageVectorSpace IN ('unembeddable','expired')) " + NOT_FORGOTTEN + INDEXER_OWNS,
+    )
+    abstract suspend fun missingPhotoSpaceCount(spaceId: String): Int
+
+    @Query(
+        "SELECT f.id FROM frame f WHERE NOT EXISTS (SELECT 1 FROM frame_vector v WHERE v.frameId = f.id AND v.spaceId = :spaceId) AND EXISTS (SELECT 1 FROM frame_meta m0 WHERE m0.frameId = f.id) " +
+            "AND NOT EXISTS (SELECT 1 FROM frame_meta m WHERE m.frameId = f.id AND m.imageVectorSpace IN ('unembeddable','expired')) " + NOT_FORGOTTEN + INDEXER_OWNS +
+            " ORDER BY f.ts DESC, f.id LIMIT :limit",
+    )
+    abstract suspend fun missingPhotoSpaceIds(spaceId: String, limit: Int): List<String>
+
+    @Query("SELECT COUNT(*) FROM frame_vector v WHERE v.spaceId = :spaceId AND EXISTS (SELECT 1 FROM frame f WHERE f.id = v.frameId) AND EXISTS (SELECT 1 FROM frame_meta m WHERE m.frameId = v.frameId)")
+    abstract suspend fun storedPhotoSpaceVectorCount(spaceId: String): Int
 
     /** Marks a photo that cannot be decoded; a legacy frame without a `frame_meta` row gets a minimal one. */
     @Transaction

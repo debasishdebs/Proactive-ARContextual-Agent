@@ -63,10 +63,20 @@ class PhotoSpaceVectorsTest {
     @Test fun missingImagesListsPhotosWithNoVectorInThatSpaceNewestFirst() = runBlocking {
         frame("old", ts = 1); frame("new", ts = 9); frame("mid", ts = 5)
         db.frameVectorDao().upsert(listOf(FrameVectorEntity("mid", nomic, VectorCodec.encode(vec(0f, 1f, 0f))))) // a Nomic vector does not count for the photo space
-        assertEquals(listOf("new", "mid", "old"), spaces.missingImages(photo, 10))
+        assertEquals(listOf("new", "mid", "old"), spaces.missingPhotoImages(photo, 10))
         spaces.putPhotoSpaceImage("mid", photo, vec(1f, 0f, 0f), 3)
-        assertEquals(listOf("new", "old"), spaces.missingImages(photo, 10))
-        assertEquals(Coverage(1, 3), spaces.imageCoverage(photo))
+        assertEquals(listOf("new", "old"), spaces.missingPhotoImages(photo, 10))
+        assertEquals(Coverage(1, 3), spaces.photoCoverage(photo))
+    }
+
+    @Test fun aLegacyPhotoWithoutMetadataIsNotEligibleNotWrittenAndNotCounted() = runBlocking {
+        db.frameDao().insertIgnore(FrameEntity("legacy", 5, "/legacy.jpg", "rokid_glasses")) // no frame_meta row: no recall scan can return it
+        frame("normal")
+        assertEquals(listOf("normal"), spaces.missingPhotoImages(photo, 10))
+        assertEquals(ImagePut.DROPPED, spaces.putPhotoSpaceImage("legacy", photo, vec(1f, 0f, 0f), 3))
+        spaces.putPhotoSpaceImage("normal", photo, vec(1f, 0f, 0f), 3)
+        db.frameVectorDao().upsert(listOf(FrameVectorEntity("legacy", photo, VectorCodec.encode(vec(1f, 0f, 0f))))) // even a row that got in some other way is not counted
+        assertEquals(Coverage(1, 1), spaces.photoCoverage(photo))
     }
 
     private suspend fun forgetRemovesBoth() {

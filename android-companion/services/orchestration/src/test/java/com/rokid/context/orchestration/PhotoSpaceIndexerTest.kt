@@ -35,6 +35,7 @@ class PhotoSpaceIndexerTest {
 
     private suspend fun photo(id: String, ts: Long) {
         db.frameDao().insertIgnore(FrameEntity(id, ts, "/$id.jpg", "rokid_glasses"))
+        db.frameMetaDao().upsert(com.rokid.context.memory.db.FrameMetaEntity(id, null, null, "STILL", false, null, null, null, 640, 0.9f, null, null, null, "s", 1))
         bytesOf[id] = byteArrayOf(id.last().code.toByte())
     }
     private fun indexer(batch: Int = 2, maxPerRun: Int = 160) = PhotoSpaceIndexer(
@@ -76,7 +77,7 @@ class PhotoSpaceIndexerTest {
         assertEquals(Outcome.DONE, indexer(maxPerRun = 2).run())
         assertEquals(listOf("p1", "p2", "p3", "p4", "p5"), have())
         assertEquals(listOf(5, 4, 3, 2, 1).map { '0'.code + it }, embedded.flatten()) // each photo once
-        assertEquals(Coverage5, spaces.imageCoverage(space).let { it.have to it.eligible })
+        assertEquals(Coverage5, spaces.photoCoverage(space).let { it.have to it.eligible })
     }
     private val Coverage5 = 5 to 5
 
@@ -104,7 +105,7 @@ class PhotoSpaceIndexerTest {
         assertEquals(Outcome.DONE, indexer().run())
         assertEquals(listOf("p1", "p3"), have())
         assertEquals(1, spaces.unembeddableImages())
-        assertEquals("the marked photo is not listed again", emptyList<String>(), spaces.missingImages(space, 10))
+        assertEquals("the marked photo is not listed again", emptyList<String>(), spaces.missingPhotoImages(space, 10))
     }
 
     @Test fun anUnreadablePhotoIsOnlyMarkedAfterRepeatedFailuresSpacedApart() = runBlocking {

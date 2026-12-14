@@ -9,6 +9,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -29,15 +30,16 @@ class BudgetedSigLip(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var warming: Deferred<Unit>? = null
+    @Volatile private var retired = false
 
     override suspend fun embedImage(bytes: ByteArray): FloatArray = embedImages(listOf(bytes)).single()
 
     /** One lease for the whole batch (one ORT run per photo inside). */
-    suspend fun embedImages(images: List<ByteArray>): List<FloatArray> = budget.lease(visionModel) { inner.embedImages(images) }
+    suspend fun embedImages(images: List<ByteArray>): List<FloatArray> = budget.lease(visionModel.also { check(!retired) { RETIRED } }) { inner.embedImages(images) }
 
     override suspend fun embedText(text: String): FloatArray = embedTexts(listOf(text)).single()
 
-    override suspend fun embedTexts(texts: List<String>): List<FloatArray> = budget.lease(textModel) { inner.embedTexts(texts) }
+    override suspend fun embedTexts(texts: List<String>): List<FloatArray> = budget.lease(textModel.also { check(!retired) { RETIRED } }) { inner.embedTexts(texts) }
 
     /** Starts loading the text tower in the background (the Ask box was opened or typed in), through the same lease. A warm-up already running is not started twice; any failure is dropped. */
     fun warm() {
@@ -51,8 +53,14 @@ class BudgetedSigLip(
     /** Waits for a warm-up in flight, at most [timeoutMs]; returns at once when none is running. */
     suspend fun awaitWarm(timeoutMs: Long) { warming?.takeIf { it.isActive }?.let { withTimeoutOrNull(timeoutMs) { it.await() } } }
 
-    /** Frees both towers (a model switch, Delete all). */
-    fun release() { warming?.cancel(); inner.releaseVision(); inner.releaseText() }
+    /**
+     * The photo model was switched away from SigLIP 2: no new work starts (it throws), a tower in use is unloaded when its lease ends (a running batch completes on a live session), an idle one now. The budget does
+     * the unloading, so nothing is closed under a running call. The returned job ends when both are unloaded.
+     */
+    fun retire(): kotlinx.coroutines.Job {
+        retired = true; warming?.cancel()
+        return scope.launch { budget.unloadWhenIdle(visionModel); budget.unloadWhenIdle(textModel) }
+    }
 
     companion object {
         const val VISION_NAME = "siglip2-vision"
@@ -63,5 +71,6 @@ class BudgetedSigLip(
         const val VISION_IDLE_MS = 10 * 60_000L
         const val TEXT_IDLE_MS = 60_000L
         private const val WARM_TEXT = "a"
+        private const val RETIRED = "photo search moved to another model"
     }
 }

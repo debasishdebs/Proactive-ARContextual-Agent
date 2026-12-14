@@ -9,7 +9,7 @@ import kotlinx.coroutines.yield
 
 /**
  * Fills the photo-search space (SigLIP 2) with a vector for every stored photo, newest first: the photos taken since the last run (new photos) and, behind them, the old library (re-embedding in the
- * BACKGROUND). The work list is "stored photos with no vector in [spaceId]" ([EmbeddingSpaces.missingImages]), so the cursor IS the database: a run that stops (power rule, budget, process death) resumes at the next
+ * BACKGROUND). The work list is "stored photos with no vector in [spaceId]" ([EmbeddingSpaces.missingPhotoImages]), so the cursor IS the database: a run that stops (power rule, budget, process death) resumes at the next
  * photo without anything to persist, and a photo is never embedded twice. Vectors go into `frame_vector` under [spaceId] (the SigLIP fingerprint, no `embedding_space` row), so Forget and Delete all, which delete by photo,
  * remove them like the Nomic ones. The old (Nomic) vectors are never touched here and the two spaces are never compared.
  *
@@ -42,7 +42,7 @@ class PhotoSpaceIndexer(
         while (budget > 0) {
             if (stopped() || !bulkAllowed()) { log(stored, "paused"); return Outcome.PAUSED }
             val want = minOf(batch, budget)
-            val ids = spaces.missingImages(spaceId, want + skip.size).filter { it !in skip }.take(want)
+            val ids = spaces.missingPhotoImages(spaceId, want + skip.size).filter { it !in skip }.take(want)
             if (ids.isEmpty()) { log(stored, "done"); return Outcome.DONE }
             yield()
             budget -= ids.size
@@ -76,7 +76,7 @@ class PhotoSpaceIndexer(
             toMark.forEach { spaces.markUnembeddable(it); readAttempts.forget(it) }
         }
         log(stored, "quota")
-        return if (spaces.missingImages(spaceId, 1 + skip.size).any { it !in skip }) Outcome.MORE else Outcome.DONE
+        return if (spaces.missingPhotoImages(spaceId, 1 + skip.size).any { it !in skip }) Outcome.MORE else Outcome.DONE
     }
 
     private fun log(stored: Int, why: String) = PcLog.i(TAG, "photo space run: $stored stored ($why)")

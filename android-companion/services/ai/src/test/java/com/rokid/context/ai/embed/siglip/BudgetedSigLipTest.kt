@@ -106,12 +106,12 @@ class BudgetedSigLipTest {
         s.awaitWarm(10) // nothing in flight: returns at once
     }
 
-    @Test fun aWarmUpThatTakesLongerThanTheWaitIsStillWaitedForOnlyThatLong() = runBlocking {
+    @Test fun aWarmUpThatTakesLongerThanTheWaitIsStillWaitedForOnlyThatLong() = runBlocking<Unit> {
         val slow = Towers(log, textDelayMs = 2_000); val s = BudgetedSigLip(slow, ModelBudget({ now }, 60_000, 1_500_000_000L, waitTimeoutMs = 5_000))
         s.warm()
         val t0 = System.nanoTime(); s.awaitWarm(timeoutMs = 200)
         assertTrue((System.nanoTime() - t0) / 1_000_000 < 1_500); assertTrue(s.warmingNow())
-        s.release()
+        s.retire()
     }
 
     @Test fun withNomicChosenOrNoFilesNothingIsWarmed() {
@@ -119,5 +119,25 @@ class BudgetedSigLipTest {
         val search = PhotoSearch(PhotoSearchModel(store, { java.io.File("/nonexistent") }), { java.io.File("/nonexistent") }, open = { opened++; null })
         search.warm()
         assertFalse(search.warmingNow()); assertEquals(0, opened)
+    }
+
+    // ---- switching away while a batch runs ----
+
+    @Test fun retiringWhileABatchRunsDefersTheCloseUntilItsLeaseEndsAndBlocksNewWork() = runBlocking {
+        val slowVision = object : SigLipTowers by towers {
+            override suspend fun embedImages(images: List<ByteArray>): List<FloatArray> { towers.visionLoaded = true; delay(300); check(towers.visionLoaded) { "closed under a running batch" }; log += "batch.done"; return images.map { FloatArray(4) } }
+        }
+        val s = BudgetedSigLip(slowVision, budget)
+        val batch = async { s.embedImages(listOf(ByteArray(1))) }
+        delay(100)
+        val job = s.retire()
+        delay(50)
+        assertFalse("not closed while the lease is held", log.contains("vision.release"))
+        assertEquals(1, batch.await().size) // the batch completed normally on a live session
+        job.join()
+        assertEquals(listOf("batch.done", "vision.release"), log.filter { it.startsWith("batch") || it.startsWith("vision.release") })
+        try { s.embedImages(listOf(ByteArray(1))); throw AssertionError("expected no new work") } catch (_: IllegalStateException) { }
+        try { s.embedText("q"); throw AssertionError("expected no new work") } catch (_: IllegalStateException) { }
+        assertFalse(towers.visionLoaded)
     }
 }
