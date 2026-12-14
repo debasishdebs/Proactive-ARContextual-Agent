@@ -46,6 +46,10 @@ class DetectionRunner(
     private val selfTest: suspend () -> Boolean = { true },
     /** v1.4.1: whether an enrolled person still exists. Asked right before and after a name is written: a person removed meanwhile never keeps a note. */
     private val personPresent: suspend (personId: String) -> Boolean = { true },
+    /** v1.12: whether naming is in force RIGHT NOW (the switch and the master switch), asked before every name write: turning it off mid-run stops names at once. */
+    private val namingOn: () -> Boolean = { true },
+    /** The in-place box upgrade of an older name note (a test seam; production writes through [DetectionTagWriter.addBoxInPlace]). */
+    private val addBox: suspend (frameId: String, source: String, boxToken: String, generation: Long) -> DetectionTagWriter.Upgrade = { fid, src, tok, gen -> DetectionTagWriter.addBoxInPlace(context, fid, src, tok, gen) },
 ) {
     /** [MORE]: the per-run limit was reached and frames remain (run again); [DONE]: nothing is left to analyse (or a Delete all restarted the table). */
     enum class Stop { DONE, MORE, NOT_ALLOWED, BUSY, MODELS_MISSING, FAILED }
@@ -78,9 +82,13 @@ class DetectionRunner(
                         tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_OCR, a.text, generation, model = "ppocr-v3")
                         tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_FACE, a.people, generation, model = "yunet")
                         for ((personId, named) in a.names.groupBy({ it.personId }, { it.tag })) {
+                            if (!namingOn()) break
                             if (!personPresent(personId)) continue
-                            DetectionTagWriter.dropUnboxedNames(context, f.id, DetectionTagWriter.faceNameSource(personId))      // a name written before boxes existed is replaced once
-                            tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.faceNameSource(personId), named, generation, model = "yunet+sface")
+                            val source = DetectionTagWriter.faceNameSource(personId)
+                            tagged += DetectionTagWriter.write(context, f.id, source, named, generation, model = "yunet+sface")
+                            // a note written before boxes existed gets its box added IN PLACE (same row); a refused store keeps the frame for the next run
+                            val box = named.firstNotNullOfOrNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("box:") } }
+                            if (box != null && namingOn() && addBox(f.id, source, box, generation) == DetectionTagWriter.Upgrade.FAILED) return Result(processed, tagged, Stop.BUSY)
                             // removed while this photo was being written: sweep the note (Forget of the person ran before it existed)
                             if (!personPresent(personId)) named.mapNotNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("person:") } }.distinct().forEach { FaceNames.sweep(context, it) }
                         }

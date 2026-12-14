@@ -131,7 +131,7 @@ fun ListScreen(
 ) {
     val scope = rememberCoroutineScope()
 
-    val paged = source as? PagedListSource
+    val paged = (source as? PagedListSource)?.takeIf { it.isPaged }
     var items by remember(source) { mutableStateOf<List<ListItem>?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var sort by remember { mutableStateOf(SortOrder.AZ) }

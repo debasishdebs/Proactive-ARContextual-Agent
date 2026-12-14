@@ -37,21 +37,26 @@ object FaceNames {
     suspend fun removePerson(context: Context, vault: FaceVault, person: EnrolledPerson): Boolean { vault.remove(person.id); return sweep(context, token(person.name)) }
 
     /**
-     * The newest [limit] photos on which [person] was identified, as the ids the common list opens ([PersonPhotoIds]): the PERSON notes carrying `person:<slug>`, one id per photo, newest first. A person removed
-     * (their notes deleted) has none.
+     * The newest [limit] photos on which [person] was identified, one per photo with the face box stored on the note (null for a note from before boxes): the PERSON notes carrying `person:<slug>`, newest first.
+     * The slug stays inside this call: nothing name-derived leaves it (the list is opened by the person's opaque id and reads this at open time). A person removed (their notes deleted) has none.
      */
-    suspend fun photosOf(context: Context, person: EnrolledPerson, limit: Int = MAX_PHOTOS): List<String> {
-        val token = token(person.name); val slug = token.removePrefix("person:")
-        val dao = MemoryGraph.get(context).db.memoryDao()
-        val seen = LinkedHashSet<String>(); var at = Long.MAX_VALUE; var id = "\uFFFF"
+    suspend fun photoRefs(dao: com.rokid.context.memory.db.MemoryDao, person: EnrolledPerson, limit: Int = MAX_PHOTOS): List<PersonPhotoRef> {
+        val token = token(person.name)
+        val seen = LinkedHashMap<String, PersonPhotoRef>(); var at = Long.MAX_VALUE; var id = "\uFFFF"
         while (seen.size < limit) {
             val page = dao.tagged(DetectionTags.PERSON, token, at, id, PAGE)
             if (page.isEmpty()) break
-            page.forEach { m -> m.frameId?.let { seen += it } }
+            page.forEach { m -> m.frameId?.let { f -> if (f !in seen) seen[f] = PersonPhotoRef(f, com.rokid.context.ai.detect.NormBox.parse(m.tags)) } }
             at = page.last().createdAt; id = page.last().id
             if (page.size < PAGE) break
         }
-        return seen.take(limit).map { PersonPhotoIds.encode(slug, it) }
+        return seen.values.take(limit)
+    }
+
+    /** [photoRefs] for the person with this opaque [personId], looked up in the vault now (none when they were removed). */
+    suspend fun photosOfId(context: Context, personId: String): List<PersonPhotoRef> {
+        val person = runCatching { FaceVaults.get().people().firstOrNull { it.id == personId } }.getOrNull() ?: return emptyList()
+        return photoRefs(MemoryGraph.get(context).db.memoryDao(), person)
     }
 
     /** Deletes every PERSON memory carrying [token] (live ones: forgotten rows are already gone). True when none is left. */
@@ -88,10 +93,16 @@ object FaceVaults {
     internal fun resetForTests() { synchronized(this) { vault = null; factory = null } }
 }
 
-/** The id of one row in a person's photo list: `<slug>~<frameId>` (the list knows whose box to draw); a plain frame id means no person. */
+/** One photo of a person's list: the photo and the face box stored with the note (null for an older note). */
+class PersonPhotoRef(val frameId: String, val box: com.rokid.context.ai.detect.NormBox?)
+
+/**
+ * What a person's photo list is opened with: `p~<personId>`, the person's OPAQUE random id (never derived from the name, so nothing personal sits in a navigation argument or in saved instance state). The list reads the
+ * person's photos from the vault and the notes when it opens. An id without the prefix is a plain photo id (the list's selection and preview pass those back).
+ */
 object PersonPhotoIds {
-    private const val SEP = '~'
-    fun encode(slug: String, frameId: String) = "$slug$SEP$frameId"
-    /** (slug, frameId); the slug is empty for a plain frame id. */
-    fun decode(id: String): Pair<String, String> = id.indexOf(SEP).let { i -> if (i <= 0) "" to id else id.substring(0, i) to id.substring(i + 1) }
+    private const val PREFIX = "p~"
+    fun of(personId: String) = PREFIX + personId
+    /** The person id of an id made by [of], or null for a plain photo id. */
+    fun personId(id: String): String? = id.takeIf { it.startsWith(PREFIX) && it.length > PREFIX.length }?.substring(PREFIX.length)
 }

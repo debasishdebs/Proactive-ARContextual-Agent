@@ -30,17 +30,33 @@ object DetectionTagWriter {
     /** The id prefix keeps the pipeline convention (`rokid_`, not `rokid_review_`) so the existing sweeps and inventories know the row. */
     fun memoryId(frameId: String, source: String, tag: DetectionTag): String = "rokid_tag_${source}_${frameId}_" + digest(tag.type + "|" + tag.text)
 
+    /** What [addBoxInPlace] did: [UPDATED] a row gained its box, [NOTHING] no row needed one, [FENCED] the photo was forgotten or Delete all ran (nothing to do, not an error), [FAILED] the store refused (try the frame again). */
+    enum class Upgrade { UPDATED, NOTHING, FENCED, FAILED }
+
     /**
-     * The deliberate upgrade path for name tags written before they carried a face box (v1.12): the person's rows of this (frame, source) that have no `box:` token are removed through Forget (rows, vectors, index; the frame is
-     * NOT locked), so the write-once [write] that follows can store the boxed tag. Rows that already have a box are left alone. Returns true when no unboxed row remains. Nothing here logs a name.
+     * The upgrade path for name tags written before they carried a face box (v1.12), IN PLACE: the person's rows of this (frame, source) that have no `box:` token get [boxToken] appended to their `tags`; nothing is
+     * deleted and the id, text, tier, provenance and attribution stay, so a Moment, a saved answer or an edge that cites the note is untouched. It runs in one Room transaction under the same fence as [write]
+     * (wipe [generation], the frame's tombstone, the photo present), so a Forget or Delete all racing it wins; a row removed meanwhile is simply not updated. Idempotent: a row with a box is never changed.
      */
-    suspend fun dropUnboxedNames(context: Context, frameId: String, source: String): Boolean {
-        val dao = com.rokid.context.memory.MemoryGraph.get(context).db.memoryDao()
+    suspend fun addBoxInPlace(context: Context, frameId: String, source: String, boxToken: String, generation: Long): Upgrade {
+        if (com.rokid.context.ai.detect.NormBox.parse(boxToken) == null) return Upgrade.NOTHING
+        val g = com.rokid.context.memory.MemoryGraph.get(context)
         val prefix = "rokid_tag_${source}_${frameId}_"
-        if (dao.existsFor(frameId, prefix) == 0) return true
-        val old = dao.forFrames(listOf(frameId), 500).filter { it.id.startsWith(prefix) && com.rokid.context.ai.detect.NormBox.parse(it.tags) == null }.map { it.id }
-        if (old.isEmpty()) return true
-        return com.rokid.context.orchestration.forget.ForgetActions.forgetFactsOutcome(context, old).committed
+        return try {
+            g.db.withTransaction {
+                if (g.db.memoryDao().existsFor(frameId, prefix) == 0) return@withTransaction Upgrade.NOTHING
+                val old = g.db.memoryDao().forFrames(listOf(frameId), 500).filter { it.id.startsWith(prefix) && it.type == com.rokid.context.ai.detect.DetectionTags.PERSON && com.rokid.context.ai.detect.NormBox.parse(it.tags) == null && it.tags.split(' ').size < 5 }
+                if (old.isEmpty()) return@withTransaction Upgrade.NOTHING
+                val v = com.rokid.context.provenance.ProvenanceGate.forGraph(g).check(com.rokid.context.model.PayloadSources.stored(listOf(frameId), emptyList()), generation, requirePresent = true)
+                if (v is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied) return@withTransaction Upgrade.FENCED
+                var changed = 0
+                for (m in old) {
+                    val tags = (m.tags + " " + boxToken).trim()
+                    changed += g.db.memoryDao().addBoxTag(m.id, tags, com.rokid.context.memory.db.SearchNormalizer.normalize(m.text + " " + tags))
+                }
+                if (changed > 0) Upgrade.UPDATED else Upgrade.NOTHING
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Upgrade.FAILED }
     }
 
     /** 16 hex characters of SHA-256: collision-resistant identity within one frame and source (a 32-bit `hashCode` made "Aa" and "BB" the same memory). */

@@ -45,6 +45,8 @@ class RepoActivityData(
     private val pauseIntervals: (suspend (Long, Long) -> List<com.rokid.context.memory.db.PauseIntervalEntity>)? = null,
     /** The read-only Scenes source; null (tests without a database) lists none. */
     private val sceneRepo: SceneRepository? = null,
+    /** The photos of one person by opaque id (production: the vault and the PERSON notes); none when null. */
+    private val personPhotos: (suspend (String) -> List<com.rokid.context.work.frames.detect.PersonPhotoRef>)? = null,
 ) : ActivityData {
     override suspend fun memories(ids: List<String>): List<MemoryEntity> = timeline.memoriesByIds(ids)
     override suspend fun frames(ids: List<String>): List<FrameEntity> = timeline.framesByIds(ids)
@@ -55,8 +57,7 @@ class RepoActivityData(
     override suspend fun sceneMembers(sceneId: String): List<SceneMember> = sceneRepo?.members(sceneId).orEmpty()
     override suspend fun sceneTimes(range: LongRange): List<Long> = sceneRepo?.startTimes(range).orEmpty()
 
-    override suspend fun personBoxes(token: String, frameIds: List<String>): Map<String, com.rokid.context.core.ui.components.BoxFraction> =
-        timeline.taggedOn(com.rokid.context.ai.detect.DetectionTags.PERSON, token, frameIds).mapNotNull { m -> m.frameId?.let { f -> com.rokid.context.ai.detect.NormBox.parse(m.tags)?.let { f to com.rokid.context.core.ui.components.BoxFraction(it.x, it.y, it.w, it.h) } } }.toMap()
+    override suspend fun personPhotos(personId: String): List<com.rokid.context.work.frames.detect.PersonPhotoRef> = personPhotos?.invoke(personId).orEmpty()
 
     override suspend fun dayFrames(date: LocalDate): List<FrameEntity> = timeline.framesIn(DayBucket.bounds(date, zone())).first()
 
@@ -135,4 +136,5 @@ class RepoActivityData(
 
 /** Production [ActivityData] over the app's repositories (the previewer and the lists share it). */
 fun activityData(deps: PhoneDeps) = RepoActivityData(deps.memory.timeline, deps.memory.asks, deps.memory.nudges, deps.memory.marks, deps.zone, nudgeById = { deps.memory.db.nudgeGateDao().observe(it) },
-    tableChanges = { t -> deps.memory.db.tableChanges(*t) }, pauseIntervals = { from, to -> deps.memory.db.pauseDao().overlapping(from, to) }, sceneRepo = deps.memory.scenes)
+    tableChanges = { t -> deps.memory.db.tableChanges(*t) }, pauseIntervals = { from, to -> deps.memory.db.pauseDao().overlapping(from, to) }, sceneRepo = deps.memory.scenes,
+    personPhotos = { id -> com.rokid.context.work.frames.detect.FaceVaults.get().people().firstOrNull { it.id == id }?.let { com.rokid.context.work.frames.detect.FaceNames.photoRefs(deps.memory.db.memoryDao(), it) }.orEmpty() })

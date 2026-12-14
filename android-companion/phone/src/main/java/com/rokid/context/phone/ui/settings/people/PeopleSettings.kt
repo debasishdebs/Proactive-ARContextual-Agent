@@ -52,7 +52,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** One enrolled person as the screen shows it. The thumbnail is a small JPEG (or null). */
 class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?)
@@ -120,8 +119,6 @@ interface PeopleControl {
     fun dismissMessage()
     /** Enrols the pack's people from My details (one person at a time, off the main thread). */
     fun enrolFromDetails()
-    /** The ids of the photos [personId] was identified in (newest first), as the common list opens them; empty when none or when the person is gone. */
-    suspend fun photoIds(personId: String): List<String>
 }
 
 class AndroidPeopleControl(private val app: Context, private val details: MyDetailsStore = MyDetailsStore(app.applicationContext)) : PeopleControl {
@@ -196,25 +193,19 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
         }
     }
 
-    override suspend fun photoIds(personId: String): List<String> = withContext(Dispatchers.IO) {
-        val person = runCatching { FaceVaults.get().people().firstOrNull { it.id == personId } }.getOrNull() ?: return@withContext emptyList()
-        runCatching { FaceNames.photosOf(app, person) }.getOrDefault(emptyList())
-    }
-
     override fun dismissMessage() { flow.update { it.copy(message = null) } }
 
     private companion object { const val MAX_PHOTO_BYTES = 25_000_000 }
 }
 
 @Composable
-fun PeopleRoute(control: PeopleControl, back: () -> Unit, scan: DetectionProgress? = null, openPhotos: (List<String>) -> Unit = {}) {
+fun PeopleRoute(control: PeopleControl, back: () -> Unit, scan: DetectionProgress? = null, openPhotos: (String) -> Unit = {}) {
     val state by control.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { control.refresh() }
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidPeopleControl)?.close() } }
     var pendingName by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> control.add(pendingName, uris) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan) { id -> scope.launch { openPhotos(control.photoIds(id)) } }
+    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan, openPhotos)
 }
 
 @Composable

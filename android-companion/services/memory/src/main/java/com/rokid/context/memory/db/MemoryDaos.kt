@@ -49,6 +49,9 @@ interface MemoryDao {
 
     @Query("SELECT COUNT(*) FROM memory WHERE id = :id") suspend fun exists(id: String): Int
 
+    /** v1.12: appends a tag token to ONE memory in place (same id, text, provenance): only while it has no `box:` token yet, so it is idempotent. Returns the rows changed (0 or 1). */
+    @Query("UPDATE memory SET tags = :tags, searchText = :searchText WHERE id = :id AND instr(' ' || tags || ' ', ' box:') = 0") suspend fun addBoxTag(id: String, tags: String, searchText: String): Int
+
     /** How many memories of one type exist (the tags found by a detector: `OCR_TEXT`, `VEHICLE`, `PERSON`). */
     @Query("SELECT COUNT(*) FROM memory WHERE type = :type") suspend fun countOfType(type: String): Int
 

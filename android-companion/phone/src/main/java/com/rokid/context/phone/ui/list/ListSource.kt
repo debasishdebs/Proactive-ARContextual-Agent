@@ -102,6 +102,8 @@ data class ListPane(
  * instead of calling [load]; it asks for the next page near the end ([loadMore]) and tells the source what it looks at ([onFirstVisible]).
  */
 interface PagedListSource : ListSource {
+    /** False for a source that holds a small set of ids: the screen then reads it with [load] like any other source (its pager does not exist). */
+    val isPaged: Boolean get() = true
     val pane: StateFlow<ListPane>
     /** The row id to scroll to once, after a restore (null when none). The screen calls [consumeRestore] when it has scrolled there. */
     val restoreTarget: StateFlow<String?>

@@ -104,6 +104,8 @@ class RecordListSource(
     override val searchHint = kind.searchHint
     override val emptyText = kind.empty
     override val sortable = false
+    /** A source over a small set of ids has no pager: the screen reads it with [load]. */
+    override val isPaged get() = scope != null
     /** Codex r21: re-read when a Forget, a retention delete, Delete all or a redaction changes what the rows show. */
     override val changes = data.listChanges(kind)
 

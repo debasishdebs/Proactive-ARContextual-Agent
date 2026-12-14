@@ -26,14 +26,13 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (!OnDeviceModels.enabled(app) || (!vehicleOn && !ocrOn && !faceOn)) return Result.success()
         // naming needs the switch, the recogniser file AND at least one enrolled person; the people are read once per run (the scan signature changes when they change)
         val vault = FaceVaults.get()
-        val enrolled = scan.enrolled
         val naming = scan.naming
         val pipeline = DetectionPipeline(
             detect = { rgb, w, h -> if (vehicleOn) DetectionEngines.vehicle(app).detect(rgb, w, h) else emptyList() },
             ocr = { rgb, w, h -> if (ocrOn) DetectionEngines.ocr(app).read(rgb, w, h) else emptyList() },
             owned = { OwnedVehiclesStore(app).all() },
             faces = { rgb, w, h -> if (faceOn) DetectionEngines.face(app).faces(rgb, w, h).map { it.box } else emptyList() },
-            people = { enrolled }, nameFaces = { naming },
+            people = { vault.people() }, nameFaces = { FaceNames.enabled(app) && naming },     // asked for every photo: turning the switch off stops naming at once
             faceTemplates = { rgb, w, h -> DetectionEngines.face(app).faces(rgb, w, h, withEmbeddings = true) },
         )
         val db = MemoryGraph.get(app).db
@@ -46,6 +45,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             done = { f -> val id = f.id; val m = db.memoryDao(); System.currentTimeMillis() - f.ts >= RECENT_MS && (!vehicleOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_DETECTOR}_${id}_") > 0) && (!ocrOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_OCR}_${id}_") > 0) && (!faceOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_FACE}_${id}_") > 0) && !naming },   // naming leaves no row for a photo without a match, so a scan for the current people is never skipped
             idAt = { row -> db.frameDao().idAt(row) },
             personPresent = { id -> vault.people().any { it.id == id } },
+            namingOn = { FaceNames.enabled(app) },
             selfTest = { runCatching { pipeline.analyse(ByteArray(64 * 64 * 3), 64, 64); true }.getOrDefault(false) })
         // the periodic request and its chained successor must never analyse the same library twice at once
         if (!running.compareAndSet(false, true)) return Result.success()
