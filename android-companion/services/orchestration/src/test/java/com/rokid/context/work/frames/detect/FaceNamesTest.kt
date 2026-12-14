@@ -103,6 +103,21 @@ class FaceNamesTest {
         assertEquals("a cancelled or failed sweep must leave the person listed", 0, notesLeftAtRemoval)
     }
 
+    @Test fun aPersonBeingRemovedIsBlockedFromNewNotesAndStaysUntilTheNotesAreGone() = runBlocking {
+        val inner = InMemoryFaceVault(); inner.save(asha); write(asha)
+        var blockedAtRemoval = false
+        val vault = object : com.rokid.context.ai.detect.FaceVault by inner {
+            override suspend fun remove(personId: String) { blockedAtRemoval = FaceNames.isRemoving(personId); inner.remove(personId) }
+        }
+        assertTrue(FaceNames.removePerson(ctx, vault, asha))
+        assertTrue("marked as removing until the vault entry is gone", blockedAtRemoval); assertFalse(FaceNames.isRemoving(asha.id))
+    }
+
+    @Test fun aWriteWhoseGateSaysNoInsideTheTransactionStoresNothing() = runBlocking {
+        val n = DetectionTagWriter.write(ctx, "f1", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed(asha.name, FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface", gate = { false })
+        assertEquals(0, n); assertEquals(0, found("person:asha").size)
+    }
+
     @Test fun removingSomeoneWithNoNotesIsFine() = runBlocking {
         val vault = InMemoryFaceVault(); vault.save(asha)
         assertTrue(FaceNames.removePerson(ctx, vault, asha)); assertEquals(0, vault.people().size)

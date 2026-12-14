@@ -44,7 +44,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val runner = DetectionRunner(app, frames, ::decode, pipeline, { OnDeviceModels.enabled(app) && mayRun(app) }, PrefsCursor(app), signature,
             done = { f -> val id = f.id; val m = db.memoryDao(); System.currentTimeMillis() - f.ts >= RECENT_MS && (!vehicleOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_DETECTOR}_${id}_") > 0) && (!ocrOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_OCR}_${id}_") > 0) && (!faceOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_FACE}_${id}_") > 0) && !naming },   // naming leaves no row for a photo without a match, so a scan for the current people is never skipped
             idAt = { row -> db.frameDao().idAt(row) },
-            personPresent = { id -> vault.people().any { it.id == id } },
+            personPresent = { id -> !FaceNames.isRemoving(id) && vault.people().any { it.id == id } },
             namingOn = { FaceNames.enabled(app) },
             selfTest = { runCatching { pipeline.analyse(ByteArray(64 * 64 * 3), 64, 64); true }.getOrDefault(false) })
         // the periodic request and its chained successor must never analyse the same library twice at once

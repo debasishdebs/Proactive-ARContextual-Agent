@@ -73,6 +73,8 @@ object DetectionTagWriter {
     suspend fun write(
         context: Context, frameId: String, source: String, tags: List<DetectionTag>, generation: Long,
         model: String, modelVersion: String? = null, createdAt: Long = System.currentTimeMillis(),
+        /** Asked INSIDE the write transaction, after Room let it in: false rolls the whole result back (naming switched off, or the person removed, while the write waited). */
+        gate: suspend () -> Boolean = { true },
     ): Int {
         val g = com.rokid.context.memory.MemoryGraph.get(context)
         val unique = tags.distinctBy { it.type to it.text }
@@ -84,6 +86,7 @@ object DetectionTagWriter {
         val written = try {
             g.db.withTransaction {
                 if (g.db.memoryDao().existsFor(frameId, prefix) > 0) return@withTransaction EXISTING
+                if (!gate()) throw Refused()
                 for (tag in unique) {
                     val ok = PipelineRecords.appendFact(
                         context = context, id = memoryId(frameId, source, tag), frameId = frameId, text = tag.text, type = tag.type,

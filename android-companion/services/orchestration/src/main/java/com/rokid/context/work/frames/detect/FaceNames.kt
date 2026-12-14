@@ -32,15 +32,21 @@ object FaceNames {
     /** The `person:<slug>` token the tags of [name] carry. */
     fun token(name: String): String = DetectionTags.token("person", name)
 
+    /** Ids of people whose removal is running: the detection worker writes no note for them (checked inside the write transaction) and treats them as gone. */
+    private val removing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    fun isRemoving(personId: String): Boolean = personId in removing
+
     /**
-     * Removing a person: every note that names them first, through the Forget service, then their vault entry (and a last sweep for a note written meanwhile). The count tag ("2 people in the photo") names nobody and stays.
-     * Not cancellable (leaving the screen cannot stop it halfway). When the notes cannot all be deleted it returns false and the person stays enrolled, so the owner can retry; matching is switched off per person by the switch anyway.
+     * Removing a person: they are first marked as being removed (no new note can commit for them), then every note that names them is deleted through the Forget service, and ONLY when none is left is the vault entry removed. The
+     * count tag ("2 people in the photo") names nobody and stays. Not cancellable. When the notes cannot all be deleted, or the process dies before the vault entry goes, the person is still listed and the owner can retry.
      */
     suspend fun removePerson(context: Context, vault: FaceVault, person: EnrolledPerson): Boolean = withContext(NonCancellable) {
-        val token = token(person.name)
-        if (!sweep(context, token)) return@withContext false
-        vault.remove(person.id)
-        sweep(context, token)
+        removing += person.id
+        try {
+            if (!sweep(context, token(person.name))) return@withContext false
+            vault.remove(person.id)
+            true
+        } finally { removing -= person.id }
     }
 
     /**
