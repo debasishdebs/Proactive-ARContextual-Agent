@@ -48,7 +48,7 @@ object DetectionTagWriter {
                 val old = g.db.memoryDao().forFrames(listOf(frameId), 500).filter { it.id.startsWith(prefix) && it.type == com.rokid.context.ai.detect.DetectionTags.PERSON && com.rokid.context.ai.detect.NormBox.parse(it.tags) == null && it.tags.split(' ').size < 5 }
                 if (old.isEmpty()) return@withTransaction Upgrade.NOTHING
                 val v = com.rokid.context.provenance.ProvenanceGate.forGraph(g).check(com.rokid.context.model.PayloadSources.stored(listOf(frameId), emptyList()), generation, requirePresent = true)
-                if (v is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied) return@withTransaction Upgrade.FENCED
+                if (v is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied) return@withTransaction deniedAs(v)
                 var changed = 0
                 for (m in old) {
                     val tags = (m.tags + " " + boxToken).trim()
@@ -58,6 +58,10 @@ object DetectionTagWriter {
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Upgrade.FAILED }
     }
+
+    /** A refusal is FENCED (Forget / Delete all won) unless the gate could not check at all (a transient read failure): that is FAILED, so the frame is tried again and not given up. */
+    internal fun deniedAs(v: com.rokid.context.provenance.ProvenanceGate.Verdict.Denied): Upgrade =
+        if (v.reason == com.rokid.context.provenance.ProvenanceGate.Reason.UNCHECKABLE) Upgrade.FAILED else Upgrade.FENCED
 
     /** 16 hex characters of SHA-256: collision-resistant identity within one frame and source (a 32-bit `hashCode` made "Aa" and "BB" the same memory). */
     private fun digest(s: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it) }

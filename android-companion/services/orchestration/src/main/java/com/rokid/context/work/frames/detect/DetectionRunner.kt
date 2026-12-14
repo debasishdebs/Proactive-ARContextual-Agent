@@ -84,6 +84,7 @@ class DetectionRunner(
                         for ((personId, named) in a.names.groupBy({ it.personId }, { it.tag })) {
                             if (!namingOn()) break
                             if (!personPresent(personId)) continue
+                            if (!namingOn()) break   // switched off while personPresent() was suspended
                             val source = DetectionTagWriter.faceNameSource(personId)
                             tagged += DetectionTagWriter.write(context, f.id, source, named, generation, model = "yunet+sface")
                             // a note written before boxes existed gets its box added IN PLACE (same row); a refused store keeps the frame for the next run
