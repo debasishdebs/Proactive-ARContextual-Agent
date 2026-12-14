@@ -648,7 +648,7 @@ class AnswerService(
                 evidence = EvidenceCards(
                     MemoryGraph.get(context),
                     names = PersonNames { if (com.rokid.context.work.frames.detect.FaceNames.enabled(context)) com.rokid.context.work.frames.detect.FaceVaults.get().people().map { NamedPerson(it.id, it.name) } else emptyList() },
-                    relations = com.rokid.context.work.mydetails.RelationLookup.None,
+                    relations = com.rokid.context.work.mydetails.VaultRelationLookup { com.rokid.context.work.frames.detect.FaceVaults.get() },
                     embedder = { ai.embedders.forBinding() },
                 ),
                 onNoMatch = { if (com.rokid.context.data.runtime.AppConfigStore.isPipelineEnabled(context)) com.rokid.context.work.OrchestrationScheduler(context).enqueueFrameIngestIfIdle() },
