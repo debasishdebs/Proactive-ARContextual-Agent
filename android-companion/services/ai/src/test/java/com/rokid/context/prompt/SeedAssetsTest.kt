@@ -44,11 +44,20 @@ class SeedAssetsTest {
     @Test fun shippedAnswerDefaultIsPinnedAndThePreviousOneUpgrades() {
         val seeds = AssetPromptSeeds(ApplicationProvider.getApplicationContext())
         val current = PromptDefaults.fingerprint(seeds.template(PromptKey.ANSWER).trim(), com.rokid.context.ai.contract.DefaultSchemas.text(PromptKey.ANSWER))
-        assertEquals("81620ec484aeb107fa2e34545a120c45de339d391626a2fc65c6a2da2da2a7f6", current)
+        assertEquals("e71a3d773fc4af22a5eb64b56939a9245153a75f814834f445eded5af61e8d8d", current)
         assertEquals(true, PromptDefaults.PREVIOUS.getValue(PromptKey.ANSWER).contains("4235a1301a8aad35e73715eef4331716edc854d90159cf64d2a7f0365b40e7a4"))
         assertEquals(true, PromptDefaults.PREVIOUS.getValue(PromptKey.ANSWER).contains("ee96b07885414eccb3067b4f1623df27a5a6d00725a6bea33797d2c5dc8c1dc1")) // the v1.0 seed (no {{now}}, no window note) upgrades
         assertEquals(true, PromptDefaults.PREVIOUS.getValue(PromptKey.ANSWER).contains("81a974f69c5ab1cdbfa03c93cc5157b08c5c18d00a8d20c8c922bbcef0e4d2a4")) // the unqualified last-state seed upgrades
+        assertEquals(true, PromptDefaults.PREVIOUS.getValue(PromptKey.ANSWER).contains("81620ec484aeb107fa2e34545a120c45de339d391626a2fc65c6a2da2da2a7f6")) // the seed before the evidence-card and identity rules upgrades
         assertEquals(false, PromptDefaults.PREVIOUS.getValue(PromptKey.ANSWER).contains(current))
+    }
+
+    /** v1.17: the strict identity rule is in the default Ask template. */
+    @Test fun answerSeedCarriesTheStrictIdentityRuleAndTheCardNote() {
+        val t = AssetPromptSeeds(ApplicationProvider.getApplicationContext()).template(PromptKey.ANSWER)
+        assertEquals(true, t.contains("An unnamed person described in a caption") && t.contains("is NOT assumed to be a named or related person") && t.contains("unconfirmed, or refuse, unless a card names them"))
+        assertEquals(true, t.contains("evidence card"))
+        assertEquals(emptySet<String>(), TemplateVariables.missing(PromptKey.ANSWER, t))
     }
 
     /** Retrieval quality (spec section 6): the ANSWER seed knows today's date, the window note and the last-seen-state rule, and keeps the data and privacy rules. */
