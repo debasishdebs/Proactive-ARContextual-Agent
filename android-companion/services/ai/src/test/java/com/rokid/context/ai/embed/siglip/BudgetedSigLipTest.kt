@@ -35,6 +35,19 @@ class BudgetedSigLipTest {
     private val nomic = ModelBudgets.Named("nomic-text", heavy = false, estimatedBytes = 280_000_000L, idleMs = 10 * 60_000L) { nomicLoaded = false; log += "nomic.unload" }
     private suspend fun useNomic() { budget.lease(nomic) { nomicLoaded = true } }
 
+    @Test fun aRequestQueuedForTheLeaseWhenTheModelIsRetiredNeverLoadsTheTower() = runBlocking {
+        val tight = ModelBudget({ now }, 60_000, 700_000_000L, waitTimeoutMs = 5_000)
+        val s = BudgetedSigLip(towers, tight)
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val holder = async { tight.lease(ModelBudgets.Named("holder", heavy = false, estimatedBytes = 400_000_000L)) { release.await() } }
+        delay(100)
+        val queued = async { try { s.embedImages(listOf(ByteArray(1))); "ran" } catch (e: IllegalStateException) { "refused" } } // 400 MB more does not fit beside the holder: it waits
+        delay(100)
+        s.retire(); release.complete(Unit); holder.await()
+        assertEquals("refused", queued.await())
+        assertFalse("a retired tower is never loaded", towers.visionLoaded)
+    }
+
     @Test fun theBudgetCountsEveryLoadedEmbedderAsResident() = runBlocking {
         val s = BudgetedSigLip(towers, budget)
         useNomic(); s.embedImages(listOf(ByteArray(1))); s.embedText("a red door")
