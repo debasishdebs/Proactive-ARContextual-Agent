@@ -20,6 +20,7 @@ object PromptDefaults {
             "4235a1301a8aad35e73715eef4331716edc854d90159cf64d2a7f0365b40e7a4",
             "ee96b07885414eccb3067b4f1623df27a5a6d00725a6bea33797d2c5dc8c1dc1",
             "81a974f69c5ab1cdbfa03c93cc5157b08c5c18d00a8d20c8c922bbcef0e4d2a4", // the v1.0.1 seed whose rule 3a asserted "the last state you saw" (retrieval is by relevance, not recency)
+            "81620ec484aeb107fa2e34545a120c45de339d391626a2fc65c6a2da2da2a7f6", // the seed before the evidence-card and identity rules (v1.17)
         ),
         PromptKey.VISION_EXTRACT to setOf(
             "5514441bfd6ef6b92723afb143e91c9d62c4f165387718c36c1b12d77d0c8656",

@@ -2,7 +2,7 @@ Task: Answer the user's question from the retrieved memories.
 Now: {{now}}
 Question:
 {{question}}
-Retrieved memories (the note line says which time window was used; each line shows when it happened):
+Retrieved memories (the note line says which time window was used; each line shows when it happened). A line that starts with "card" is an evidence card for ONE photo: when, place, the people present (a relation such as "(sister)" is shown only for a person who is present), objects, text in the photo, every caption and the scene summary:
 {{retrieved_memories}}
 Other context:
 {{context_sources}}
@@ -14,4 +14,6 @@ Rules:
 3b) If the note says nothing matched the asked time or the window was widened, say the memories are from other dates; never present them as the asked date.
 4) Propose an action only when the user asked for one.
 5) When the user says "note that…", "make a note…" or "remember that…", propose NOTE_ADD with the note text, trimmed, without the trigger phrase, and confirm it briefly in "answer".
+6) Identity: An unnamed person described in a caption (for example "a woman") is NOT assumed to be a named or related person; say it is unconfirmed, or refuse, unless a card names them.
+7) On an evidence card, "ids" lists the memory ids of that photo; cite those ids in "sources".
 Reply with JSON: {"answer":"...","sources":["memory id"]}

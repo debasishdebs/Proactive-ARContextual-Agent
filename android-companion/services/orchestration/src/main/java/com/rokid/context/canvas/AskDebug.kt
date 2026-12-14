@@ -12,6 +12,7 @@ import com.rokid.context.model.CallClass
 import com.rokid.context.model.ModelImageInput
 import com.rokid.context.orchestration.AnswerService
 import com.rokid.context.orchestration.AskSources
+import com.rokid.context.orchestration.EvidenceCards
 import com.rokid.context.orchestration.AskText
 import com.rokid.context.orchestration.MemoryWipe
 import com.rokid.context.prompt.PersonaSettings
@@ -129,7 +130,7 @@ class AskDebug(
         if (generation() != gen) throw AskRedacted()
         val now = dao.ask(askId) ?: return null
         if (now.redacted) throw AskRedacted()
-        val memoryIds = hits.map { it.memoryId }.toSet() + (l.photos?.memoryIds ?: emptySet())
+        val memoryIds = hits.map { it.memoryId }.toSet() + l.sr.retrieved.ids + (l.photos?.memoryIds ?: emptySet()) // the cards cite memories that are not scored hits
         if (dao.liveMemoryCount(memoryIds) != memoryIds.size) throw AskRedacted()
         val frameIds = (l.photos?.frameIds ?: emptySet()) + hits.mapNotNull { it.frameId }
         if (frameIds.isNotEmpty() && dao.tombstonedAmong(frameIds) != 0) throw AskRedacted()
@@ -176,7 +177,7 @@ class AskDebug(
         val sr = answers.retrieveScored(ask.question, ask.ts, ask.ts)
         val p = photoRecall(ask)
         val vars = if (p == null || p.lines.isEmpty()) sr.retrieved.vars
-        else sr.retrieved.vars.copy(retrievedMemories = PromptComposer.dataBlock("memories", AskText.bounded(sr.lines + p.lines)))
+        else sr.retrieved.vars.copy(retrievedMemories = PromptComposer.dataBlock("memories", AskText.bounded(sr.lines + p.lines, if (sr.cards) EvidenceCards.MAX_CHARS else 5_000)))
         return Loaded(sr, p, vars)
     }
 

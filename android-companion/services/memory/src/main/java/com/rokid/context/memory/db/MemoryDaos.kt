@@ -23,6 +23,8 @@ interface FrameDao {
     /** Points a row at a surviving copy of its photo (a wire-id duplicate whose first file is gone). */
     @Query("UPDATE frame SET path = :path WHERE id = :id") suspend fun updatePath(id: String, path: String): Int
     @Query("SELECT COUNT(*) FROM frame") suspend fun count(): Int
+    /** Ask's keyword channel: the newest frames whose place label holds [lowerWord] (already lowercase; a plain substring, `_` and `%` are not wildcards). */
+    @Query("SELECT * FROM frame WHERE placeLabel IS NOT NULL AND instr(lower(placeLabel), :lowerWord) > 0 ORDER BY ts DESC LIMIT :limit") suspend fun byPlaceWord(lowerWord: String, limit: Int): List<FrameEntity>
     /** How many frames sit at or before insertion position [row]: the detection progress ("N of M photos analysed") reads the shared cursor's position through it. */
     @Query("SELECT COUNT(*) FROM frame WHERE rowid <= :row") suspend fun countUpToRow(row: Long): Int
 }

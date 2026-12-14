@@ -135,6 +135,8 @@ class AnswerService(
     private val siglipActive: () -> Boolean = { false },
     /** v1.11: "which places did I visit" over the card history, the saved Moment locations, the pins and the pack. Null = no such route (the built-in Ask is unchanged). */
     private val visited: com.rokid.context.work.frames.place.VisitedList? = null,
+    /** v1.17: evidence cards, one per photo, replace the memory lines of the built-in Ask; null = today's lines. */
+    private val evidence: EvidenceCards? = null,
 ) {
     /** [photos]: the photo lines of the prompt, in order; [images]: the attached images (`image=<n>` is a 1-based index into it, S10). */
     data class Retrieved(
@@ -287,14 +289,15 @@ class AnswerService(
         val condenseSpec = plan.condense ?: if (builtIn && multilingual) com.rokid.context.ai.canvas.CondenseSpec() else null
         val condensed = condenseSpec?.let { condensedQuery(q, nowMs, it) ?: if (multilingual && builtIn) lexiconQuery(q) else null }
         val c = rag.retrieve(RagQuery(q, search = condensed?.query, probe = condensed?.probe), ragSources, plan.ragParams(), nowMs)
+        val cards = if (builtIn) cardsFor(q, c) else null
         return Retrieved(
             PromptVars(
                 // The question is user (later ASR) text: a data block folds look-alike markers as for memories.
                 question = PromptComposer.dataBlock("question", listOf(q)),
-                retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(visitedNote, c.windowNote) + c.memoryLines + c.photoLines + c.recentLines + c.history),
+                retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(visitedNote, c.windowNote) + (cards?.cards ?: c.memoryLines) + c.photoLines + c.recentLines + c.history),
                 contextSources = PromptComposer.dataBlock("sources", sources.lines(q, nowMs)),
             ),
-            c.memories + c.recent, c.photos, c.images, c.imageEndpointId, c.historyIds, semanticOff = c.semanticOff, historyRefs = c.historyRefs,
+            (cards?.memories ?: c.memories) + c.recent, c.photos, c.images, c.imageEndpointId, c.historyIds, semanticOff = c.semanticOff, historyRefs = c.historyRefs,
         )
     }
 
@@ -306,7 +309,19 @@ class AnswerService(
         val retrieved: Retrieved, val hits: List<ScoredMemory>, val mode: RetrievalMode, val semanticUnavailable: Boolean, val fallback: Boolean,
         val lines: List<String> = emptyList(),
         val semanticOff: com.rokid.context.memory.retrieval.SemanticOff? = null,
+        /** v1.17: [lines] are evidence cards (a wider prompt bound than plain memory lines). */
+        val cards: Boolean = false,
     )
+
+    /**
+     * The evidence cards for the memories [c] recalled (plus the keyword channel); null = no cards (not wired, a fallback listing of the newest memories, nothing found,
+     * or a failure): the caller keeps today's lines. Never fails the ask.
+     */
+    private suspend fun cardsFor(q: String, c: RagContext, notAfterMs: Long? = null): EvidenceCards.Built? {
+        val e = evidence ?: return null
+        if (c.fallback) return null
+        return try { e.build(q, c.memories, notAfterMs).takeIf { it.cards.isNotEmpty() } } catch (x: CancellationException) { throw x } catch (x: Exception) { PcLog.i(TAG, "evidence cards unavailable (${x.javaClass.simpleName})"); null }
+    }
 
     /**
      * As [retrieve], but keeps the scores. [notAfterMs] drops memories with createdAt > it from the hits AND the fallback pool, BEFORE the retriever's
@@ -322,12 +337,13 @@ class AnswerService(
     ): ScoredRetrieved {
         val q = AskText.collapse(question).take(MAX_QUESTION)
         val c = rag.retrieve(RagQuery(q), listOf(RagSource.MemoryStore(notAfterMs, windowOf(q, nowMs), stateNewest = true)), params, nowMs)
+        val cards = cardsFor(q, c, notAfterMs)
         val vars = PromptVars(
             question = PromptComposer.dataBlock("question", listOf(q)),
-            retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(c.windowNote) + c.memoryLines),
+            retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(c.windowNote) + (cards?.cards ?: c.memoryLines)),
             contextSources = PromptComposer.dataBlock("sources", if (withSources) sources.lines(q, nowMs) else emptyList()),
         )
-        return ScoredRetrieved(Retrieved(vars, c.memories), c.hits, c.mode!!, c.semanticUnavailable, c.fallback, c.memoryLines, c.semanticOff)
+        return ScoredRetrieved(Retrieved(vars, cards?.memories ?: c.memories), c.hits, c.mode!!, c.semanticUnavailable, c.fallback, cards?.cards ?: c.memoryLines, c.semanticOff, cards = cards != null)
     }
 
     /**
@@ -628,6 +644,13 @@ class AnswerService(
                 multilingualAsk = { com.rokid.context.orchestration.forget.DeveloperFlags.multilingualAsk(context) },
                 siglipActive = { com.rokid.context.ai.embed.siglip.PhotoSearch.get(context).model.effective() == com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2 },
                 visited = com.rokid.context.work.frames.place.DbVisitedData.forApp(context),
+                // v1.17 evidence cards. Names: the enrolled people (only with the people switch on). Relations: [RelationLookup.None] until the My details relation store is wired here.
+                evidence = EvidenceCards(
+                    MemoryGraph.get(context),
+                    names = PersonNames { if (com.rokid.context.work.frames.detect.FaceNames.enabled(context)) com.rokid.context.work.frames.detect.FaceVaults.get().people().map { NamedPerson(it.id, it.name) } else emptyList() },
+                    relations = com.rokid.context.work.mydetails.RelationLookup.None,
+                    embedder = { ai.embedders.forBinding() },
+                ),
                 onNoMatch = { if (com.rokid.context.data.runtime.AppConfigStore.isPipelineEnabled(context)) com.rokid.context.work.OrchestrationScheduler(context).enqueueFrameIngestIfIdle() },
             )
         }
