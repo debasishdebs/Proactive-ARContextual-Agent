@@ -195,15 +195,5 @@ class VisitedPlaces(private val data: VisitedData) : VisitedList {
             "${p.name} · ${whenText(p, zone)} · ${p.visits} visit${if (p.visits == 1) "" else "s"} · ${p.why.sortedBy { it.ordinal }.joinToString(", ") { it.words }}"
 
         fun lines(r: VisitedResult, zone: ZoneId): List<String> = r.places.map { line(it, zone) }
-
-        /**
-         * The list view of an answer: if [question] (asked at [askedAt]) is a visited-places question, the lines [list] gives for its window and region NOW (so a Forget since is already reflected); empty for any other
-         * question, a list that is empty now, or a failure. The window is resolved against the ask time, so "yesterday" means the same day it did.
-         */
-        suspend fun linesFor(list: VisitedList, question: String, askedAt: Long, zone: ZoneId): List<String> {
-            val ask = com.rokid.context.orchestration.retrieval.VisitedIntent.parse(question, askedAt, zone) ?: return emptyList()
-            return try { lines(list.list(ask.window?.fromMs ?: 0L, ask.window?.toMs ?: (askedAt + 1), ask.region), zone) }
-            catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { emptyList() }
-        }
     }
 }

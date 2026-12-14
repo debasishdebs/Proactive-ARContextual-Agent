@@ -75,8 +75,6 @@ class PhoneDeps(
     val utterance: com.rokid.context.voice.Utterance? = null,
     /** v3.1: the delivered suggestions in Home's feed (default: none; every delivery switch is OFF on a fresh install). */
     val suggestionFeed: com.rokid.context.phone.ui.home.SuggestionFeedSource = com.rokid.context.phone.ui.home.SuggestionFeedSource.None,
-    /** v1.11: the places list behind a "which places did I visit" answer (empty for any other answer); Activity's answer view shows it as lines. */
-    val visitedLines: suspend (com.rokid.context.memory.db.AskEntity) -> List<String> = { emptyList() },
 ) {
     fun today(): LocalDate = LocalDate.now(zone())
 
@@ -131,7 +129,6 @@ class PhoneDeps(
                 photoSearch = com.rokid.context.phone.ui.photos.PhotoSearchDeps.create(app),
                 utterance = voice.utterance,
                 suggestionFeed = com.rokid.context.phone.ui.home.AndroidSuggestionFeed(app),
-                visitedLines = { ask -> kotlinx.coroutines.withContext(Dispatchers.IO) { com.rokid.context.work.frames.place.VisitedPlaces.linesFor(com.rokid.context.work.frames.place.DbVisitedData.forApp(app), ask.question, ask.ts, ZoneId.systemDefault()) } },
             )
         }
     }

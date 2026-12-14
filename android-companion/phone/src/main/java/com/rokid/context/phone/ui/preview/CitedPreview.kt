@@ -49,7 +49,7 @@ class Cited(private val ids: List<String>, private val memories: Map<String, Mem
 }
 
 /** An answer: the question, the answer with its rating, the action card, and what it was based on (each source opens its own previewer). A redacted answer shows its words only. Nothing here forgets. */
-class AnswerPreview(private val a: AskEntity, private val cited: Cited, private val ctx: PreviewCtx, private val places: List<String> = emptyList()) : Previewable {
+class AnswerPreview(private val a: AskEntity, private val cited: Cited, private val ctx: PreviewCtx) : Previewable {
     override val id get() = a.id
     private val forgotten = AskSourceStates.isForgotten(a)
     /** The Activity list line: an answer whose source was forgotten says so in its subtitle (the question stays, the answer is gone). */
@@ -57,7 +57,6 @@ class AnswerPreview(private val a: AskEntity, private val cited: Cited, private 
     override fun sections() = listOfNotNull(
         TextSection("You asked · ${ctx.full(a.ts)}", a.question),
         if (forgotten) ForgottenAnswerSection(a.question, AskSourceStates.isReasked(a)) else TextSection("Answer", a.answer),
-        TextSection("Places", places.joinToString("\n")).takeIf { places.isNotEmpty() && !a.redacted },
         RatingSection(a.rating).takeIf { !a.redacted },
         ProposalSection(a.id),
         SourcesSection("Based on", cited.items, cited.missing, moreQuery = a.question).takeIf { !a.redacted },
@@ -68,7 +67,7 @@ class AnswerPreview(private val a: AskEntity, private val cited: Cited, private 
 
     companion object : PreviewableFactory {
         override suspend fun load(ids: List<String>, ctx: PreviewCtx): List<Previewable> =
-            ctx.data.asks(ids).sortedByDescending { it.ts }.map { AnswerPreview(it, Cited.load(it.sourcesJson, it.redacted, ctx), ctx, if (it.redacted) emptyList() else ctx.data.visitedPlaces(it)) }
+            ctx.data.asks(ids).sortedByDescending { it.ts }.map { AnswerPreview(it, Cited.load(it.sourcesJson, it.redacted, ctx), ctx) }
     }
 }
 

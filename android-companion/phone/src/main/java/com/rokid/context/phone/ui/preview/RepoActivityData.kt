@@ -45,15 +45,12 @@ class RepoActivityData(
     private val pauseIntervals: (suspend (Long, Long) -> List<com.rokid.context.memory.db.PauseIntervalEntity>)? = null,
     /** The read-only Scenes source; null (tests without a database) lists none. */
     private val sceneRepo: SceneRepository? = null,
-    /** The visited-places lines of an answer ([com.rokid.context.work.frames.place.VisitedPlaces.linesFor] in production); none when null. */
-    private val visitedLines: (suspend (AskEntity) -> List<String>)? = null,
 ) : ActivityData {
     override suspend fun memories(ids: List<String>): List<MemoryEntity> = timeline.memoriesByIds(ids)
     override suspend fun frames(ids: List<String>): List<FrameEntity> = timeline.framesByIds(ids)
     override suspend fun marks(ids: List<String>): List<MarkRowUi> = MarkRows.rows(marks.byIds(ids), zone(), withDay = true)
     override suspend fun asks(ids: List<String>): List<AskEntity> = asks.byIds(ids)
     override suspend fun nudges(ids: List<String>): List<NudgeEntity> = nudges.byIds(ids)
-    override suspend fun visitedPlaces(ask: AskEntity): List<String> = visitedLines?.invoke(ask).orEmpty()
     override suspend fun scenes(ids: List<String>): List<SceneCard> = sceneRepo?.cards(ids).orEmpty()
     override suspend fun sceneMembers(sceneId: String): List<SceneMember> = sceneRepo?.members(sceneId).orEmpty()
     override suspend fun sceneTimes(range: LongRange): List<Long> = sceneRepo?.startTimes(range).orEmpty()
@@ -133,4 +130,4 @@ class RepoActivityData(
 
 /** Production [ActivityData] over the app's repositories (the previewer and the lists share it). */
 fun activityData(deps: PhoneDeps) = RepoActivityData(deps.memory.timeline, deps.memory.asks, deps.memory.nudges, deps.memory.marks, deps.zone, nudgeById = { deps.memory.db.nudgeGateDao().observe(it) },
-    tableChanges = { t -> deps.memory.db.tableChanges(*t) }, pauseIntervals = { from, to -> deps.memory.db.pauseDao().overlapping(from, to) }, sceneRepo = deps.memory.scenes, visitedLines = deps.visitedLines)
+    tableChanges = { t -> deps.memory.db.tableChanges(*t) }, pauseIntervals = { from, to -> deps.memory.db.pauseDao().overlapping(from, to) }, sceneRepo = deps.memory.scenes)

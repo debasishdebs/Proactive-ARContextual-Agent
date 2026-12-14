@@ -86,8 +86,6 @@ interface ActivityData {
     suspend fun marks(ids: List<String>): List<MarkRowUi>
     suspend fun asks(ids: List<String>): List<AskEntity>
     suspend fun nudges(ids: List<String>): List<NudgeEntity>
-    /** v1.11: the visited-places list behind a "which places did I visit" answer, one line per place, read again now (a Forget has already removed what it rested on). Empty for any other answer. */
-    suspend fun visitedPlaces(ask: AskEntity): List<String> = emptyList()
     /** The Scenes named by [ids] (read only: the row, its fresh words and its Moment count). Nothing by default. */
     suspend fun scenes(ids: List<String>): List<SceneCard> = emptyList()
     /** The Moments of one Scene, by reference (ids and times only). Nothing by default. */

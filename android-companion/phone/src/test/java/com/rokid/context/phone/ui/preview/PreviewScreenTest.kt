@@ -57,9 +57,8 @@ class PreviewScreenTest {
             Fixtures.memory("m3", "Hidden one", t + 2, review = com.rokid.context.memory.db.ReviewState.INVALIDATED),
         ),
         frames = listOf(Fixtures.frame("f1", t), Fixtures.frame("f2", t + 300_000)),
-        asks = listOf(Fixtures.ask("a1", t, sources = """["m2","gone","frame:f1","frame:f9"]""", rating = 1), Fixtures.ask("a3", t, sources = """[]""", answer = "You visited two places."), Fixtures.ask("a2", t, sources = """["m2"]""", redacted = true, answer = "Removed — a source was forgotten")),
+        asks = listOf(Fixtures.ask("a1", t, sources = """["m2","gone","frame:f1","frame:f9"]""", rating = 1), Fixtures.ask("a2", t, sources = """["m2"]""", redacted = true, answer = "Removed — a source was forgotten")),
         nudges = listOf(Fixtures.nudge("n1", t, text = "Milk is nearly out", why = "You saw an empty carton").copy(sourceIdsJson = """["m2","m3"]""")),
-        visited = mapOf("a3" to listOf("Rumtek Monastery \u00b7 Tue 14 Nov 2023 22:13 \u00b7 1 visit \u00b7 card shown", "Asha's Cafe \u00b7 Wed 15 Nov 2023 09:00 \u00b7 2 visits \u00b7 your pin")),
     )
     private fun load(kind: RefKind, id: String): Previewable = runBlocking { Previewables.forRef(kind).load(listOf(id), PreviewCtx(data, Fixtures.ZONE, TODAY, withDay = true)).single() }
 
@@ -315,14 +314,6 @@ class PreviewScreenTest {
         compose.onNodeWithText("1 older detail is no longer available; the summary is kept").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Typed note").performScrollTo().performClick()
         assertEquals(listOf("memory:m2"), opened)
-    }
-
-    @Test fun aVisitedPlacesAnswerShowsItsPlacesAsLinesAndOtherAnswersShowNone() {
-        answer("a3")
-        compose.onNodeWithText("You visited two places.").assertIsDisplayed()
-        compose.onNodeWithText("Places").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Rumtek Monastery \u00b7 Tue 14 Nov 2023 22:13 \u00b7 1 visit \u00b7 card shown\nAsha's Cafe \u00b7 Wed 15 Nov 2023 09:00 \u00b7 2 visits \u00b7 your pin").performScrollTo().assertIsDisplayed()
-        assertEquals(emptyList<String>(), load(RefKind.ASK, "a1").sections().filterIsInstance<PreviewSection.TextSection>().filter { it.label == "Places" }.map { it.body })
     }
 
     @Test fun ratingShowsTheStoredChoiceAndReportsANewOne() {
