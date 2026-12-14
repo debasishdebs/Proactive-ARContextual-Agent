@@ -259,13 +259,6 @@ class LocalModelsSource(
         }
     }
 
-    /** Frees the old (Nomic) photo vectors of photos SigLIP 2 already covers. */
-    suspend fun freeOldPhotoVectors(): ActionResult {
-        val n = withContext(io) { try { photoSearch.freeOld() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { 0 } }
-        refreshPhotoSearch()
-        return if (n > 0) ActionResult.Message("Freed $n old photo vectors") else ActionResult.Message("Nothing to free yet")
-    }
-
     /** Re-reads the photo index progress (the index grows in the background while this page is open). */
     suspend fun refreshPhotoSearch() {
         val st = withContext(io) { try { photoSearch.state() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { PhotoSearchState.None } }
@@ -444,8 +437,7 @@ fun LocalModelsRoute(source: LocalModelsSource, onBack: () -> Unit, selfTest: (s
                 if (header.loadFailed) NoticeText(LocalModelsSource.LOAD_BANNER, error = true, tag = "local_models_load_failed")
                 rebuildLine?.let { NoticeText(it, tag = "local_models_reembed") }
                 (header.textEngine as? TextEngineButtonState.Disabled)?.let { NoticeText("ONNX text engine: ${it.reason.text}", tag = "local_models_text_engine") }
-                if (header.photoSearch.available) PhotoSearchRows(header.photoSearch, onChoose = { c -> scope.launch { snack.showSnackbar(source.choosePhotoSearch(c).let { (it as? ActionResult.Message)?.text ?: (it as ActionResult.Failed).message }) } },
-                    onFree = { scope.launch { snack.showSnackbar(source.freeOldPhotoVectors().let { (it as? ActionResult.Message)?.text ?: (it as ActionResult.Failed).message }) } })
+                if (header.photoSearch.available) PhotoSearchRows(header.photoSearch, onChoose = { c -> scope.launch { snack.showSnackbar(source.choosePhotoSearch(c).let { (it as? ActionResult.Message)?.text ?: (it as ActionResult.Failed).message }) } })
                 NoticeText(LocalModelsSource.memoryNote(header.heavyInstalledMb), tag = "local_models_memory")
                 if (selfTest != null) {
                     SecondaryAction(if (selfTestRunning) "Testing..." else "Test speed and memory", { if (!selfTestRunning) { selfTestRunning = true; scope.launch { selfTestLines = try { selfTest() } finally { selfTestRunning = false } } } }, tag = "local_models_selftest")
@@ -462,11 +454,10 @@ fun LocalModelsRoute(source: LocalModelsSource, onBack: () -> Unit, selfTest: (s
 
 /** The "Photo search model" rows of the Local models header: what is used, whether the SigLIP 2 files are there, the index progress, and the switch. State and actions come in; nothing is read here. */
 @Composable
-private fun PhotoSearchRows(st: PhotoSearchState, onChoose: (PhotoSearchChoice) -> Unit, onFree: () -> Unit) {
+private fun PhotoSearchRows(st: PhotoSearchState, onChoose: (PhotoSearchChoice) -> Unit) {
     NoticeText("Photo search model: " + (if (st.effective == PhotoSearchChoice.SIGLIP2) "SigLIP 2" else "Nomic") + (if (st.selected == PhotoSearchChoice.SIGLIP2 && st.effective != PhotoSearchChoice.SIGLIP2) " (SigLIP 2 is selected but its files are not ready)" else ""), tag = "local_models_photo_model")
     NoticeText("SigLIP 2 files: " + (if (st.filesVerified) "present and verified" else if (st.filesPresent) "present, not verified yet" else "not downloaded (download SigLIP 2 below)"), tag = "local_models_photo_files")
     st.progressLine()?.let { NoticeText(it, tag = "local_models_photo_index") }
     if (st.effective == PhotoSearchChoice.SIGLIP2) SecondaryAction("Use Nomic for photo search", { onChoose(PhotoSearchChoice.NOMIC) }, tag = "local_models_photo_use_nomic")
     else if (st.filesVerified) SecondaryAction("Use SigLIP 2 for photo search", { onChoose(PhotoSearchChoice.SIGLIP2) }, tag = "local_models_photo_use_siglip")
-    if (st.canFreeOld) SecondaryAction("Free old photo vectors (older than ${PhotoSearchControl.FREE_AFTER_DAYS} days)", onFree, tag = "local_models_photo_free_old")
 }

@@ -69,15 +69,6 @@ class PhotoSpaceVectorsTest {
         assertEquals(Coverage(1, 3), spaces.imageCoverage(photo))
     }
 
-    @Test fun freeingOldVectorsKeepsPhotosSigLipDoesNotCoverAndRecentPhotos() = runBlocking {
-        frame("covered", ts = 10); frame("recent", ts = 900); frame("uncovered", ts = 10)
-        both("covered"); both("recent")
-        db.frameVectorDao().upsert(listOf(FrameVectorEntity("uncovered", nomic, VectorCodec.encode(vec(0f, 1f, 0f)))))
-        assertEquals(1, spaces.freeCoveredImages(nomic, photo, beforeTs = 500))
-        assertEquals(listOf("recent", "uncovered"), db.frameVectorDao().forSpace(nomic, 10, 0).map { it.frameId }.sorted())
-        assertEquals(listOf("covered", "recent"), db.frameVectorDao().forSpace(photo, 10, 0).map { it.frameId }.sorted()) // the SigLIP rows are never touched
-    }
-
     private suspend fun forgetRemovesBoth() {
         frame("f1"); frame("f2"); both("f1"); both("f2")
         val service = ForgetService(db, ProposalRepository(db.proposalDao(), db.actionDao(), db)) { 1_000 }

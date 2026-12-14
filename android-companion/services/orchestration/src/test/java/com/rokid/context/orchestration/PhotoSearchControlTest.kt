@@ -38,7 +38,6 @@ class PhotoSearchControlTest {
     @get:Rule val tmp = TemporaryFolder()
     private lateinit var control: AppPhotoSearchControl
     private lateinit var model: PhotoSearchModel
-    private val day = 86_400_000L
     private var wakes = 0
 
     @Before fun setUp() {
@@ -70,27 +69,10 @@ class PhotoSearchControlTest {
         assertEquals(PhotoSearchChoice.SIGLIP2, s.effective); assertTrue(s.filesPresent && s.filesVerified)
         assertEquals(1 to 2, s.indexed to s.total)
         assertEquals("Photo index: 1 of 2 with SigLIP 2", s.progressLine())
-        assertFalse("not every photo is covered yet", s.canFreeOld)
         assertTrue(control.choose(PhotoSearchChoice.NOMIC))
         val n = control.state()
         assertEquals(PhotoSearchChoice.NOMIC, n.effective); assertNull(n.progressLine()); assertEquals(PhotoSearchChoice.NOMIC, n.selected)
         assertTrue(control.choose(PhotoSearchChoice.SIGLIP2)); assertEquals(PhotoSearchChoice.SIGLIP2, control.state().effective)
         assertEquals("the photo index is woken by the switch to SigLIP 2 only", 1, wakes)
-    }
-
-    @Test fun oldVectorsAreFreedOnlyWhenSigLipCoversEveryPhotoAndOnlyForOldPhotos() = runBlocking {
-        files()
-        val spaces = MemoryGraph.get(ctx).spaces
-        val b = spaces.startBuilding("fp", "{}", 2, "[]", 1L); check(spaces.swapIfComplete(b.id))
-        val old = System.currentTimeMillis() - 30 * day; val recent = System.currentTimeMillis() - day
-        photo("old", old); photo("new", recent)
-        vec("old", b.id); vec("new", b.id); vec("old", SigLipBundle.PHOTO_SPACE_ID)
-        assertEquals("one photo has no SigLIP vector yet", 0, control.freeOld())
-        vec("new", SigLipBundle.PHOTO_SPACE_ID)
-        assertTrue(control.state().canFreeOld)
-        assertEquals(1, control.freeOld())
-        val dao = MemoryGraph.get(ctx).db.frameVectorDao()
-        assertEquals(listOf("new"), dao.forSpace(b.id, 10, 0).map { it.frameId })
-        assertEquals(listOf("new", "old"), dao.forSpace(SigLipBundle.PHOTO_SPACE_ID, 10, 0).map { it.frameId }.sorted())
     }
 }

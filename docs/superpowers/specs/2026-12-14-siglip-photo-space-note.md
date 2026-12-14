@@ -14,4 +14,7 @@ Owner decision (13 Dec): HYBRID. SigLIP 2 for the PHOTO channel (photo vectors a
 - `PhotoSpaceIndexer` + `PhotoSpaceWorker`: background embedding of photos with no SigLIP vector, newest first (new photos, then the old library), DB-derived cursor, bulk gate per batch (charging/battery, thermal, power save), woken by every index wake. `IndexMaintenance` stops the ACTIVE Nomic photo backfill while SigLIP is active.
 - Floor: `AskPhotoPolicy.imageFloor(siglipActive)`: 0.13 for SigLIP, null (never relevant by image) for Nomic; `RagCore.imageRelevant(hits, floor)`.
 - Memory: both towers are heavy `BudgetedModel`s (vision 400 MB, text 620 MB) leased per native call; the text tower is created at the first question and released right after it; the Nomic text session is freed (`OnnxTextEngine.trim`) inside the lease before it loads.
-- Cleanup of old Nomic photo vectors is an explicit button, only when SigLIP covers every stored photo, and only for photos older than 14 days that SigLIP covers.
+- The old Nomic photo vectors are not freed (last section).
+
+## Old Nomic photo vectors are kept on purpose
+Nothing frees them. Place Guide reads them for the user's pinned reference photos (old frames), scene centroids and `DescribeOnDemand`/`SceneBuilder` need member vectors, and a switch back to Nomic needs them. A cleanup would need a design that excludes pinned reference frames and scene members, and it would save only about 70 MB.
