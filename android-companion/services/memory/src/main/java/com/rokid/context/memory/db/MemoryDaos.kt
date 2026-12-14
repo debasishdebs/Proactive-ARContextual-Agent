@@ -23,6 +23,8 @@ interface FrameDao {
     /** Points a row at a surviving copy of its photo (a wire-id duplicate whose first file is gone). */
     @Query("UPDATE frame SET path = :path WHERE id = :id") suspend fun updatePath(id: String, path: String): Int
     @Query("SELECT COUNT(*) FROM frame") suspend fun count(): Int
+    /** How many frames sit at or before insertion position [row]: the detection progress ("N of M photos analysed") reads the shared cursor's position through it. */
+    @Query("SELECT COUNT(*) FROM frame WHERE rowid <= :row") suspend fun countUpToRow(row: Long): Int
 }
 
 @Dao
@@ -46,6 +48,9 @@ interface MemoryDao {
     suspend fun forFrames(frameIds: List<String>, limit: Int): List<MemoryEntity>
 
     @Query("SELECT COUNT(*) FROM memory WHERE id = :id") suspend fun exists(id: String): Int
+
+    /** How many memories of one type exist (the tags found by a detector: `OCR_TEXT`, `VEHICLE`, `PERSON`). */
+    @Query("SELECT COUNT(*) FROM memory WHERE type = :type") suspend fun countOfType(type: String): Int
 
     /** Rows whose id starts with [prefix] (no wildcard characters: a plain substring compare), for write-once checks. */
     @Query("SELECT COUNT(*) FROM memory WHERE substr(id, 1, length(:prefix)) = :prefix") suspend fun existsWithPrefix(prefix: String): Int

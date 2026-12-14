@@ -481,11 +481,13 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
     composable(Routes.SETTINGS_MODEL_PRIVACY) {
         val app = LocalContext.current.applicationContext
         var vehicleRows by remember { mutableStateOf(reloadVehicles(app)) }
+        val scan = rememberScanProgress(app)
         com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(
             remember { com.rokid.context.phone.ui.settings.modelprivacy.AndroidModelPrivacyControl(app) }, back,
             onDeviceModels = remember { com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app) },
             vehicles = vehicleRows, onAddVehicle = { l, k, pl -> val ok = com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(com.rokid.context.work.frames.detect.OwnedVehicle(l, k, pl)); if (ok) vehicleRows = reloadVehicles(app); ok },
             onRemoveVehicle = { i -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i); vehicleRows = reloadVehicles(app) },
+            scan = scan,
             onOnDeviceModels = { on ->
                 com.rokid.context.orchestration.forget.OnDeviceModels.setEnabled(app, on)
                 if (on) runCatching { com.rokid.context.work.frames.detect.DetectionWorker.ensureScheduled(app) }
@@ -505,7 +507,7 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
 
     composable(Routes.SETTINGS_PEOPLE) {
         val app = LocalContext.current.applicationContext
-        com.rokid.context.phone.ui.settings.people.PeopleRoute(remember { com.rokid.context.phone.ui.settings.people.AndroidPeopleControl(app) }, back)
+        com.rokid.context.phone.ui.settings.people.PeopleRoute(remember { com.rokid.context.phone.ui.settings.people.AndroidPeopleControl(app) }, back, rememberScanProgress(app))
     }
     composable(Routes.SETTINGS_NEXUS) {
         val app = LocalContext.current.applicationContext
@@ -557,3 +559,16 @@ private fun rememberIsChangingConfigurations(): () -> Boolean {
 
 private fun reloadVehicles(app: android.content.Context): List<com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow> =
     com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).all().map { com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow(it.label, it.type, it.registration) }
+
+/** How often a progress screen re-reads the detection progress while it is shown (the detectors work in the background). The loop lives here: settings files must not delay. */
+private const val SCAN_REFRESH_MS = 5_000L
+
+/** The detection progress ("N of M photos analysed"), read off the main thread now and every few seconds while the destination is shown; null until the first read. */
+@androidx.compose.runtime.Composable
+private fun rememberScanProgress(app: android.content.Context): com.rokid.context.work.frames.detect.DetectionProgress? =
+    produceState<com.rokid.context.work.frames.detect.DetectionProgress?>(null, app) {
+        while (true) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.rokid.context.work.frames.detect.DetectionProgressReader.read(app) }.getOrNull() } ?: value
+            kotlinx.coroutines.delay(SCAN_REFRESH_MS)
+        }
+    }.value

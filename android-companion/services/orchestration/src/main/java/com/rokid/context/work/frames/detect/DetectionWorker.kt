@@ -21,12 +21,13 @@ import java.util.concurrent.TimeUnit
 class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext
-        val vehicleOn = DetectionEngines.vehicleReady(app); val ocrOn = DetectionEngines.ocrReady(app); val faceOn = DetectionEngines.faceReady(app)
+        val scan = DetectionScan.state(app)
+        val vehicleOn = scan.vehicleOn; val ocrOn = scan.ocrOn; val faceOn = scan.faceOn
         if (!OnDeviceModels.enabled(app) || (!vehicleOn && !ocrOn && !faceOn)) return Result.success()
-        // naming needs the switch, the recogniser file AND at least one enrolled person; the people are read once per run (the scan signature below changes when they change)
+        // naming needs the switch, the recogniser file AND at least one enrolled person; the people are read once per run (the scan signature changes when they change)
         val vault = FaceVaults.get()
-        val enrolled = if (FaceNames.enabled(app) && DetectionEngines.faceNamesReady(app)) vault.people() else emptyList()
-        val naming = enrolled.isNotEmpty()
+        val enrolled = scan.enrolled
+        val naming = scan.naming
         val pipeline = DetectionPipeline(
             detect = { rgb, w, h -> if (vehicleOn) DetectionEngines.vehicle(app).detect(rgb, w, h) else emptyList() },
             ocr = { rgb, w, h -> if (ocrOn) DetectionEngines.ocr(app).read(rgb, w, h) else emptyList() },
@@ -40,9 +41,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val rows = db.frameDao().afterRow(after, n); val byId = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }
             rows.mapNotNull { r -> byId[r.id]?.let { r.rid to it } }
         }
-        // the models that are present AND the registered plates: adding or removing a vehicle restarts the scan so earlier photos can get their ownership result
-        val registry = OwnedVehiclesStore(app).all().map { it.type + it.registration }.sorted().hashCode()
-        val signature = "v${if (vehicleOn) 1 else 0}o${if (ocrOn) 1 else 0}f${if (faceOn) 1 else 0}${FaceNames.signature(if (naming) enrolled else emptyList())}r$registry"
+        val signature = scan.signature     // the models present, the registered plates and the enrolled people: a change restarts the scan so earlier photos are visited again
         val runner = DetectionRunner(app, frames, ::decode, pipeline, { OnDeviceModels.enabled(app) && mayRun(app) }, PrefsCursor(app), signature,
             done = { f -> val id = f.id; val m = db.memoryDao(); System.currentTimeMillis() - f.ts >= RECENT_MS && (!vehicleOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_DETECTOR}_${id}_") > 0) && (!ocrOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_OCR}_${id}_") > 0) && (!faceOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_FACE}_${id}_") > 0) && !naming },   // naming leaves no row for a photo without a match, so a scan for the current people is never skipped
             idAt = { row -> db.frameDao().idAt(row) },
@@ -86,7 +85,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
     }
 
     private class PrefsCursor(app: Context) : DetectionCursor {
-        private val p = app.getSharedPreferences("detection_progress", Context.MODE_PRIVATE)
+        private val p = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
         override fun get() = p.getLong("lastRow", 0L)
         override fun lastId() = p.getString("lastId", "") ?: ""
         override fun setLast(row: Long, id: String) { p.edit().putLong("lastRow", row).putString("lastId", id).apply() }
@@ -101,6 +100,8 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         const val TAG = "PcDetect"
         const val WORK_NAME = "detection_worker"
         const val CHAIN_NAME = "detection_chain"
+        /** The shared cursor's prefs (`lastRow`, `signature`): excluded from backup; the progress screens read it. */
+        const val PROGRESS_PREFS = "detection_progress"
         private val running = java.util.concurrent.atomic.AtomicBoolean(false)
 
         /** The continuation of a drain that ran out of time with photos left (replaces the finished request, like the photo index), or, with [successor] false, a first start that keeps one already queued. */

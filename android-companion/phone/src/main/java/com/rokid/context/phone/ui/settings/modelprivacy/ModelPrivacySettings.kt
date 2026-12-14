@@ -109,12 +109,13 @@ class AndroidModelPrivacyControl(
 fun ModelPrivacyRoute(
     control: ModelPrivacyControl, back: () -> Unit, onDeviceModels: Boolean = false, onOnDeviceModels: (Boolean) -> Unit = {},
     vehicles: List<VehicleRow> = emptyList(), onAddVehicle: (String, String, String) -> Boolean = { _, _, _ -> false }, onRemoveVehicle: (Int) -> Unit = {},
+    scan: com.rokid.context.work.frames.detect.DetectionProgress? = null,
 ) {
     val state by control.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { control.refresh() }
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidModelPrivacyControl)?.close() } }
     var on by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(onDeviceModels) }
-    ModelPrivacyScreen(state, back, control::setMode, vehicles, onAddVehicle, onRemoveVehicle, on) { v -> on = v; onOnDeviceModels(v) }
+    ModelPrivacyScreen(state, back, control::setMode, vehicles, onAddVehicle, onRemoveVehicle, scan, on) { v -> on = v; onOnDeviceModels(v) }
 }
 
 @Composable
@@ -122,6 +123,8 @@ fun ModelPrivacyScreen(
     state: ModelPrivacyUiState, back: () -> Unit, onMode: (ModelPrivacy) -> Unit,
     /** v1.3.1: the owner's registered vehicles (label, kind, plate), the add form's callback (true = accepted) and remove. */
     vehicles: List<VehicleRow> = emptyList(), onAddVehicle: (label: String, kind: String, plate: String) -> Boolean = { _, _, _ -> false }, onRemoveVehicle: (Int) -> Unit = {},
+    /** v1.12: how far the detectors have got over the photo library (cars and plates, text). */
+    scan: com.rokid.context.work.frames.detect.DetectionProgress? = null,
     onDeviceModels: Boolean = false, onOnDeviceModels: (Boolean) -> Unit = {},
 ) {
     SettingsPage(ModelPrivacyModel.TITLE, back, tag = "model_privacy_settings") {
@@ -146,7 +149,7 @@ fun ModelPrivacyScreen(
                 com.rokid.context.phone.ui.settings.SwitchRow(ModelPrivacyModel.ON_DEVICE_TITLE, ModelPrivacyModel.ON_DEVICE_NOTE, onDeviceModels, onOnDeviceModels, tag = "on_device_models_switch")
             }
         }
-        item { MyVehiclesCard(vehicles, onAddVehicle, onRemoveVehicle) }
+        item { MyVehiclesCard(vehicles, onAddVehicle, onRemoveVehicle, scan) }
     }
 }
 
@@ -155,7 +158,7 @@ data class VehicleRow(val label: String, val kind: String, val plate: String)
 
 /** v1.3.1 "My vehicles": the plates the on-device vision checks against. A scooter or bike is a "motorcycle". Stays on this phone and is never part of a backup. */
 @Composable
-fun MyVehiclesCard(vehicles: List<VehicleRow>, onAdd: (String, String, String) -> Boolean, onRemove: (Int) -> Unit) {
+fun MyVehiclesCard(vehicles: List<VehicleRow>, onAdd: (String, String, String) -> Boolean, onRemove: (Int) -> Unit, scan: com.rokid.context.work.frames.detect.DetectionProgress? = null) {
     var label by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
     var plate by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
     var kind by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -163,6 +166,8 @@ fun MyVehiclesCard(vehicles: List<VehicleRow>, onAdd: (String, String, String) -
     SettingsCard {
         androidx.compose.material3.Text("My vehicles", style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
         NoticeText(ModelPrivacyModel.VEHICLES_NOTE, tag = "my_vehicles_note")
+        com.rokid.context.phone.ui.settings.ScanProgressRow("Cars and plates", scan, scan?.vehicles ?: com.rokid.context.work.frames.detect.ModelLine(false, 0), tag = "scan_vehicles", found = "vehicles found")
+        com.rokid.context.phone.ui.settings.ScanProgressRow("Text in photos", scan, scan?.text ?: com.rokid.context.work.frames.detect.ModelLine(false, 0), tag = "scan_text", found = "reads")
         vehicles.forEachIndexed { i, v ->
             com.rokid.context.phone.ui.settings.SecondaryAction("${v.label} (${if (v.kind == "motorcycle") "scooter or bike" else "car"}) ${v.plate}: remove", { onRemove(i) }, tag = "my_vehicle_remove_$i")
         }

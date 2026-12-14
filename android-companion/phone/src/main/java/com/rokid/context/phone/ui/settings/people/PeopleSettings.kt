@@ -34,6 +34,9 @@ import com.rokid.context.phone.ui.settings.SettingsPage
 import com.rokid.context.phone.ui.settings.SwitchRow
 import com.rokid.context.phone.ui.settings.TextFieldRow
 import com.rokid.context.work.frames.detect.DetectionEngines
+import com.rokid.context.work.frames.detect.DetectionProgress
+import com.rokid.context.work.frames.detect.ModelLine
+import com.rokid.context.phone.ui.settings.ScanProgressRow
 import com.rokid.context.work.frames.detect.FaceNames
 import com.rokid.context.work.frames.detect.FaceVaults
 import com.rokid.context.work.mydetails.FaceFromDetails
@@ -194,17 +197,17 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
 }
 
 @Composable
-fun PeopleRoute(control: PeopleControl, back: () -> Unit) {
+fun PeopleRoute(control: PeopleControl, back: () -> Unit, scan: DetectionProgress? = null) {
     val state by control.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { control.refresh() }
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidPeopleControl)?.close() } }
     var pendingName by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> control.add(pendingName, uris) }
-    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails) { name -> pendingName = name; picker.launch("image/*") }
+    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan)
 }
 
 @Composable
-fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit) {
+fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit, scan: DetectionProgress? = null) {
     var name by remember { mutableStateOf("") }
     SettingsPage(PeopleModel.TITLE, back, tag = "people_settings") {
         item {
@@ -212,6 +215,7 @@ fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> 
                 SwitchRow(PeopleModel.SWITCH_TITLE, PeopleModel.SWITCH_NOTE, state.switchOn, onSwitch, tag = "people_switch")
                 NoticeText(PeopleModel.ONLINE_NOTE, tag = "people_online_note")
                 if (!state.masterOn) NoticeText(PeopleModel.NEEDS_MASTER, tag = "people_needs_master")
+                ScanProgressRow("Faces", scan, scan?.faces ?: ModelLine(false, 0), tag = "people_scan", found = "photos with people")
             }
         }
         item {
