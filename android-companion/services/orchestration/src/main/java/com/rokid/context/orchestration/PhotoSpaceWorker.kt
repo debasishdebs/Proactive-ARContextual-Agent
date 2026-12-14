@@ -53,7 +53,7 @@ class PhotoSpaceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
         } catch (c: CancellationException) { throw c } catch (e: Exception) {
             PcLog.w(TAG, "photo index run failed: ${SafeLog.describe(e)}")
             if (runAttemptCount + 1 < MAX_RUNS) Result.retry() else Result.failure()
-        } finally { siglip.releaseVision() }
+        }
     }
 
     companion object {

@@ -4,24 +4,31 @@ import com.rokid.context.ai.budget.BudgetedModel
 import com.rokid.context.ai.budget.ModelBudget
 import com.rokid.context.ai.budget.ModelBudgets
 import com.rokid.context.memory.ImageTextEmbedder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * The SigLIP 2 photo space under the shared model budget. Every native run holds a lease, so the two towers (both heavy: one at a time, beside nothing else heavy) never load together and an idle tower is unloaded:
- *  - vision (about 400 MB at a batch of 8): leased per call, kept until the budget's idle sweep, so a run of batches loads it once;
- *  - text (about 620 MB, the heavy one): created at the first query, released right after it (inside the lease), and [beforeText] runs first so the Nomic text session is freed before this tower loads: the
- *    two text towers are never resident together. A question that needs both encodes one, releases it, then the other (the Ask path awaits its memory-text search before the photo search).
+ * The SigLIP 2 photo space under the shared model budget, which COUNTS both towers as resident while they are loaded (a lease marks the model resident; it stays until the budget unloads it):
+ *  - vision (about 400 MB at a batch of 8): resident while capture runs, unloaded after [VISION_IDLE_MS] (10 min) without work. Capture is almost continuous, so it is normally loaded;
+ *  - text (about 620 MB, the heavy one): created at the first photo question (or by [warm]), unloaded [TEXT_IDLE_MS] (60 s) after its last use.
+ * Both are light budget models (the budget counts their bytes; an idle one is evicted to make room for a heavy lease such as an offline VLM before that lease is refused, and a tower that is running is never evicted).
  * A refused lease ([com.rokid.context.ai.budget.BudgetRefused]) or any tower failure reaches the caller, who treats it as "no score".
  */
 class BudgetedSigLip(
     private val inner: SigLipTowers,
     private val budget: ModelBudget = ModelBudgets.shared,
-    /** Runs inside the text lease, before the text tower loads: frees the other text embedder. */
-    private val beforeText: suspend () -> Unit = {},
-    val visionModel: BudgetedModel = ModelBudgets.Named(VISION_NAME, heavy = true, estimatedBytes = VISION_BYTES) { inner.releaseVision() },
-    val textModel: BudgetedModel = ModelBudgets.Named(TEXT_NAME, heavy = true, estimatedBytes = TEXT_BYTES) { inner.releaseText() },
+    val visionModel: BudgetedModel = ModelBudgets.Named(VISION_NAME, heavy = false, estimatedBytes = VISION_BYTES, idleMs = VISION_IDLE_MS) { inner.releaseVision() },
+    val textModel: BudgetedModel = ModelBudgets.Named(TEXT_NAME, heavy = false, estimatedBytes = TEXT_BYTES, idleMs = TEXT_IDLE_MS) { inner.releaseText() },
 ) : ImageTextEmbedder {
     override val spaceId: String get() = inner.spaceId
     override val dim: Int get() = inner.dim
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Volatile private var warming: Deferred<Unit>? = null
 
     override suspend fun embedImage(bytes: ByteArray): FloatArray = embedImages(listOf(bytes)).single()
 
@@ -30,16 +37,22 @@ class BudgetedSigLip(
 
     override suspend fun embedText(text: String): FloatArray = embedTexts(listOf(text)).single()
 
-    override suspend fun embedTexts(texts: List<String>): List<FloatArray> = budget.lease(textModel) {
-        beforeText()
-        try { inner.embedTexts(texts) } finally { inner.releaseText() }
+    override suspend fun embedTexts(texts: List<String>): List<FloatArray> = budget.lease(textModel) { inner.embedTexts(texts) }
+
+    /** Starts loading the text tower in the background (the Ask box was opened or typed in), through the same lease. A warm-up already running is not started twice; any failure is dropped. */
+    fun warm() {
+        if (warming?.isActive == true) return
+        warming = scope.async { try { embedTexts(listOf(WARM_TEXT)); Unit } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Unit } }
     }
 
-    /** Frees the vision tower now (the end of an index run); the text tower is never freed from outside its own lease. */
-    fun releaseVision() = inner.releaseVision()
+    /** True while a [warm] is still loading the tower. */
+    fun warmingNow(): Boolean = warming?.isActive == true
+
+    /** Waits for a warm-up in flight, at most [timeoutMs]; returns at once when none is running. */
+    suspend fun awaitWarm(timeoutMs: Long) { warming?.takeIf { it.isActive }?.let { withTimeoutOrNull(timeoutMs) { it.await() } } }
 
     /** Frees both towers (a model switch, Delete all). */
-    fun release() { inner.releaseVision(); inner.releaseText() }
+    fun release() { warming?.cancel(); inner.releaseVision(); inner.releaseText() }
 
     companion object {
         const val VISION_NAME = "siglip2-vision"
@@ -47,5 +60,8 @@ class BudgetedSigLip(
         /** Measured on a Mac (design 2026-12-13): vision about 200 MB loaded, 390 MB peak per batch of 8; text 420 to 615 MB loaded. The phone numbers are not measured yet. */
         const val VISION_BYTES = 400_000_000L
         const val TEXT_BYTES = 620_000_000L
+        const val VISION_IDLE_MS = 10 * 60_000L
+        const val TEXT_IDLE_MS = 60_000L
+        private const val WARM_TEXT = "a"
     }
 }

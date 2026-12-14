@@ -84,7 +84,7 @@ class PhotoSearchModelTest {
 
     @Test fun photoSearchOpensTheEmbedderOnlyWhileSigLipIsEffective() {
         withFiles(); val m = model(); var opened = 0
-        val search = PhotoSearch(m, { tmp.root }, beforeText = {}, open = { opened++; SigLipBundle.open(it) })
+        val search = PhotoSearch(m, { tmp.root }, open = { opened++; SigLipBundle.open(it) })
         assertEquals(null, search.active()); assertEquals(0, opened)
         m.verifyNow()
         val a = search.active(); assertNotNull(a); assertEquals(SigLipBundle.PHOTO_SPACE_ID, search.activeSpaceId()); assertTrue(search.active() === a); assertEquals(1, opened)

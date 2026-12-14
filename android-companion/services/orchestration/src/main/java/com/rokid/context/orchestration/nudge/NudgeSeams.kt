@@ -73,6 +73,6 @@ object NudgeSeamsFactory {
     /** The core a Nudge retrieves through: the photo store is searched by a trigger's image vector, behind the same photo gate as an Ask; no image is decrypted or attached to a Nudge (no endpoint is given). */
     fun ragCore(app: Context): RagCore = RagCore(
         MemoryGraph.get(app), photosByVector = RagCore.photosByVectorFrom(app), photosAllowed = { AnswerService.photosAllowedNow(app) },
-        imageFloor = { com.rokid.context.orchestration.AskPhotoPolicy.imageFloor(com.rokid.context.ai.embed.siglip.PhotoSearch.get(app).model.effective() == com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2) },
+        siglipActive = { com.rokid.context.ai.embed.siglip.PhotoSearch.get(app).model.effective() == com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2 },
     )
 }

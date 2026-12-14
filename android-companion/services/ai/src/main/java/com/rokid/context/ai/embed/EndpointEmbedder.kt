@@ -26,6 +26,8 @@ class EndpointEmbedder(
     private val docCache: DocVectorCache? = null,
     /** D7c: the ONNX text engine (used only when [spec] says ONNX and the verified pair exists); a test seam. */
     private val textEngine: OnnxTextEngine = OnnxTextEngine.shared,
+    /** The model budget that counts the Nomic text session as resident while it is loaded. */
+    private val budget: com.rokid.context.ai.budget.ModelBudget = com.rokid.context.ai.budget.ModelBudgets.shared,
 ) : Embedder {
     /** The on-device Nomic bundle: raw pooled 768 from native, then LayerNorm → first [EmbeddingSpec.dim] → L2 (spec F.1). */
     private val nomic = NomicText.isNomic(spec.model) && spec.kind == EndpointKind.LLAMACPP_LOCAL
@@ -88,7 +90,7 @@ class EndpointEmbedder(
     private suspend fun rawOnnx(inputs: List<String>): List<FloatArray> {
         val verified = textEngine.require(spec.baseUrl) // typed refusal (lexical fallback + Repair); nothing is opened before both files verify
         val embedder = textEngine.embedderFor(verified)
-        return inputs.chunked(1).flatMap { chunk -> embedder.raw(chunk) }.onEach { v ->
+        return budget.lease(textEngine.budgeted) { inputs.chunked(1).flatMap { chunk -> embedder.raw(chunk) } }.onEach { v ->
             if (v.size != NomicText.FULL_DIMS) throw ProviderResponseException("Embedding size changed (expected ${NomicText.FULL_DIMS}, got ${v.size})")
         }
     }

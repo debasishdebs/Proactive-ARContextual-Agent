@@ -44,7 +44,7 @@ class PhotoSearchControlTest {
     @Before fun setUp() {
         MemoryGraph.resetForTests(DatabaseFactory.inMemory(ctx))
         model = PhotoSearchModel(InMemoryPhotoSearchStore(), { tmp.root }, { _, _, _ -> true })
-        PhotoSearch.resetForTests(PhotoSearch(model, { tmp.root }, beforeText = {}))
+        PhotoSearch.resetForTests(PhotoSearch(model, { tmp.root }))
         control = AppPhotoSearchControl(ctx) { wakes++ }
     }
     @After fun tearDown() { PhotoSearch.resetForTests(null); MemoryGraph.get(ctx).db.close(); MemoryGraph.resetForTests(null) }

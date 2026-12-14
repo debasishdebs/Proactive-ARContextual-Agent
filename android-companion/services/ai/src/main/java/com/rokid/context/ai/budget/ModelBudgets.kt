@@ -11,7 +11,7 @@ object ModelBudgets {
     val shared = ModelBudget(System::currentTimeMillis, IDLE_MS, CEILING_BYTES)
 
     /** A model described by a name, a weight class, an estimate and what unloading it does. */
-    class Named(override val name: String, override val heavy: Boolean, override val estimatedBytes: Long, private val unloadFn: suspend () -> Unit = {}) : BudgetedModel {
+    class Named(override val name: String, override val heavy: Boolean, override val estimatedBytes: Long, override val idleMs: Long? = null, private val unloadFn: suspend () -> Unit = {}) : BudgetedModel {
         override suspend fun unload() = unloadFn()
     }
 

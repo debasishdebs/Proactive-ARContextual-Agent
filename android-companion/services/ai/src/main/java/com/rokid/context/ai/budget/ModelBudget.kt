@@ -15,6 +15,8 @@ interface BudgetedModel {
     val heavy: Boolean
     /** What the model is expected to add to the process while loaded, measured on the phone (design Revision 1). */
     val estimatedBytes: Long
+    /** How long this model may sit idle before the idle sweep unloads it; null = the budget's default. A model kept for continuous work (an embedder while capture runs) asks for minutes, not seconds. */
+    val idleMs: Long? get() = null
     suspend fun unload()
 }
 
@@ -99,9 +101,12 @@ class ModelBudget(
     suspend fun trim() { lock.withLock { for (e in entries.values.toList()) if (e.resident) { if (e.leases == 0) unloadLocked(e) else e.unloadWhenIdle = true } }; wake() }
 
     /** Called by the idle timer: unloads every unleased resident model unused for [idleMs]. */
-    suspend fun sweepIdle() { lock.withLock { val t = now(); for (e in entries.values.toList()) if (e.resident && e.leases == 0 && t - e.lastUsedMs >= idleMs) unloadLocked(e) }; wake() }
+    suspend fun sweepIdle() { lock.withLock { val t = now(); for (e in entries.values.toList()) if (e.resident && e.leases == 0 && t - e.lastUsedMs >= (e.model.idleMs ?: idleMs)) unloadLocked(e) }; wake() }
 
     private suspend fun wake() { lock.withLock { val old = changed; changed = CompletableDeferred(); old.complete(Unit) } }
+
+    /** What the budget counts as resident right now: the sum of the estimates of the resident models. */
+    suspend fun residentBytes(): Long = lock.withLock { resident() }
 
     /** Test and diagnostics view: names of the resident models. */
     suspend fun residentNames(): List<String> = lock.withLock { entries.values.filter { it.resident }.map { it.model.name } }

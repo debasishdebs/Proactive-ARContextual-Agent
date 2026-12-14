@@ -27,8 +27,14 @@ class OnnxTextEngine(
         current?.takeIf { it.first == v.key }?.second ?: factory(v.model, v.vocab, assets).also { fresh -> current?.second?.close(); current = v.key to fresh }
     }
 
+    /** The Nomic text session as the memory budget counts it: light, about 280 MB while loaded, kept 10 minutes (the embedder's own idle unload is the same); evicted by [trim] to make room for a heavy lease. One model per engine. */
+    val budgeted: com.rokid.context.ai.budget.BudgetedModel = com.rokid.context.ai.budget.ModelBudgets.Named("nomic-text", heavy = false, estimatedBytes = NOMIC_TEXT_BYTES, idleMs = 10 * 60_000L) { trim() }
+
     /** Memory pressure / glasses disconnect / night idle: unload the session now (the embedder stays usable). */
     fun trim() { synchronized(lock) { current?.second }?.trim() }
 
-    companion object { val shared: OnnxTextEngine by lazy { OnnxTextEngine() } }
+    companion object {
+        const val NOMIC_TEXT_BYTES = 280_000_000L
+        val shared: OnnxTextEngine by lazy { OnnxTextEngine() }
+    }
 }

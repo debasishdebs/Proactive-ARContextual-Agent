@@ -3,7 +3,6 @@ package com.rokid.context.ai.embed.siglip
 import android.content.Context
 import com.rokid.context.ai.budget.ModelBudget
 import com.rokid.context.ai.budget.ModelBudgets
-import com.rokid.context.ai.local.OnnxTextEngine
 import java.io.File
 
 /**
@@ -14,8 +13,6 @@ class PhotoSearch(
     val model: PhotoSearchModel,
     private val modelsDir: () -> File,
     private val budget: ModelBudget = ModelBudgets.shared,
-    /** Frees the Nomic text session before the SigLIP text tower loads. */
-    private val beforeText: suspend () -> Unit = { OnnxTextEngine.shared.trim() },
     private val open: (File) -> SigLipTowers? = SigLipBundle::open,
 ) {
     private var cached: Pair<File, BudgetedSigLip>? = null
@@ -27,8 +24,14 @@ class PhotoSearch(
         cached?.takeIf { it.first == dir }?.let { return it.second }
         dropLocked()
         val towers = open(dir) ?: return null
-        return BudgetedSigLip(towers, budget, beforeText).also { cached = dir to it }
+        return BudgetedSigLip(towers, budget).also { cached = dir to it }
     }
+
+    /** Starts loading the SigLIP text tower in the background so the first photo question does not pay for it. No-op while Nomic is the choice or the files are absent. */
+    fun warm() { active()?.warm() }
+
+    /** True while a warm-up is still loading the text tower: the first image search then waits for it ([com.rokid.context.ai.embed.siglip.PhotoSearch]'s caller picks the longer budget). */
+    fun warmingNow(): Boolean = active()?.warmingNow() == true
 
     fun activeSpaceId(): String? = active()?.spaceId
 

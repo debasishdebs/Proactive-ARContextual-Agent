@@ -27,12 +27,25 @@ object AskPhotoPolicy {
     fun imageFloor(siglipActive: Boolean): Double? = if (siglipActive) IMAGE_MATCH_FLOOR else null
     /** Provisional: a photo must be within this of the top hit (to be calibrated on device). */
     const val MARGIN = 0.05
+    /** v1.9: the attach rule for SigLIP 2 (Mac replay on the owner's photos: about half the questions get a photo, ~85% of them right; 0.08 is ~60% right, 0.12 almost never fires). Photos go to the cloud answer model, so precision wins. */
+    const val SIGLIP_MIN_SCORE = 0.10
+    const val SIGLIP_MARGIN = 0.02
+
+    /** The attach rule of the ACTIVE photo space, in one place: (minimum score, margin to the top hit). */
+    fun attachRule(siglipActive: Boolean): Pair<Double, Double> = if (siglipActive) SIGLIP_MIN_SCORE to SIGLIP_MARGIN else MIN_SCORE to MARGIN
     /** At most this many photos per ask. */
     const val MAX_PHOTOS = 2
     /** The image scan's own budget, so partial hits survive the outer timeout. */
     const val SCAN_BUDGET_MS = 1_200L
     /** The outer backstop around the whole photo search. */
     const val ASK_TIMEOUT_MS = 1_500L
+    /** v1.9: while the SigLIP text tower is still loading from a warm-up (the Ask box was typed in), the first image search waits for it this long; later searches keep the normal budget. */
+    const val WARM_SCAN_BUDGET_MS = 4_000L
+    const val WARM_TIMEOUT_MS = 4_300L
+    fun scanBudgetMs(warming: Boolean): Long = if (warming) WARM_SCAN_BUDGET_MS else SCAN_BUDGET_MS
+    fun timeoutMs(warming: Boolean): Long = if (warming) WARM_TIMEOUT_MS else ASK_TIMEOUT_MS
+    /** True while a warm-up is loading the active photo space's text tower. */
+    fun warming(context: Context): Boolean = com.rokid.context.ai.embed.siglip.PhotoSearch.get(context).warmingNow()
 
     fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY, false)
     fun set(context: Context, on: Boolean) { prefs(context).edit().putBoolean(KEY, on).apply() }
@@ -43,9 +56,10 @@ object AskPhotoPolicy {
         enabled && pipelineOn && !quietNow && answerHasVision
 
     /** The floor (non-finite scores are dropped first): best first, at or above [MIN_SCORE], within [MARGIN] of the top, at most [MAX_PHOTOS]. */
-    fun select(hits: List<PhotoHit>): List<PhotoHit> {
+    fun select(hits: List<PhotoHit>, siglipActive: Boolean = false): List<PhotoHit> {
+        val (minScore, margin) = attachRule(siglipActive)
         val sorted = hits.filter { it.score.isFinite() }.sortedByDescending { it.score }
         val top = sorted.firstOrNull()?.score ?: return emptyList()
-        return sorted.filter { it.score >= MIN_SCORE && it.score >= top - MARGIN }.take(MAX_PHOTOS)
+        return sorted.filter { it.score >= minScore && it.score >= top - margin }.take(MAX_PHOTOS)
     }
 }

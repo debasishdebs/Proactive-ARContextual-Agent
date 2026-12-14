@@ -64,6 +64,8 @@ class HomeViewModel(
     private val suggestions: SuggestionFeedSource = SuggestionFeedSource.None,
     /** B2: the newest place card of the phone-only card history; the default shows none. */
     private val placeCards: PlaceCardHomeSource = PlaceCardHomeSource.None,
+    /** v1.9: the first character typed in the Ask box starts loading the photo model's text tower in the background, so the first photo question is not slow. No-op while Nomic is the photo model. */
+    private val warmPhotoSearch: () -> Unit = {},
 ) : ViewModel() {
     private data class Local(val question: String = "", val asking: Boolean = false, val error: String? = null, val lastAskId: String? = null, val reply: String? = null)
 
@@ -113,7 +115,12 @@ class HomeViewModel(
     fun suggestionNever(id: String) = suggestions.never(id)
     fun suggestionThumb(id: String, up: Boolean) = suggestions.thumb(id, up)
 
-    fun onQuestionChange(text: String) = local.update { it.copy(question = text.take(500), error = null, reply = null) }
+    fun onQuestionChange(text: String) {
+        if (local.value.question.isEmpty() && text.isNotEmpty()) warmPhotoSearch()
+        setQuestion(text)
+    }
+
+    private fun setQuestion(text: String) = local.update { it.copy(question = text.take(500), error = null, reply = null) }
 
     fun ask(question: String = local.value.question) {
         val q = question.trim()

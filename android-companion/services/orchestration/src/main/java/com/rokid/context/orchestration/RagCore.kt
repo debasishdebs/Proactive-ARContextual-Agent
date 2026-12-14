@@ -189,8 +189,8 @@ class RagCore(
      * named, and the window's result. Default [WindowRelevance.relevant]: a hit alone is not enough (an unrelated vector match must not hide the relevant memory outside the window).
      */
     private val windowRelevant: (String, String?, com.rokid.context.memory.retrieval.RetrievalResult) -> Boolean = WindowRelevance::relevant,
-    /** The image-match floor of the ACTIVE photo space ([AskPhotoPolicy.imageFloor]); null = never relevant by image (Nomic). The default is SigLIP 2's, which the app overrides with the real space. */
-    private val imageFloor: () -> Double? = { AskPhotoPolicy.IMAGE_MATCH_FLOOR },
+    /** True while SigLIP 2 is the ACTIVE photo space: its image-match floor and attach rule apply ([AskPhotoPolicy.imageFloor], [AskPhotoPolicy.attachRule]); false = Nomic's. */
+    private val siglipActive: () -> Boolean = { false },
 ) {
     /**
      * Runs every [sources] entry against [query] with [params]. Whatever a source returns is fenced (a memory or photo that was forgotten is dropped)
@@ -341,7 +341,7 @@ class RagCore(
         // v1.6.1: a question that named a time never leaks into other days: with SAME_DAY and nothing relevant in the window or its day, no memory stands in, and the note says so.
         val strict = asked != null && src.widen == "SAME_DAY"
         val imageCache = HashMap<Long, List<PhotoHit>>()
-        val floor = imageFloor() // the active photo space, read once per question
+        val floor = AskPhotoPolicy.imageFloor(siglipActive()) // the active photo space, read once per question
         suspend fun imagesFor(w: TimeWindow?): List<PhotoHit> {
             val key = if (w == null) Long.MIN_VALUE else w.fromMs * 31 + w.toMs
             imageCache[key]?.let { return it }
@@ -515,7 +515,7 @@ class RagCore(
         // A window's lower bound likewise: before the floor and the margin, so an old photo never sets the top score.
         val windowed = if (notBeforeMs == null) hits else hits.filter { h -> (h.ts ?: h.receivedAt)?.let { it >= notBeforeMs } ?: true }
         val visible = if (notAfterMs == null) windowed else windowed.filter { h -> ((h.ts ?: h.receivedAt)?.let { it <= notAfterMs } ?: true) && (h.receivedAt?.let { it <= notAfterMs } ?: true) }
-        return AskPhotoPolicy.select(visible.distinctBy { it.frameId }).map { it to (it.captionMemoryId ?: (PHOTO_CITE_PREFIX + it.frameId)) }
+        return AskPhotoPolicy.select(visible.distinctBy { it.frameId }, siglipActive()).map { it to (it.captionMemoryId ?: (PHOTO_CITE_PREFIX + it.frameId)) }
     }
 
     /** The Ask debug view's live photo lines: [recalledPhotos] with a cutoff, the images capped, the lines numbered. */
@@ -618,8 +618,9 @@ class RagCore(
 
         /** The production windowed words-to-photos search: [PhotoRecall.search] with both bounds, the Ask's budget and timeout. */
         fun photosWindowedFrom(context: Context): suspend (String, Long, Long?, Long) -> List<PhotoHit> = { q, _, notAfter, notBefore ->
-            kotlinx.coroutines.withTimeoutOrNull(AskPhotoPolicy.ASK_TIMEOUT_MS) {
-                PhotoRecall.forApp(context).search(q, imageK = AskPhotoPolicy.MAX_PHOTOS, captionK = 0, budgetMs = AskPhotoPolicy.SCAN_BUDGET_MS, notAfterMs = notAfter, notBeforeMs = notBefore).image
+            val warming = AskPhotoPolicy.warming(context)
+            kotlinx.coroutines.withTimeoutOrNull(AskPhotoPolicy.timeoutMs(warming)) {
+                PhotoRecall.forApp(context).search(q, imageK = AskPhotoPolicy.MAX_PHOTOS, captionK = 0, budgetMs = AskPhotoPolicy.scanBudgetMs(warming), notAfterMs = notAfter, notBeforeMs = notBefore).image
             }.orEmpty()
         }
 

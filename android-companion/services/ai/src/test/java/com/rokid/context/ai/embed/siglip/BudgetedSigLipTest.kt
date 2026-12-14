@@ -1,87 +1,123 @@
 package com.rokid.context.ai.embed.siglip
 
+import com.rokid.context.ai.budget.BudgetRefused
 import com.rokid.context.ai.budget.ModelBudget
+import com.rokid.context.ai.budget.ModelBudgets
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.atomic.AtomicInteger
 
-/** The SigLIP 2 towers under the shared model budget: both heavy (one at a time), the text tower released right after a question, the Nomic text session freed before it loads. */
+/**
+ * The SigLIP 2 towers and the Nomic text session as the shared model budget COUNTS them: resident from their first use, vision kept 10 minutes, text 60 s, an idle one evicted for a heavy lease (an offline VLM),
+ * a running one never evicted, and the text tower warmed in the background.
+ */
 class BudgetedSigLipTest {
-    /** Fake towers that know when each one is "loaded" and how many native runs overlap. */
-    private class Towers(val log: MutableList<String>) : SigLipTowers {
+    private class Towers(val log: MutableList<String>, var textDelayMs: Long = 0) : SigLipTowers {
         override val spaceId = "fake-space"; override val dim = 4
         var visionLoaded = false; var textLoaded = false
-        val running = AtomicInteger(); var maxRunning = 0
-        var onTextRun: () -> Unit = {}
-        private suspend fun <T> native(tower: String, block: () -> T): T {
-            val n = running.incrementAndGet(); maxRunning = maxOf(maxRunning, n)
-            try { delay(20); return block() } finally { running.decrementAndGet() }
-        }
         override suspend fun embedImage(bytes: ByteArray) = embedImages(listOf(bytes)).single()
-        override suspend fun embedImages(images: List<ByteArray>): List<FloatArray> = native("vision") { visionLoaded = true; log += "vision.run"; images.map { FloatArray(4) { 1f } } }
+        override suspend fun embedImages(images: List<ByteArray>): List<FloatArray> { visionLoaded = true; log += "vision.run"; return images.map { FloatArray(4) { 1f } } }
         override suspend fun embedText(text: String) = embedTexts(listOf(text)).single()
-        override suspend fun embedTexts(texts: List<String>): List<FloatArray> = native("text") { textLoaded = true; onTextRun(); log += "text.run"; texts.map { FloatArray(4) { 1f } } }
+        override suspend fun embedTexts(texts: List<String>): List<FloatArray> { if (!textLoaded) delay(textDelayMs); textLoaded = true; log += "text.run"; return texts.map { FloatArray(4) { 1f } } }
         override fun releaseVision() { visionLoaded = false; log += "vision.release" }
         override fun releaseText() { textLoaded = false; log += "text.release" }
     }
 
     private val log = ArrayList<String>()
     private val towers = Towers(log)
-    private val budget = ModelBudget({ 0L }, 60_000, 1_500_000_000L, waitTimeoutMs = 5_000)
+    private var now = 0L
+    private val budget = ModelBudget({ now }, 60_000, 1_500_000_000L, waitTimeoutMs = 300)
+    private var nomicLoaded = false
+    private val nomic = ModelBudgets.Named("nomic-text", heavy = false, estimatedBytes = 280_000_000L, idleMs = 10 * 60_000L) { nomicLoaded = false; log += "nomic.unload" }
+    private suspend fun useNomic() { budget.lease(nomic) { nomicLoaded = true } }
 
-    @Test fun theTextTowerIsReleasedRightAfterAQuestionAndTheNomicTextIsFreedBeforeItLoads() = runBlocking {
-        val s = BudgetedSigLip(towers, budget, beforeText = { log += "nomic.unload" })
-        s.embedText("a red door")
-        assertEquals(listOf("nomic.unload", "text.run", "text.release"), log)
-        assertFalse(towers.textLoaded)
-    }
-
-    @Test fun theTwoTextTowersAreNeverResidentTogetherAcrossAnAsk() = runBlocking {
-        var nomicLoaded = false; var overlap = false
-        val s = BudgetedSigLip(towers, budget, beforeText = { nomicLoaded = false })
-        towers.onTextRun = { if (nomicLoaded) overlap = true }
-        // the Ask path: the memory-text query (Nomic) first, then the image query (SigLIP text), then the next memory-text query
-        nomicLoaded = true
-        s.embedText("where are my keys")
-        assertFalse("SigLIP text ran while the Nomic text session was resident", overlap)
-        assertFalse(towers.textLoaded)
-        nomicLoaded = true // Nomic loads again for the next memory query: the SigLIP tower is already gone
-        assertFalse(towers.textLoaded)
-    }
-
-    @Test fun visionAndTextNeverRunAtTheSameTime() = runBlocking {
+    @Test fun theBudgetCountsEveryLoadedEmbedderAsResident() = runBlocking {
         val s = BudgetedSigLip(towers, budget)
-        listOf(async { s.embedImages(listOf(ByteArray(1))) }, async { s.embedText("q") }, async { s.embedImages(listOf(ByteArray(1))) }, async { s.embedTexts(listOf("a", "b")) }).awaitAll()
-        assertEquals("both towers are heavy: the budget runs one at a time", 1, towers.maxRunning)
+        useNomic(); s.embedImages(listOf(ByteArray(1))); s.embedText("a red door")
+        assertEquals(280_000_000L + 400_000_000L + 620_000_000L, budget.residentBytes())
+        assertEquals(setOf("nomic-text", BudgetedSigLip.VISION_NAME, BudgetedSigLip.TEXT_NAME), budget.residentNames().toSet())
+        assertTrue("the text tower stays loaded after the question (released by the idle sweep)", towers.textLoaded)
     }
 
-    @Test fun theVisionTowerStaysForTheNextBatchAndTheBudgetUnloadsItWhenIdle() = runBlocking {
-        var now = 0L
-        val b = ModelBudget({ now }, 60_000, 1_500_000_000L)
-        val s = BudgetedSigLip(towers, b)
-        s.embedImages(listOf(ByteArray(1))); s.embedImages(listOf(ByteArray(1)))
-        assertTrue(towers.visionLoaded)
-        assertEquals(listOf(BudgetedSigLip.VISION_NAME), b.residentNames())
-        now = 61_000; b.sweepIdle()
-        assertFalse(towers.visionLoaded); assertEquals(emptyList<String>(), b.residentNames())
+    @Test fun theTextTowerGoesAfterAMinuteIdleAndTheVisionTowerAndNomicStayTenMinutes() = runBlocking {
+        val s = BudgetedSigLip(towers, budget)
+        useNomic(); s.embedImages(listOf(ByteArray(1))); s.embedText("q")
+        now = 59_000; budget.sweepIdle(); assertTrue(towers.textLoaded)
+        now = 61_000; budget.sweepIdle()
+        assertFalse(towers.textLoaded); assertTrue(towers.visionLoaded); assertTrue(nomicLoaded)
+        assertEquals(680_000_000L, budget.residentBytes())
+        now = 9 * 60_000; budget.sweepIdle(); assertTrue(towers.visionLoaded)
+        now = 11 * 60_000; budget.sweepIdle()
+        assertFalse(towers.visionLoaded); assertFalse(nomicLoaded); assertEquals(0L, budget.residentBytes())
     }
 
-    @Test fun theEstimatesAreTheMeasuredOnesAndBothAreHeavy() {
+    @Test fun aHeavyLeaseEvictsIdleEmbeddersToFitInsteadOfBeingRefused() = runBlocking {
+        val s = BudgetedSigLip(towers, budget)
+        now = 1; useNomic(); now = 2; s.embedImages(listOf(ByteArray(1))); now = 3; s.embedText("q") // 1.3 GB resident
+        val vlm = ModelBudgets.Named("vlm", heavy = true, estimatedBytes = 900_000_000L)
+        now = 10_000
+        assertEquals("ran", budget.lease(vlm) { "ran" })
+        assertFalse("the least recently used embedder went first", nomicLoaded)
+        assertFalse(towers.visionLoaded)
+        assertTrue(budget.residentBytes() <= 1_500_000_000L)
+        assertTrue(budget.residentNames().contains("vlm"))
+    }
+
+    @Test fun anEmbedderThatIsRunningIsNeverEvictedForAHeavyLease() = runBlocking {
+        val s = BudgetedSigLip(towers, budget)
+        useNomic(); s.embedImages(listOf(ByteArray(1)))
+        val slow = Towers(log, textDelayMs = 1_000); val busy = BudgetedSigLip(slow, budget, ModelBudgets.Named("v2", false, 1L), ModelBudgets.Named("t2", false, 620_000_000L) { slow.releaseText() })
+        val running = async { busy.embedText("long") } // holds its lease for a second
+        delay(100)
+        val vlm = ModelBudgets.Named("vlm", heavy = true, estimatedBytes = 900_000_000L)
+        try { budget.lease(vlm) { }; throw AssertionError("expected a refusal") } catch (_: BudgetRefused) { }
+        running.await()
+        assertTrue("the running tower kept its memory until its work ended", slow.textLoaded)
+    }
+
+    @Test fun aTowerTooBigForTheBudgetIsRefusedNotLoaded() = runBlocking {
+        val s = BudgetedSigLip(towers, ModelBudget({ 0L }, 60_000, 500_000_000L, waitTimeoutMs = 200))
+        try { s.embedText("q"); throw AssertionError("expected a refusal") } catch (_: BudgetRefused) { }
+        assertFalse(towers.textLoaded)
+    }
+
+    @Test fun theEstimatesIdleTimesAndWeightClassAreTheDecidedOnes() {
         val s = BudgetedSigLip(towers, budget)
         assertEquals(400_000_000L, s.visionModel.estimatedBytes); assertEquals(620_000_000L, s.textModel.estimatedBytes)
-        assertTrue(s.visionModel.heavy && s.textModel.heavy)
+        assertEquals(10 * 60_000L, s.visionModel.idleMs); assertEquals(60_000L, s.textModel.idleMs)
+        assertFalse(s.visionModel.heavy || s.textModel.heavy)
     }
 
-    @Test fun aModelTooBigForTheBudgetIsRefusedNotLoaded() = runBlocking {
-        val tiny = ModelBudget({ 0L }, 60_000, 500_000_000L, waitTimeoutMs = 200)
-        val s = BudgetedSigLip(towers, tiny)
-        try { s.embedText("q"); throw AssertionError("expected a refusal") } catch (_: com.rokid.context.ai.budget.BudgetRefused) { }
-        assertFalse(towers.textLoaded)
+    // ---- warm-up ----
+
+    @Test fun warmLoadsTheTextTowerThroughTheLeaseAndTheFirstSearchWaitsForIt() = runBlocking {
+        val slow = Towers(log, textDelayMs = 300); val s = BudgetedSigLip(slow, budget)
+        assertFalse(s.warmingNow())
+        s.warm(); s.warm() // a second call while one runs starts nothing
+        assertTrue(s.warmingNow())
+        s.awaitWarm(timeoutMs = 3_000)
+        assertFalse(s.warmingNow()); assertTrue(slow.textLoaded)
+        assertEquals("one warm-up, not two", 1, log.count { it == "text.run" })
+        assertTrue(BudgetedSigLip.TEXT_NAME in budget.residentNames())
+        s.awaitWarm(10) // nothing in flight: returns at once
+    }
+
+    @Test fun aWarmUpThatTakesLongerThanTheWaitIsStillWaitedForOnlyThatLong() = runBlocking {
+        val slow = Towers(log, textDelayMs = 2_000); val s = BudgetedSigLip(slow, ModelBudget({ now }, 60_000, 1_500_000_000L, waitTimeoutMs = 5_000))
+        s.warm()
+        val t0 = System.nanoTime(); s.awaitWarm(timeoutMs = 200)
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 1_500); assertTrue(s.warmingNow())
+        s.release()
+    }
+
+    @Test fun withNomicChosenOrNoFilesNothingIsWarmed() {
+        val store = InMemoryPhotoSearchStore(PhotoSearchChoice.NOMIC); var opened = 0
+        val search = PhotoSearch(PhotoSearchModel(store, { java.io.File("/nonexistent") }), { java.io.File("/nonexistent") }, open = { opened++; null })
+        search.warm()
+        assertFalse(search.warmingNow()); assertEquals(0, opened)
     }
 }

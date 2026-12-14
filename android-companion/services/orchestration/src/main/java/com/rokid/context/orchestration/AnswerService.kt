@@ -131,8 +131,8 @@ class AnswerService(
     private val condenser: QueryCondenser? = null,
     /** `DeveloperFlags.multilingualAsk`: ON = the built-in Ask also condenses the question (and falls back to the bundled lexicon). Read on every ask; OFF (the default) = today's Ask, unchanged. */
     private val multilingualAsk: () -> Boolean = { false },
-    /** v1.9: the image-match floor of the active photo space ([AskPhotoPolicy.imageFloor]); null = never relevant by image. */
-    private val imageFloor: () -> Double? = { AskPhotoPolicy.IMAGE_MATCH_FLOOR },
+    /** v1.9: true while SigLIP 2 is the active photo space (floor and attach rule of [AskPhotoPolicy]). */
+    private val siglipActive: () -> Boolean = { false },
 ) {
     /** [photos]: the photo lines of the prompt, in order; [images]: the attached images (`image=<n>` is a 1-based index into it, S10). */
     data class Retrieved(
@@ -230,7 +230,7 @@ class AnswerService(
     }
 
     /** The shared retrieval core (v0.9.8): memories and photos with every gate; the prompt vars of the ask are built here. */
-    internal val rag = RagCore(memory, retriever, settings, zone, photos, photosAsOf, photosWindowed = photosWindowed, photosAllowed = photosAllowed, imageEndpointId = imageEndpointId, photoImages = photoImages, imageFloor = imageFloor)
+    internal val rag = RagCore(memory, retriever, settings, zone, photos, photosAsOf, photosWindowed = photosWindowed, photosAllowed = photosAllowed, imageEndpointId = imageEndpointId, photoImages = photoImages, siglipActive = siglipActive)
 
     /** [plan]: the sources and params of the Query flow; the built-in plan is today's Ask (the memory and photo stores, the user's settings). */
     suspend fun retrieve(question: String, nowMs: Long, plan: FlowPlan = FlowPlan.BUILT_IN_QUERY): Retrieved {
@@ -559,20 +559,22 @@ class AnswerService(
                 imageEndpointId = { answerImageEndpoint(context) },
                 // The scan has its own budget (below the outer timeout), so partial hits survive; the timeout is only the backstop.
                 photos = { q, _ ->
-                    kotlinx.coroutines.withTimeoutOrNull(AskPhotoPolicy.ASK_TIMEOUT_MS) {
-                        PhotoRecall.forApp(context).search(q, imageK = AskPhotoPolicy.MAX_PHOTOS, captionK = 0, budgetMs = AskPhotoPolicy.SCAN_BUDGET_MS).image
+                    val warming = AskPhotoPolicy.warming(context)
+                    kotlinx.coroutines.withTimeoutOrNull(AskPhotoPolicy.timeoutMs(warming)) {
+                        PhotoRecall.forApp(context).search(q, imageK = AskPhotoPolicy.MAX_PHOTOS, captionK = 0, budgetMs = AskPhotoPolicy.scanBudgetMs(warming)).image
                     }.orEmpty()
                 },
                 photosAsOf = { q, notAfter ->
-                    kotlinx.coroutines.withTimeoutOrNull(AskPhotoPolicy.ASK_TIMEOUT_MS) {
-                        PhotoRecall.forApp(context).search(q, imageK = AskPhotoPolicy.MAX_PHOTOS, captionK = 0, budgetMs = AskPhotoPolicy.SCAN_BUDGET_MS, notAfterMs = notAfter).image
+                    val warming = AskPhotoPolicy.warming(context)
+                    kotlinx.coroutines.withTimeoutOrNull(AskPhotoPolicy.timeoutMs(warming)) {
+                        PhotoRecall.forApp(context).search(q, imageK = AskPhotoPolicy.MAX_PHOTOS, captionK = 0, budgetMs = AskPhotoPolicy.scanBudgetMs(warming), notAfterMs = notAfter).image
                     }.orEmpty()
                 },
                 photoImages = { ids -> FramePhotos.load(context, ids).photos.associate { it.frameId to it.image } },
                 beforeRetrieve = { if (extractFirst) kotlinx.coroutines.withTimeoutOrNull(ASK_EXTRACT_TIMEOUT_MS) { com.rokid.context.work.frames.KeyframeGraph.get(context).pipeline.extractForAsk() } },
                 zoneGuard = AskZoneFence.also { it.install(context) },
                 multilingualAsk = { com.rokid.context.orchestration.forget.DeveloperFlags.multilingualAsk(context) },
-                imageFloor = { AskPhotoPolicy.imageFloor(com.rokid.context.ai.embed.siglip.PhotoSearch.get(context).model.effective() == com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2) },
+                siglipActive = { com.rokid.context.ai.embed.siglip.PhotoSearch.get(context).model.effective() == com.rokid.context.ai.embed.siglip.PhotoSearchChoice.SIGLIP2 },
                 onNoMatch = { if (com.rokid.context.data.runtime.AppConfigStore.isPipelineEnabled(context)) com.rokid.context.work.OrchestrationScheduler(context).enqueueFrameIngestIfIdle() },
             )
         }
