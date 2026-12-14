@@ -38,7 +38,7 @@ class PhotoSearch(
     /** Frees the towers and forgets the embedder (a switch to Nomic, Delete all, a changed file). */
     @Synchronized fun drop() = dropLocked()
 
-    private fun dropLocked() { cached?.second?.release(); cached = null }
+    private fun dropLocked() { cached?.second?.retire(); cached = null }
 
     companion object {
         @Volatile private var instance: PhotoSearch? = null

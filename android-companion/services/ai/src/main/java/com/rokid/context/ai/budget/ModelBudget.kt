@@ -100,6 +100,12 @@ class ModelBudget(
     /** Memory pressure (`onTrimMemory`): every model that is not leased is unloaded now. */
     suspend fun trim() { lock.withLock { for (e in entries.values.toList()) if (e.resident) { if (e.leases == 0) unloadLocked(e) else e.unloadWhenIdle = true } }; wake() }
 
+    /** Unloads [model] when it is no longer leased: at once when idle, else when its last lease ends (never under a running call). Does nothing when it is not resident. */
+    suspend fun unloadWhenIdle(model: BudgetedModel) {
+        lock.withLock { entries[model.name]?.takeIf { it.model === model && it.resident }?.let { e -> if (e.leases == 0) unloadLocked(e) else e.unloadWhenIdle = true } }
+        wake()
+    }
+
     /** Called by the idle timer: unloads every unleased resident model unused for [idleMs]. */
     suspend fun sweepIdle() { lock.withLock { val t = now(); for (e in entries.values.toList()) if (e.resident && e.leases == 0 && t - e.lastUsedMs >= (e.model.idleMs ?: idleMs)) unloadLocked(e) }; wake() }
 

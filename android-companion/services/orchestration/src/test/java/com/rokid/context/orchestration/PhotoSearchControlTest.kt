@@ -52,7 +52,10 @@ class PhotoSearchControlTest {
         for ((n, b) in listOf(SigLipBundle.VISION_FILE to SigLipImageEmbedder.MODEL_BYTES, SigLipBundle.TEXT_FILE to SigLipTextEmbedder.MODEL_BYTES, SigLipBundle.TOKENIZER_FILE to SigLipBundle.TOKENIZER_BYTES))
             RandomAccessFile(File(tmp.root, n), "rw").use { it.setLength(b) }
     }
-    private suspend fun photo(id: String, ts: Long) = MemoryGraph.get(ctx).db.frameDao().insertIgnore(FrameEntity(id, ts, "/$id.jpg", "rokid_glasses"))
+    private suspend fun photo(id: String, ts: Long) {
+        MemoryGraph.get(ctx).db.frameDao().insertIgnore(FrameEntity(id, ts, "/$id.jpg", "rokid_glasses"))
+        MemoryGraph.get(ctx).db.frameMetaDao().upsert(com.rokid.context.memory.db.FrameMetaEntity(id, null, null, "STILL", false, null, null, null, 640, 0.9f, null, null, null, "s", 1))
+    }
     private suspend fun vec(id: String, space: String) = MemoryGraph.get(ctx).db.frameVectorDao().upsert(listOf(FrameVectorEntity(id, space, VectorCodec.encode(floatArrayOf(1f, 0f)))))
 
     @Test fun withoutFilesTheRowSaysNomicAndTheSwitchIsRefused() = runBlocking {

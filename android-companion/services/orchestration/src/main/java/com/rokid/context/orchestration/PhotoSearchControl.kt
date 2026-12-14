@@ -54,7 +54,7 @@ class AppPhotoSearchControl(
         val verified = model.verifyNow()
         val p = model.presence()
         val effective = model.effective()
-        val cov = if (effective == PhotoSearchChoice.SIGLIP2) spaces.imageCoverage(SigLipBundle.PHOTO_SPACE_ID) else null
+        val cov = if (effective == PhotoSearchChoice.SIGLIP2) spaces.photoCoverage(SigLipBundle.PHOTO_SPACE_ID) else null
         PhotoSearchState(model.selected(), effective, p.vision && p.text && p.tokenizer, verified, cov?.have ?: 0, cov?.eligible ?: 0)
     }
 
