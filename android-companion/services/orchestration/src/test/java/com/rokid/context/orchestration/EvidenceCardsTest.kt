@@ -135,4 +135,17 @@ class EvidenceCardsTest {
         val built = cards().build("anything", db.memoryDao().forFrames((1..40).map { "f$it" }, 100))
         assertTrue(built.cards.size <= EvidenceCards.SHORTLIST)
     }
+
+    @Test fun aMemoryWithoutAPhotoGetsNoCardAndKeepsItsNormalLineInTheAskPrompt() = runBlocking<Unit> {
+        frame("f1", 5_000); mem("c1", "f1", "milk carton on the shelf"); mem("note1", null, "milk is bought on fridays")
+        val built = cards().build("milk", db.memoryDao().recent(10))
+        assertEquals(1, built.cards.size)
+        assertFalse(built.memories.any { it.id == "note1" })
+        val ai = TestAi.graph(ctx) { "{}" }.also { TestAi.bindAll(it) }
+        val s = AnswerService(MemoryGraph.get(ctx), ai.runner, ai.retriever, { com.rokid.context.memory.retrieval.RetrievalSettings(mode = com.rokid.context.memory.retrieval.RetrievalMode.LEXICAL) }, evidence = cards())
+        val r = s.retrieve("milk", 1_000_000)
+        assertTrue(r.vars.retrievedMemories, r.vars.retrievedMemories.contains("card") && r.vars.retrievedMemories.contains("id=note1"))
+        assertEquals(setOf("c1", "note1"), r.memories.map { it.id }.toSet())
+        com.rokid.context.ai.AiGraph.resetForTests(null)
+    }
 }

@@ -40,10 +40,10 @@ class EvidenceCards(
         val people = names.all()
         val keyword = keywordHits(entities, people, notAfterMs)
         val groups = LinkedHashMap<String, Group>()
-        keyword.forEach { (frameKey, n) -> groups[frameKey] = Group(frameKey, frameKey.takeIf { !it.startsWith(MEM) }, n, groups.size) }
+        keyword.forEach { (frameKey, n) -> groups[frameKey] = Group(frameKey, frameKey, n, groups.size) }
         for (m in recalled) {
-            val key = m.frameId ?: (MEM + m.id)
-            groups.getOrPut(key) { Group(key, m.frameId, 0, groups.size) }
+            val f = m.frameId ?: continue // a memory without a photo has no card: the caller keeps its normal line
+            groups.getOrPut(f) { Group(f, f, 0, groups.size) }
         }
         if (groups.isEmpty()) return Built(emptyList(), emptyList(), 0)
         load(groups)
@@ -63,7 +63,7 @@ class EvidenceCards(
         return Built(lines, kept.flatMap { it.memories }.distinctBy { it.id }, kept.count { it.matches > 0 })
     }
 
-    /** Group key (frame id, or `mem:<id>` for a memory without a photo) to the number of channels that matched it. */
+    /** Frame id to the number of channels that matched it. */
     private suspend fun keywordHits(e: Entities, people: List<NamedPerson>, notAfterMs: Long?): Map<String, Int> {
         val dao = memory.db.memoryDao()
         val before = notAfterMs?.plus(1) ?: Long.MAX_VALUE
@@ -82,26 +82,19 @@ class EvidenceCards(
             }
         } catch (c: CancellationException) { throw c } catch (ex: Exception) { PcLog.i(TAG, "keyword channel failed (${ex.javaClass.simpleName})") }
         val counts = LinkedHashMap<String, Int>()
-        found.distinctBy { it.id }.forEach { m -> counts.merge(m.frameId ?: (MEM + m.id), 1, Int::plus) }
+        found.distinctBy { it.id }.forEach { m -> m.frameId?.let { counts.merge(it, 1, Int::plus) } }
         try {
             for (w in e.words.filter { it.length >= 3 }) for (f in memory.db.frameDao().byPlaceWord(w, PER_TOKEN)) if (notAfterMs == null || f.ts <= notAfterMs) counts.merge(f.id, 1, Int::plus)
         } catch (c: CancellationException) { throw c } catch (ex: Exception) { PcLog.i(TAG, "place channel failed (${ex.javaClass.simpleName})") }
         return counts
     }
 
-    /** Fills each group with the live memories of its photo (all of them: captions, tags, OCR), or its one memory. */
+    /** Fills each group with the live memories of its photo (all of them: captions, tags, OCR). */
     private suspend fun load(groups: Map<String, Group>) {
         val dao = memory.db.memoryDao()
         val frameIds = groups.values.mapNotNull { it.frameId }
         val byFrame = frameIds.chunked(500).flatMap { dao.forFrames(it, PER_FRAME_MAX * 500) }.groupBy { it.frameId }
         for (g in groups.values) g.frameId?.let { f -> byFrame[f]?.let { g.memories += it.sortedBy { m -> m.createdAt }.take(PER_FRAME_MAX) } }
-        val single = groups.values.filter { it.frameId == null }
-        if (single.isNotEmpty()) {
-            val ids = single.map { it.key.removePrefix(MEM) }
-            val rows = ids.chunked(900).flatMap { memory.db.forgetDao().memories(it) }.filter { it.reviewState == com.rokid.context.memory.db.ReviewState.OK }
-            val liveRows = com.rokid.context.provenance.ProvenanceGate.forGraph(memory).liveFilter(rows) { listOf(it.id) }.associateBy { it.id }
-            for (g in single) liveRows[g.key.removePrefix(MEM)]?.let { g.memories += it }
-        }
     }
 
     private suspend fun card(g: Group, frame: FrameEntity?, people: List<NamedPerson>): String {
@@ -162,7 +155,6 @@ class EvidenceCards(
 
     companion object {
         private const val TAG = "EvidenceCards"
-        private const val MEM = "mem:"
         const val SHORTLIST = 30
         /** One card's bound and the whole block's (a 30-card shortlist of short cards fits; the lowest-ranked whole cards drop first). */
         const val MAX_CARD_CHARS = 900

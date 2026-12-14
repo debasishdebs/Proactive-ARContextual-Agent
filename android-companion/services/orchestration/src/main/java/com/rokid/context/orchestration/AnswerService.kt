@@ -294,10 +294,10 @@ class AnswerService(
             PromptVars(
                 // The question is user (later ASR) text: a data block folds look-alike markers as for memories.
                 question = PromptComposer.dataBlock("question", listOf(q)),
-                retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(visitedNote, c.windowNote) + (cards?.cards ?: c.memoryLines) + c.photoLines + c.recentLines + c.history),
+                retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(visitedNote, c.windowNote) + withCardLines(cards, c) + c.photoLines + c.recentLines + c.history),
                 contextSources = PromptComposer.dataBlock("sources", sources.lines(q, nowMs)),
             ),
-            (cards?.memories ?: c.memories) + c.recent, c.photos, c.images, c.imageEndpointId, c.historyIds, semanticOff = c.semanticOff, historyRefs = c.historyRefs,
+            withCardMemories(cards, c) + c.recent, c.photos, c.images, c.imageEndpointId, c.historyIds, semanticOff = c.semanticOff, historyRefs = c.historyRefs,
         )
     }
 
@@ -317,6 +317,13 @@ class AnswerService(
      * The evidence cards for the memories [c] recalled (plus the keyword channel); null = no cards (not wired, a fallback listing of the newest memories, nothing found,
      * or a failure): the caller keeps today's lines. Never fails the ask.
      */
+    /** Cards for the photo memories, then the normal line of every retrieved memory that has no photo (notes, voice, legacy): they never lose their line. */
+    private fun withCardLines(cards: EvidenceCards.Built?, c: RagContext): List<String> =
+        if (cards == null) c.memoryLines else cards.cards + c.memoryLines.filterIndexed { i, _ -> c.memories.getOrNull(i)?.frameId == null }
+
+    private fun withCardMemories(cards: EvidenceCards.Built?, c: RagContext): List<MemoryEntity> =
+        if (cards == null) c.memories else (cards.memories + c.memories.filter { it.frameId == null }).distinctBy { it.id }
+
     private suspend fun cardsFor(q: String, c: RagContext, notAfterMs: Long? = null): EvidenceCards.Built? {
         val e = evidence ?: return null
         if (c.fallback) return null
@@ -340,10 +347,10 @@ class AnswerService(
         val cards = cardsFor(q, c, notAfterMs)
         val vars = PromptVars(
             question = PromptComposer.dataBlock("question", listOf(q)),
-            retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(c.windowNote) + (cards?.cards ?: c.memoryLines)),
+            retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(c.windowNote) + withCardLines(cards, c)),
             contextSources = PromptComposer.dataBlock("sources", if (withSources) sources.lines(q, nowMs) else emptyList()),
         )
-        return ScoredRetrieved(Retrieved(vars, cards?.memories ?: c.memories), c.hits, c.mode!!, c.semanticUnavailable, c.fallback, cards?.cards ?: c.memoryLines, c.semanticOff, cards = cards != null)
+        return ScoredRetrieved(Retrieved(vars, withCardMemories(cards, c)), c.hits, c.mode!!, c.semanticUnavailable, c.fallback, withCardLines(cards, c), c.semanticOff, cards = cards != null)
     }
 
     /**
