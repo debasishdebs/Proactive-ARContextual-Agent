@@ -71,8 +71,10 @@ class VisitedPlacesDaoTest {
         val d = db.placeCardLogDao()
         d.put(row("shown", 100, "PHOTO", "SENT")); d.put(row("busy", 110, "PIN", "NOT_SENT_BUSY")); d.put(row("held", 120, "NEARBY", "HELD_NOT_CONFIRMED"))
         d.put(row("possible", 130, "POSSIBLE", "NOT_SENT_POSSIBLE")); d.put(row("nomatch", 140, "NO_MATCH", "SENT")); d.put(row("late", 200, "PHOTO", "SENT"))
-        assertEquals(listOf("shown", "busy"), d.shownCardLogBetween(100, 200, 10).map { it.id })
-        assertFalse(d.shownCardLogBetween(0, 1000, 10).any { it.id in setOf("held", "possible", "nomatch") })
+        d.put(row("zone", 150, "PHOTO", "NOT_SENT_ZONE")); d.put(row("pending", 151, "PHOTO", "PENDING")); d.put(row("wrong", 152, "PHOTO", "SENT")); d.setCardLabel("wrong", "WRONG", 5)
+        d.put(row("right", 153, "PHOTO", "SENT")); d.setCardLabel("right", "RIGHT", 5)
+        assertEquals(listOf("shown", "right"), d.shownCardLogBetween(100, 200, 10).map { it.id })
+        assertFalse(d.shownCardLogBetween(0, 1000, 10).any { it.id in setOf("busy", "zone", "pending", "wrong", "held", "possible", "nomatch") })
         assertEquals(1, d.shownCardLogBetween(0, 1000, 1).size)
     }
 }

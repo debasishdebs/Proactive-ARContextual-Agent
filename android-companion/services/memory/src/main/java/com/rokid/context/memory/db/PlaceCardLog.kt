@@ -51,8 +51,8 @@ abstract class PlaceCardLogDao : AskCiteRedactDao() {
     @Insert(onConflict = OnConflictStrategy.ABORT) abstract suspend fun put(row: PlaceCardLogEntity)
     @Query("SELECT * FROM place_card_log ORDER BY at DESC, id DESC LIMIT :limit") abstract suspend fun recentCardLog(limit: Int): List<PlaceCardLogEntity>
     @Query("SELECT * FROM place_card_log WHERE at >= :since ORDER BY at DESC, id DESC") abstract suspend fun cardLogSince(since: Long): List<PlaceCardLogEntity>
-    /** "Which places did I visit": the rows of [from] until [to] (exclusive) that showed a card (the [shownCount] rule: not held, not POSSIBLE, not NO_MATCH), oldest first, at most [limit]. */
-    @Query("SELECT * FROM place_card_log WHERE at >= :from AND at < :to AND delivery NOT LIKE 'HELD\\_%' ESCAPE '\\' AND kind NOT IN ('POSSIBLE', 'NO_MATCH') ORDER BY at, id LIMIT :limit")
+    /** "Which places did I visit": the rows of [from] until [to] (exclusive) whose card was actually sent (`SENT`, or the reserved `SHOWN`; not held, not any `NOT_SENT_*`, not still `PENDING`), not POSSIBLE or NO_MATCH, and not labelled WRONG or NOT_A_PLACE by the owner; oldest first, at most [limit]. */
+    @Query("SELECT * FROM place_card_log WHERE at >= :from AND at < :to AND delivery IN ('SENT', 'SHOWN') AND kind NOT IN ('POSSIBLE', 'NO_MATCH') AND (label IS NULL OR label NOT IN ('WRONG', 'NOT_A_PLACE')) ORDER BY at, id LIMIT :limit")
     abstract suspend fun shownCardLogBetween(from: Long, to: Long, limit: Int): List<PlaceCardLogEntity>
     @Query("SELECT * FROM place_card_log WHERE id = :id") abstract suspend fun cardLog(id: String): PlaceCardLogEntity?
     @Query("SELECT * FROM place_card_log WHERE cardId = :cardId LIMIT 1") abstract suspend fun cardLogByCard(cardId: String): PlaceCardLogEntity?
@@ -86,6 +86,8 @@ abstract class PlaceCardLogDao : AskCiteRedactDao() {
     @Query("DELETE FROM place_card_log WHERE placeId = :pinId OR (members IS NOT NULL AND instr(',' || members || ',', ',' || :pinId || ',') > 0)") protected abstract suspend fun deleteCardLogForPinRow(pinId: String): Int
     /** A removed pin: its rows go, and so does every visited-places answer that rests on the pin or on one of those rows (v1.11). */
     @Transaction open suspend fun deleteCardLogForPin(pinId: String): Int { redactAsksCiting(VisitedCites.PIN, listOf(pinId)); redactAsksCiting(VisitedCites.CARD, cardIdsOfPin(pinId)); return deleteCardLogForPinRow(pinId) }
+    /** A pin's Moment link changed or was removed: every visited-places answer that rests on the old link is redacted (v1.15). */
+    @Transaction open suspend fun redactPinLink(pinId: String): Int = redactAsksCiting(VisitedCites.LINK, listOf(pinId))
     /** Still there: the card rows among [ids]. */
     @Query("SELECT id FROM place_card_log WHERE id IN (:ids)") abstract suspend fun cardIdsAmong(ids: List<String>): List<String>
     @Query("DELETE FROM place_card_log WHERE at < :cutoff") abstract suspend fun deleteCardLogBefore(cutoff: Long): Int
