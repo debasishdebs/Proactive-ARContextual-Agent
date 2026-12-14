@@ -36,7 +36,9 @@ enum class ListKind(val title: String, val searchHint: String, val empty: String
     NUDGES("Nudges", "Search nudges", "No nudges here yet", RefKind.NUDGE),
     MARKS("Marks", "Search marks", "No marks yet. A tap or a voice mark on your glasses will show up here.", RefKind.MARK),
     MOMENTS("Moments", "Search moments", "No moments here yet", RefKind.MEMORY),
-    SCENES("Scenes", "Search scenes", "No scenes here yet", RefKind.SCENE);
+    SCENES("Scenes", "Search scenes", "No scenes here yet", RefKind.SCENE),
+    /** v1.12: the photos a person was identified in (their face box drawn on each); the ids are [com.rokid.context.work.frames.detect.PersonPhotoIds]. */
+    PERSON_PHOTOS("Photos of this person", "Search photos", "No photos of this person yet. They appear as the photo scan finds them", RefKind.FRAME);
 
     companion object {
         fun parse(raw: String?): ListKind? = entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }

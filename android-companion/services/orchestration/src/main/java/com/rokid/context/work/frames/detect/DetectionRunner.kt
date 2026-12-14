@@ -79,6 +79,7 @@ class DetectionRunner(
                         tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_FACE, a.people, generation, model = "yunet")
                         for ((personId, named) in a.names.groupBy({ it.personId }, { it.tag })) {
                             if (!personPresent(personId)) continue
+                            DetectionTagWriter.dropUnboxedNames(context, f.id, DetectionTagWriter.faceNameSource(personId))      // a name written before boxes existed is replaced once
                             tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.faceNameSource(personId), named, generation, model = "yunet+sface")
                             // removed while this photo was being written: sweep the note (Forget of the person ran before it existed)
                             if (!personPresent(personId)) named.mapNotNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("person:") } }.distinct().forEach { FaceNames.sweep(context, it) }

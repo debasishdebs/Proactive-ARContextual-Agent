@@ -34,6 +34,10 @@ data class MomentRow(@androidx.room.Embedded val memory: MemoryEntity, val shown
 
 @Dao
 abstract class MemoryViewDao : DerivedStaleDao() {
+    /** The visible memories of [type] carrying the whole tag [token] on exactly these photos (a person's boxes for a list). */
+    @Query("SELECT * FROM memory WHERE type = :type AND frameId IN (:frameIds) AND reviewState = 'OK' AND instr(' ' || tags || ' ', ' ' || :token || ' ') > 0")
+    abstract suspend fun taggedOn(type: String, token: String, frameIds: List<String>): List<MemoryEntity>
+
     @Query("SELECT * FROM memory WHERE createdAt >= :fromMs AND createdAt < :toMs AND reviewState = 'OK' ORDER BY createdAt DESC")
     abstract fun observeVisibleBetween(fromMs: Long, toMs: Long): Flow<List<MemoryEntity>>
 

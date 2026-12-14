@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -50,6 +52,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** One enrolled person as the screen shows it. The thumbnail is a small JPEG (or null). */
 class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?)
@@ -117,6 +120,8 @@ interface PeopleControl {
     fun dismissMessage()
     /** Enrols the pack's people from My details (one person at a time, off the main thread). */
     fun enrolFromDetails()
+    /** The ids of the photos [personId] was identified in (newest first), as the common list opens them; empty when none or when the person is gone. */
+    suspend fun photoIds(personId: String): List<String>
 }
 
 class AndroidPeopleControl(private val app: Context, private val details: MyDetailsStore = MyDetailsStore(app.applicationContext)) : PeopleControl {
@@ -191,23 +196,29 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
         }
     }
 
+    override suspend fun photoIds(personId: String): List<String> = withContext(Dispatchers.IO) {
+        val person = runCatching { FaceVaults.get().people().firstOrNull { it.id == personId } }.getOrNull() ?: return@withContext emptyList()
+        runCatching { FaceNames.photosOf(app, person) }.getOrDefault(emptyList())
+    }
+
     override fun dismissMessage() { flow.update { it.copy(message = null) } }
 
     private companion object { const val MAX_PHOTO_BYTES = 25_000_000 }
 }
 
 @Composable
-fun PeopleRoute(control: PeopleControl, back: () -> Unit, scan: DetectionProgress? = null) {
+fun PeopleRoute(control: PeopleControl, back: () -> Unit, scan: DetectionProgress? = null, openPhotos: (List<String>) -> Unit = {}) {
     val state by control.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { control.refresh() }
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidPeopleControl)?.close() } }
     var pendingName by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> control.add(pendingName, uris) }
-    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan) { id -> scope.launch { openPhotos(control.photoIds(id)) } }
 }
 
 @Composable
-fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit, scan: DetectionProgress? = null) {
+fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit, scan: DetectionProgress? = null, onOpenPerson: (String) -> Unit = {}) {
     var name by remember { mutableStateOf("") }
     SettingsPage(PeopleModel.TITLE, back, tag = "people_settings") {
         item {
@@ -222,7 +233,7 @@ fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> 
             SettingsCard {
                 if (state.people.isEmpty()) NoticeText(PeopleModel.EMPTY, tag = "people_empty")
                 state.people.forEachIndexed { i, p ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.clickable { onOpenPerson(p.id) }.testTag("person_open_$i"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         val image = remember(p.id, p.thumbnail) { p.thumbnail?.let { b -> runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() } }
                         if (image != null) Image(image, contentDescription = null, modifier = Modifier.size(48.dp))
                         Text(p.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))

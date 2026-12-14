@@ -30,6 +30,8 @@ class TimelineRepository(private val frames: FrameViewDao, private val memories:
     fun recentVisibleMemories(limit: Int): Flow<List<MemoryEntity>> = memories.observeRecentVisible(limit)
     fun memory(id: String): Flow<MemoryEntity?> = memories.observe(id)
     suspend fun frame(id: String): FrameEntity? = frames.byId(id)
+    /** The visible memories of [type] with the whole tag [token] on [frameIds] (chunked like the other id reads). */
+    suspend fun taggedOn(type: String, token: String, frameIds: List<String>): List<MemoryEntity> = frameIds.distinct().chunked(MAX_IN).flatMap { memories.taggedOn(type, token, it) }
     /** Chunked by [MAX_IN]: SQLite's bound-parameter limit is 999 on older devices. Empty input never queries. */
     suspend fun memoriesByIds(ids: List<String>): List<MemoryEntity> = ids.distinct().chunked(MAX_IN).flatMap { memories.byIds(it) }
     suspend fun framesByIds(ids: List<String>): List<FrameEntity> = ids.distinct().chunked(MAX_IN).flatMap { frames.byIds(it) }

@@ -11,6 +11,7 @@ import com.rokid.context.memory.forget.ForgetTarget
 import com.rokid.context.phone.ui.activity.ActivityModel
 import com.rokid.context.phone.ui.activity.MarkRowUi
 import com.rokid.context.phone.ui.list.ListItem
+import com.rokid.context.phone.ui.list.ListPhoto
 import com.rokid.context.phone.ui.list.ListKind
 import com.rokid.context.phone.ui.memory.MemoryDetailModel
 import com.rokid.context.phone.ui.preview.PreviewSection.AudioSection
@@ -62,6 +63,7 @@ object Previewables {
         ListKind.ANSWERS to AnswerPreview,
         ListKind.NUDGES to NudgePreview,
         ListKind.SCENES to ScenePreview,
+        ListKind.PERSON_PHOTOS to PersonPhotoPreview,
     )
 
     fun factory(kind: ListKind): PreviewableFactory = registry.getValue(kind)
@@ -153,6 +155,27 @@ class MarkPreview(private val row: MarkRowUi, private val inner: Previewable?) :
         override suspend fun load(ids: List<String>, ctx: PreviewCtx): List<Previewable> = ctx.data.marks(ids).sortedByDescending { it.atMs }.map { row ->
             val memory = row.memoryId?.let { MemoryPreview.captions.load(listOf(it), ctx).firstOrNull() }
             MarkPreview(row, memory ?: row.frameId?.takeIf { row.reason == null }?.let { FramePreview.load(listOf(it), ctx).firstOrNull() })
+        }
+    }
+}
+
+/**
+ * A photo of a person (v1.12): the photo row with the person's face box drawn on its thumbnail. The ids are `<slug>~<frameId>` ([com.rokid.context.work.frames.detect.PersonPhotoIds]); an id without a slug is a plain photo
+ * (the list's selection and preview pass plain frame ids back). Opens and forgets like any photo.
+ */
+class PersonPhotoPreview(private val base: FramePreview, private val frame: FrameEntity?, private val box: com.rokid.context.core.ui.components.BoxFraction?) : Previewable by base {
+    override fun summary() = base.summary().copy(icon = null, photo = frame?.let { ListPhoto(it.path, box) })
+
+    companion object : PreviewableFactory {
+        override suspend fun load(ids: List<String>, ctx: PreviewCtx): List<Previewable> {
+            val parts = ids.map { com.rokid.context.work.frames.detect.PersonPhotoIds.decode(it) }
+            val frameIds = parts.map { it.second }.distinct()
+            val boxes = parts.map { it.first }.filter { it.isNotEmpty() }.distinct().flatMap { slug -> ctx.data.personBoxes("person:$slug", frameIds).map { (f, b) -> (slug to f) to b } }.toMap()
+            val byId = ctx.data.frames(frameIds).associateBy { it.id }
+            return parts.distinct().map { (slug, fid) ->
+                val f = byId[fid]
+                PersonPhotoPreview(FramePreview(fid, f, ctx, f?.let { ctx.dayFrames(it.ts) }.orEmpty()), f, boxes[slug to fid])
+            }.sortedByDescending { byId[it.id]?.ts ?: 0L }
         }
     }
 }

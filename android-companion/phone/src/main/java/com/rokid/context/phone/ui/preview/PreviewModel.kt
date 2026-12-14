@@ -92,6 +92,8 @@ interface ActivityData {
     suspend fun sceneMembers(sceneId: String): List<SceneMember> = emptyList()
     /** The start time of every Scene that starts in [range]: the hour counts of the Scenes breakdown. Nothing by default. */
     suspend fun sceneTimes(range: LongRange): List<Long> = emptyList()
+    /** v1.12: the face box of the person [token] (`person:<slug>`) on each of [frameIds] that has one stored. Nothing by default. */
+    suspend fun personBoxes(token: String, frameIds: List<String>): Map<String, com.rokid.context.core.ui.components.BoxFraction> = emptyMap()
     /** The photos of [date], oldest first. */
     suspend fun dayFrames(date: LocalDate): List<FrameEntity>
     /**

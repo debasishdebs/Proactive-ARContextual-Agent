@@ -5,6 +5,28 @@ package com.rokid.context.ai.detect
  * `key:value` tokens separated by a SPACE (the `memory.tags` convention: whole-token search matches a token exactly), the model's [confidence], and whether it is a [highTier] fact (an OCR read, a verified plate) or a hedged one (probable, possible). Pure: no storage here; the phone worker turns a
  * [DetectionTag] into a `memory` row linked to the frame, so the FTS and embedding indexes, `model_attribution` and Forget apply to it like to any memory.
  */
+/** A face box as fractions (0..1) of the photo's width and height, so it fits the original at any size. */
+class NormBox(val x: Float, val y: Float, val w: Float, val h: Float) {
+    /** The tag token: `box:0.1234,0.2345,0.3000,0.4000` (4 decimals; a dot decimal whatever the phone's language). */
+    fun token(): String = "box:" + listOf(x, y, w, h).joinToString(",") { "%.4f".format(java.util.Locale.ROOT, it) }
+
+    companion object {
+        /** The box of [b] (pixels of an image [imgW] x [imgH]) clamped inside the photo; null when the image or the box has no size. */
+        fun of(b: FaceBox, imgW: Int, imgH: Int): NormBox? {
+            if (imgW <= 0 || imgH <= 0 || b.w <= 0f || b.h <= 0f) return null
+            val x1 = (b.x / imgW).coerceIn(0f, 1f); val y1 = (b.y / imgH).coerceIn(0f, 1f); val x2 = ((b.x + b.w) / imgW).coerceIn(0f, 1f); val y2 = ((b.y + b.h) / imgH).coerceIn(0f, 1f)
+            return if (x2 > x1 && y2 > y1) NormBox(x1, y1, x2 - x1, y2 - y1) else null
+        }
+
+        /** The box in a tags string (space separated tokens), or null when there is none or it is malformed. */
+        fun parse(tags: String): NormBox? {
+            val t = tags.split(' ').firstOrNull { it.startsWith("box:") } ?: return null
+            val v = t.removePrefix("box:").split(',').map { it.toFloatOrNull() ?: return null }
+            return if (v.size == 4 && v.all { it in 0f..1f } && v[2] > 0f && v[3] > 0f) NormBox(v[0], v[1], v[2], v[3]) else null
+        }
+    }
+}
+
 data class DetectionTag(val type: String, val text: String, val tags: String, val confidence: Double, val highTier: Boolean)
 
 object DetectionTags {
@@ -46,11 +68,11 @@ object DetectionTags {
      * v1.4.1: an ENROLLED person is named ("Asha is in the photo"; "Possibly Asha is in the photo" for a possible match); null for an unknown tier or a name that has no searchable form. The tags `person:<slug>` are what Ask
      * finds by token and what removing the person deletes by. Only [FaceMatcher] results reach here: names come from the owner's enrolment.
      */
-    fun personNamed(name: String, tier: FaceThresholds.Tier, score: Float = 0f): DetectionTag? {
+    fun personNamed(name: String, tier: FaceThresholds.Tier, score: Float = 0f, box: NormBox? = null): DetectionTag? {
         val n = name.trim(); val s = slug(n)
         if (s.isEmpty() || tier == FaceThresholds.Tier.UNKNOWN) return null
         val confident = tier == FaceThresholds.Tier.CONFIDENT
-        return DetectionTag(PERSON, if (confident) "$n is in the photo" else "Possibly $n is in the photo", "src:face person:$s tier:${if (confident) "confident" else "possible"}", score.coerceIn(0f, 1f).toDouble(), highTier = confident)
+        return DetectionTag(PERSON, if (confident) "$n is in the photo" else "Possibly $n is in the photo", "src:face person:$s tier:${if (confident) "confident" else "possible"}" + (box?.let { " " + it.token() } ?: ""), score.coerceIn(0f, 1f).toDouble(), highTier = confident)
     }
 
     /** The searchable form of a text read: lowercase letters and digits of any script, runs of anything else become one dash, at most 30 characters (a `text:b204` token matches the whole word "B204"). */

@@ -59,7 +59,7 @@ class DetectionPipeline(
         val templates = if (enrolled.isNotEmpty()) faceTemplates(rgb, w, h) else null
         val faceBoxes = templates?.map { it.box } ?: faces(rgb, w, h)
         val counted = listOfNotNull(DetectionTags.people(faceBoxes.count { it.w >= com.rokid.context.ai.detect.FaceThresholds.MIN_FACE_WIDTH_PX }))
-        val names = templates?.let { t -> FaceMatcher.match(t, enrolled).mapNotNull { m -> DetectionTags.personNamed(m.person.name, m.tier, m.score)?.let { NamedTag(m.person.id, it) } } } ?: emptyList()
+        val names = templates?.let { t -> FaceMatcher.match(t, enrolled).mapNotNull { m -> DetectionTags.personNamed(m.person.name, m.tier, m.score, com.rokid.context.ai.detect.NormBox.of(m.box, w, h))?.let { NamedTag(m.person.id, it) } } } ?: emptyList()
         return PhotoAnalysis(vehicles, text, counted, names)
     }
 

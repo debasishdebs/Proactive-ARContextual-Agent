@@ -507,7 +507,7 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
 
     composable(Routes.SETTINGS_PEOPLE) {
         val app = LocalContext.current.applicationContext
-        com.rokid.context.phone.ui.settings.people.PeopleRoute(remember { com.rokid.context.phone.ui.settings.people.AndroidPeopleControl(app) }, back, rememberScanProgress(app))
+        com.rokid.context.phone.ui.settings.people.PeopleRoute(remember { com.rokid.context.phone.ui.settings.people.AndroidPeopleControl(app) }, back, rememberScanProgress(app), openPhotos = { ids -> nav.navigate(com.rokid.context.phone.ui.list.listView(com.rokid.context.phone.ui.list.ListKind.PERSON_PHOTOS, ids)) })
     }
     composable(Routes.SETTINGS_NEXUS) {
         val app = LocalContext.current.applicationContext

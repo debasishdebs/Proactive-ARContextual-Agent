@@ -55,6 +55,9 @@ class RepoActivityData(
     override suspend fun sceneMembers(sceneId: String): List<SceneMember> = sceneRepo?.members(sceneId).orEmpty()
     override suspend fun sceneTimes(range: LongRange): List<Long> = sceneRepo?.startTimes(range).orEmpty()
 
+    override suspend fun personBoxes(token: String, frameIds: List<String>): Map<String, com.rokid.context.core.ui.components.BoxFraction> =
+        timeline.taggedOn(com.rokid.context.ai.detect.DetectionTags.PERSON, token, frameIds).mapNotNull { m -> m.frameId?.let { f -> com.rokid.context.ai.detect.NormBox.parse(m.tags)?.let { f to com.rokid.context.core.ui.components.BoxFraction(it.x, it.y, it.w, it.h) } } }.toMap()
+
     override suspend fun dayFrames(date: LocalDate): List<FrameEntity> = timeline.framesIn(DayBucket.bounds(date, zone())).first()
 
     private val pages = ActivityPages(timeline, asks, nudges, marks, pauseIntervals)
@@ -67,7 +70,7 @@ class RepoActivityData(
         ListKind.MEMORIES, ListKind.MOMENTS -> pages.idsIn(ActivityPages.IdKind.MEMORIES, range, limit)
         ListKind.MARKS -> pages.idsIn(ActivityPages.IdKind.MARKS, range, limit)
         // Scenes have no selection Forget here (their Forget stays the existing Developer-gated scope), so no ids are resolved.
-        ListKind.ANSWERS, ListKind.NUDGES, ListKind.SCENES -> emptyList()
+        ListKind.ANSWERS, ListKind.NUDGES, ListKind.SCENES, ListKind.PERSON_PHOTOS -> emptyList()
     }
     override suspend fun momentIdsOfHour(day: LongRange, hour: LongRange, limit: Int): List<String> = pages.momentIdsOfHour(day, hour, limit)
     override fun times(kind: ListKind, range: LongRange): Flow<List<Long>> = when (kind) {
@@ -76,7 +79,7 @@ class RepoActivityData(
         ListKind.ANSWERS -> asks.timesIn(range)
         ListKind.NUDGES -> nudges.timesIn(range)
         ListKind.SCENES -> sceneRepo?.startsIn(range) ?: emptyFlow()
-        ListKind.MARKS -> emptyFlow()
+        ListKind.MARKS, ListKind.PERSON_PHOTOS -> emptyFlow()
     }
     override suspend fun pauses(range: LongRange): List<PauseSpan> =
         pages.pausesIn(range).map { PauseSpan(it.startMs, it.effectiveEndMs, it.pauseId.startsWith("zone:")) }
@@ -88,6 +91,7 @@ class RepoActivityData(
         ListKind.ANSWERS -> pages.answers(range, after, n).let { r -> ActivityPage(r.map { it.id }, r.map(Cursor::of), PrefilledActivityData(this, asks = r)) }
         ListKind.NUDGES -> pages.nudges(range, after, n).let { r -> ActivityPage(r.map { it.id }, r.map(Cursor::of), PrefilledActivityData(this, nudges = r)) }
         ListKind.SCENES -> (sceneRepo?.pageCards(range, after, n) ?: emptyList()).let { r -> ActivityPage(r.map { it.scene.sceneId }, r.map { Cursor.of(it.scene) }, PrefilledActivityData(this, scenes = r)) }
+        ListKind.PERSON_PHOTOS -> ActivityPage(emptyList(), emptyList(), this)      // a person's list is a small set of ids: no period pages
         ListKind.MARKS -> pages.marks(range, after, n).let { r -> ActivityPage(r.map { it.labelId }, r.map(Cursor::of), PrefilledActivityData(this, marks = MarkRows.rows(r, zone(), withDay = true))) }
     }
 
@@ -107,6 +111,7 @@ class RepoActivityData(
     /** The tables each list's rows and their summaries are read from (a row cites memories and photos). */
     override fun listChanges(kind: ListKind): Flow<Unit> = tableChanges?.invoke(when (kind) {
         ListKind.FRAMES -> arrayOf("frame", "frame_meta")
+        ListKind.PERSON_PHOTOS -> arrayOf("memory", "frame")
         ListKind.MEMORIES -> arrayOf("memory", "frame_source", "frame", "moment")
         ListKind.MOMENTS -> arrayOf("memory", "frame_source", "frame", "moment", "pause_interval")
         ListKind.ANSWERS -> arrayOf("ask", "memory")

@@ -30,6 +30,19 @@ object DetectionTagWriter {
     /** The id prefix keeps the pipeline convention (`rokid_`, not `rokid_review_`) so the existing sweeps and inventories know the row. */
     fun memoryId(frameId: String, source: String, tag: DetectionTag): String = "rokid_tag_${source}_${frameId}_" + digest(tag.type + "|" + tag.text)
 
+    /**
+     * The deliberate upgrade path for name tags written before they carried a face box (v1.12): the person's rows of this (frame, source) that have no `box:` token are removed through Forget (rows, vectors, index; the frame is
+     * NOT locked), so the write-once [write] that follows can store the boxed tag. Rows that already have a box are left alone. Returns true when no unboxed row remains. Nothing here logs a name.
+     */
+    suspend fun dropUnboxedNames(context: Context, frameId: String, source: String): Boolean {
+        val dao = com.rokid.context.memory.MemoryGraph.get(context).db.memoryDao()
+        val prefix = "rokid_tag_${source}_${frameId}_"
+        if (dao.existsFor(frameId, prefix) == 0) return true
+        val old = dao.forFrames(listOf(frameId), 500).filter { it.id.startsWith(prefix) && com.rokid.context.ai.detect.NormBox.parse(it.tags) == null }.map { it.id }
+        if (old.isEmpty()) return true
+        return com.rokid.context.orchestration.forget.ForgetActions.forgetFactsOutcome(context, old).committed
+    }
+
     /** 16 hex characters of SHA-256: collision-resistant identity within one frame and source (a 32-bit `hashCode` made "Aa" and "BB" the same memory). */
     private fun digest(s: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it) }
 

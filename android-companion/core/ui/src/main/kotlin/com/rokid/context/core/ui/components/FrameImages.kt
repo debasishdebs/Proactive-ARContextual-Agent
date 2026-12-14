@@ -2,6 +2,7 @@ package com.rokid.context.core.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,7 +21,10 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -83,7 +87,7 @@ private fun rememberFrame(path: String?, targetPx: Int): FrameLoad {
 
 /** Rounded square thumbnail (timeline rows, "Based on" source cards). Missing file → placeholder icon. */
 @Composable
-fun FrameThumb(path: String?, modifier: Modifier = Modifier, size: Dp = 56.dp, onClick: (() -> Unit)? = null) {
+fun FrameThumb(path: String?, modifier: Modifier = Modifier, size: Dp = 56.dp, onClick: (() -> Unit)? = null, box: BoxFraction? = null) {
     val px = with(LocalDensity.current) { size.roundToPx() }
     val load = rememberFrame(path, px)
     Box(
@@ -92,7 +96,16 @@ fun FrameThumb(path: String?, modifier: Modifier = Modifier, size: Dp = 56.dp, o
         contentAlignment = Alignment.Center,
     ) {
         when (load) {
-            is FrameLoad.Loaded -> Image(load.bitmap, contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            is FrameLoad.Loaded -> {
+                Image(load.bitmap, contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                // a person's box (v1.12): the stored fractions mapped through the same Crop the image is drawn with
+                if (box != null) Canvas(Modifier.fillMaxSize()) {
+                    BoxOverlay.rect(box, load.bitmap.width, load.bitmap.height, this.size.width, this.size.height, FitMode.CROP)?.let { r ->
+                        drawRect(Color.White, Offset(r.left, r.top), Size(r.width, r.height), style = Stroke(width = 3.dp.toPx()))
+                        drawRect(PcColors.Mint, Offset(r.left, r.top), Size(r.width, r.height), style = Stroke(width = 1.5.dp.toPx()))
+                    }
+                }
+            }
             FrameLoad.Loading -> Unit
             FrameLoad.Missing -> Icon(Icons.Outlined.ImageNotSupported, contentDescription = "No photo", tint = PcColors.InkSoft, modifier = Modifier.size(size * 0.4f))
         }

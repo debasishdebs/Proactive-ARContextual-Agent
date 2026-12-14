@@ -429,8 +429,9 @@ private fun ItemRow(item: ListItem, source: ListSource, selection: RowSelection?
                 .padding(end = if (selection != null) 12.dp else 0.dp).testTag("list_row_${item.id}"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            item.icon?.let { IconChip(it, if (item.status == ItemStatus.Done) PcColors.ChipMint else PcColors.ChipSlate) }
-            Column(Modifier.weight(1f).padding(horizontal = if (item.icon != null) 14.dp else 0.dp)) {
+            if (item.photo != null) com.rokid.context.core.ui.components.FrameThumb(item.photo.path, size = 88.dp, box = item.photo.box, modifier = Modifier.testTag("list_photo_${item.id}"))
+            else item.icon?.let { IconChip(it, if (item.status == ItemStatus.Done) PcColors.ChipMint else PcColors.ChipSlate) }
+            Column(Modifier.weight(1f).padding(horizontal = if (item.icon != null || item.photo != null) 14.dp else 0.dp)) {
                 Text(item.title, style = MaterialTheme.typography.titleMedium)
                 item.subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = PcColors.InkSoft) }
             }

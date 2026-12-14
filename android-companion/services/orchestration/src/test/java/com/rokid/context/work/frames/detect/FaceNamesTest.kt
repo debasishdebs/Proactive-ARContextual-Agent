@@ -123,4 +123,88 @@ class FaceNamesTest {
         assertEquals(1, found("person:asha").size); assertEquals("Ravi was removed: no note", 0, found("person:ravi").size)
         assertEquals("the count tag is still written", 1, db.memoryDao().tagged("PERSON", "count:2", Long.MAX_VALUE, "￿", 5).size)
     }
+
+    // ---- v1.12: the face box, a person's photos, the upgrade of old tags ----
+    private val box = com.rokid.context.ai.detect.NormBox(0.1f, 0.2f, 0.3f, 0.4f)
+    private suspend fun addFrame(id: String, ts: Long) = PipelineRecords.appendFrame(ctx, FrameEntity(id, ts, File(ctx.cacheDir, "$id.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }.absolutePath, "rokid_glasses", "frame"))
+    private suspend fun writeOn(frame: String, p: EnrolledPerson, withBox: Boolean, createdAt: Long = System.currentTimeMillis()) =
+        DetectionTagWriter.write(ctx, frame, DetectionTagWriter.faceNameSource(p.id), listOfNotNull(DetectionTags.personNamed(p.name, FaceThresholds.Tier.CONFIDENT, 0.7f, if (withBox) box else null)), MemoryWipe.generation.get(), model = "yunet+sface", createdAt = createdAt)
+
+    @Test fun theBoxIsStoredWithTheTagAndReadBack() = runBlocking {
+        writeOn("f1", asha, withBox = true)
+        val m = found("person:asha").single()
+        val b = com.rokid.context.ai.detect.NormBox.parse(m.tags)!!; assertEquals(0.1f, b.x, 1e-6f); assertEquals(0.4f, b.h, 1e-6f)
+        assertTrue("person:asha" in m.tags.split(' '))
+    }
+
+    @Test fun aPersonsPhotosAreTheirsOnlyNewestFirst() = runBlocking {
+        addFrame("f2", 2_000); addFrame("f3", 3_000)
+        writeOn("f1", asha, true, createdAt = 10); writeOn("f3", asha, true, createdAt = 30); writeOn("f2", ravi, true, createdAt = 20)
+        assertEquals(listOf("asha~f3", "asha~f1"), FaceNames.photosOf(ctx, asha))
+        assertEquals(listOf("ravi~f2"), FaceNames.photosOf(ctx, ravi))
+        assertEquals("asha" to "f3", PersonPhotoIds.decode("asha~f3")); assertEquals("" to "f9", PersonPhotoIds.decode("f9"))
+    }
+
+    @Test fun aPhotoNamingTwoPeopleIsInBothListsAndPossiblyNotesCount() = runBlocking {
+        writeOn("f1", asha, true); writeOn("f1", ravi, true)
+        assertEquals(listOf("asha~f1"), FaceNames.photosOf(ctx, asha)); assertEquals(listOf("ravi~f1"), FaceNames.photosOf(ctx, ravi))
+    }
+
+    @Test fun removingThePersonEmptiesTheirListAndKeepsOthers() = runBlocking {
+        val vault = InMemoryFaceVault(); vault.save(asha); vault.save(ravi)
+        writeOn("f1", asha, true); writeOn("f1", ravi, true)
+        assertTrue(FaceNames.removePerson(ctx, vault, asha))
+        assertEquals(emptyList<String>(), FaceNames.photosOf(ctx, asha)); assertEquals(listOf("ravi~f1"), FaceNames.photosOf(ctx, ravi))
+    }
+
+    @Test fun forgettingThePhotoTakesTheBoxWithIt() = runBlocking {
+        writeOn("f1", asha, true)
+        val service = com.rokid.context.memory.forget.ForgetService(db, com.rokid.context.memory.ProposalRepository(db.proposalDao(), db.actionDao(), db)) { 5_000 }
+        service.forgetMoment("f1")
+        assertEquals(emptyList<String>(), FaceNames.photosOf(ctx, asha)); assertEquals(0, db.memoryDao().all().count { "box:" in it.tags })
+    }
+
+    @Test fun deleteAllRemovesTheBoxedNotesToo() = runBlocking {
+        writeOn("f1", asha, true)
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(ctx)
+        MemoryWipe.deleteAll(ctx)
+        assertEquals(0, db.memoryDao().all().size)
+    }
+
+    @Test fun theScanSignatureCarriesTheBoxVersionSoOldTagsAreScannedAgain() {
+        assertTrue(FaceNames.signature(listOf(asha)).endsWith("b1")); assertEquals("n0", FaceNames.signature(emptyList()))
+    }
+
+    @Test fun aNameTagWithoutABoxIsReplacedOnceByTheBoxedOneAndABoxedOneIsLeftAlone() = runBlocking {
+        writeOn("f1", asha, withBox = false, createdAt = 10)
+        assertEquals("write-once keeps the old note", 0, writeOn("f1", asha, withBox = true))
+        assertEquals(null, com.rokid.context.ai.detect.NormBox.parse(found("person:asha").single().tags))
+        assertTrue(DetectionTagWriter.dropUnboxedNames(ctx, "f1", DetectionTagWriter.faceNameSource("p1")))
+        assertEquals(1, writeOn("f1", asha, withBox = true))
+        val m = found("person:asha").single(); assertTrue(com.rokid.context.ai.detect.NormBox.parse(m.tags) != null)
+        // a second pass changes nothing: the boxed note is neither dropped nor rewritten
+        assertTrue(DetectionTagWriter.dropUnboxedNames(ctx, "f1", DetectionTagWriter.faceNameSource("p1"))); assertEquals(0, writeOn("f1", asha, withBox = true))
+        assertEquals(m.id, found("person:asha").single().id)
+    }
+
+    @Test fun anOldTierWordedNoteIsReplacedNotDuplicated() = runBlocking {
+        DetectionTagWriter.write(ctx, "f1", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", FaceThresholds.Tier.POSSIBLE, 0.46f)), MemoryWipe.generation.get(), model = "yunet+sface")
+        DetectionTagWriter.dropUnboxedNames(ctx, "f1", DetectionTagWriter.faceNameSource("p1")); writeOn("f1", asha, true)
+        assertEquals(listOf("Asha is in the photo"), found("person:asha").map { it.text })
+    }
+
+    @Test fun theRunnerUpgradesAnOldNoteThroughTheScan() = runBlocking {
+        writeOn("f1", asha, withBox = false)
+        val face = FaceResult(FaceBox(8f, 10f, 40f, 40f, 0.9f, FloatArray(10)), floatArrayOf(1f, 0f))
+        val pipeline = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList<OcrLine>() }, { emptyList() }, people = { listOf(asha) }, nameFaces = { true }, faceTemplates = { _, _, _ -> listOf(face) })
+        var cursor = 0L; var sig = ""; var last = ""
+        val cur = object : DetectionCursor {
+            override fun get() = cursor; override fun set(row: Long) { cursor = row }; override fun signature() = sig; override fun reset(signature: String) { sig = signature; cursor = 0 }
+            override fun failed(frameId: String) = 1; override fun clearFailures(frameId: String) {}; override fun lastId() = last; override fun setLast(row: Long, id: String) { cursor = row; last = id }
+        }
+        DetectionRunner(ctx, { after, n -> val rows = db.frameDao().afterRow(after, n); val by = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }; rows.mapNotNull { r -> by[r.id]?.let { r.rid to it } } },
+            { Rgb(ByteArray(80 * 40 * 3), 80, 40) }, pipeline, { true }, cur, "s").runOnce()
+        val b = com.rokid.context.ai.detect.NormBox.parse(found("person:asha").single().tags)!!
+        assertEquals(0.1f, b.x, 1e-4f); assertEquals(0.25f, b.y, 1e-4f); assertEquals(0.5f, b.w, 1e-4f); assertEquals("clamped at the bottom edge", 0.75f, b.h, 1e-4f)
+    }
 }

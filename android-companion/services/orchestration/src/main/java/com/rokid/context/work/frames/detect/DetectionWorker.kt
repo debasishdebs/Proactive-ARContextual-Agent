@@ -51,7 +51,8 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (!running.compareAndSet(false, true)) return Result.success()
         try {
             val o = DetectionDrain(runner::runOnce, android.os.SystemClock::elapsedRealtime, stopped = { isStopped }).drain()
-            PcLog.i(TAG, "detection run processed=${o.processed} tagged=${o.tagged} batches=${o.batches} stop=${o.last.name}")     // counts and an enum name only: the log-content rule
+            val n = o.processed; val saved = o.tagged; val state = o.last.name
+            PcLog.i(TAG, "detection run processed=$n tagged=$saved stop=$state")     // counts and an enum name only: the log-content rule
             return when (DetectionDrain.next(o)) {
                 DetectionDrain.Next.CHAIN -> { enqueueChain(app); Result.success() }
                 DetectionDrain.Next.RETRY -> Result.retry()

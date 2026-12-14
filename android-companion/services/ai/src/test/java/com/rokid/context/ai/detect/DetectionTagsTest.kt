@@ -68,4 +68,25 @@ class DetectionTagsTest {
         assertTrue("person:" + "mary-ann" in DetectionTags.personNamed("Mary Ann", FaceThresholds.Tier.CONFIDENT)!!.tags.split(' '))
         assertFalse(DetectionTags.people(2)!!.tags.contains("person:"))
     }
+
+    @Test fun aFaceBoxIsNormalisedClampedAndStoredAsAFourDecimalToken() {
+        val b = NormBox.of(FaceBox(100f, 50f, 200f, 100f, 0.9f, FloatArray(10)), 400, 200)!!
+        assertEquals("box:0.2500,0.2500,0.5000,0.5000", b.token())
+        assertEquals("a box past the edge is clamped inside the photo", "box:0.9000,0.0000,0.1000,0.5000", NormBox.of(FaceBox(360f, -10f, 100f, 110f, 0.9f, FloatArray(10)), 400, 200)!!.token())
+        assertNull(NormBox.of(FaceBox(0f, 0f, 0f, 10f, 0.9f, FloatArray(10)), 400, 200)); assertNull(NormBox.of(FaceBox(0f, 0f, 10f, 10f, 0.9f, FloatArray(10)), 0, 200))
+    }
+
+    @Test fun theBoxRidesInTheNameTagAndReadsBackExactlyToFourDecimals() {
+        val box = NormBox(0.123456f, 0.2f, 0.3f, 0.4f)
+        val t = DetectionTags.personNamed("Asha", FaceThresholds.Tier.CONFIDENT, 0.7f, box)!!
+        assertEquals("src:face person:asha tier:confident box:0.1235,0.2000,0.3000,0.4000", t.tags)
+        val back = NormBox.parse(t.tags)!!; assertEquals(0.1235f, back.x, 1e-6f); assertEquals(0.4f, back.h, 1e-6f)
+        assertTrue("person:asha" in t.tags.split(' ') && t.tags.split(' ').size == 4)
+        assertEquals("a tag without a box has none", null, NormBox.parse(DetectionTags.personNamed("Asha", FaceThresholds.Tier.CONFIDENT)!!.tags))
+        assertEquals("the same token whatever the phone language", "box:0.5000,0.5000,0.2500,0.2500", java.util.Locale.getDefault().let { old -> try { java.util.Locale.setDefault(java.util.Locale.GERMANY); NormBox(0.5f, 0.5f, 0.25f, 0.25f).token() } finally { java.util.Locale.setDefault(old) } })
+    }
+
+    @Test fun aMalformedBoxTokenReadsAsNoBox() {
+        for (bad in listOf("box:1,2,3", "box:a,b,c,d", "box:0.1,0.1,0,0.2", "box:1.5,0.1,0.2,0.2", "src:face")) assertNull(bad, NormBox.parse(bad))
+    }
 }

@@ -69,4 +69,10 @@ class FaceMatcherTest {
     @Test fun thePersonToStringNeverShowsTheNameOrNumbers() {
         assertTrue(!asha.toString().contains("Asha") && !asha.toString().contains("1.0"))
     }
+
+    @Test fun theMatchCarriesTheBoxOfTheFaceThatWasNamed() {
+        val near = FaceResult(FaceBox(10f, 20f, 60f, 60f, 0.9f, FloatArray(10)), vec(25.0)); val best = FaceResult(FaceBox(200f, 40f, 80f, 90f, 0.9f, FloatArray(10)), vec(5.0))
+        val m = FaceMatcher.match(listOf(near, best), listOf(asha)).single()
+        assertEquals(200f, m.box.x, 0f); assertEquals(90f, m.box.h, 0f)
+    }
 }

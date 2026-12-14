@@ -107,4 +107,11 @@ class PeopleScreenTest {
         compose.setContent { PcTheme { PeopleScreen(PeopleUiState(report = DetailsReport(1, 0, 0, 0, 0, 0)), {}, {}, {}, {}, {}) } }
         compose.onNodeWithTag("people_report").assertTextContains("Enrolled 1.")
     }
+
+    @Test fun tappingAPersonOpensTheirPhotos() {
+        var opened: String? = null
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null), PersonRow("p2", "Ravi", null))), {}, {}, {}, {}, {}, null, { opened = it }) } }
+        compose.onNodeWithTag("person_open_1").performClick()
+        assertEquals("p2", opened)
+    }
 }

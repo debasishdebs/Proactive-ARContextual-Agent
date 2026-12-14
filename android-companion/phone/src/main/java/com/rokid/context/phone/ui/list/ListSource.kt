@@ -19,7 +19,12 @@ data class ListItem(
     val trailingText: String? = null,
     /** Non-null shows an on/off switch (tap the row to flip it); greyed out when the row has no action. */
     val toggle: Boolean? = null,
+    /** A photo thumbnail instead of the icon chip, with an optional box (a person's face) drawn over it. */
+    val photo: ListPhoto? = null,
 )
+
+/** The photo of a row: its stored [path] (read through the app's own frame reader, so an encrypted photo is unsealed) and the [box] to draw (fractions of the photo). */
+class ListPhoto(val path: String?, val box: com.rokid.context.core.ui.components.BoxFraction? = null)
 
 /** Generic row state; each source names it (e.g. Done = "Downloaded" or "Granted"). */
 enum class ItemStatus { None, Done, InProgress, ActionNeeded }

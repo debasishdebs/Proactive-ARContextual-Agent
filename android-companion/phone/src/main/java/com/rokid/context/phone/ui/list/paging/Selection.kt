@@ -15,7 +15,7 @@ import java.time.ZoneId
  */
 object SelectionKinds {
     fun familyOf(kind: ListKind): Family? = when (kind) {
-        ListKind.FRAMES -> Family.PHOTO
+        ListKind.FRAMES, ListKind.PERSON_PHOTOS -> Family.PHOTO
         ListKind.MEMORIES, ListKind.MOMENTS -> Family.MEMORY
         ListKind.MARKS -> Family.MARK
         ListKind.ANSWERS, ListKind.NUDGES, ListKind.SCENES -> null

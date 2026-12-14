@@ -7,7 +7,7 @@ package com.rokid.context.ai.detect
  */
 object FaceMatcher {
     /** [faceIndex] is the face's position in the list given to [match]. */
-    class Match(val faceIndex: Int, val person: EnrolledPerson, val tier: FaceThresholds.Tier, val score: Float)
+    class Match(val faceIndex: Int, val person: EnrolledPerson, val tier: FaceThresholds.Tier, val score: Float, val box: FaceBox)
 
     fun match(faces: List<FaceResult>, people: List<EnrolledPerson>): List<Match> {
         if (people.isEmpty()) return emptyList()
@@ -22,7 +22,7 @@ object FaceMatcher {
             val tier = FaceThresholds.tier(score, second, f.box.w.toInt(), kind)
             if (tier == FaceThresholds.Tier.UNKNOWN) return@forEachIndexed
             val cur = best[p.id]
-            if (cur == null || score > cur.score) best[p.id] = Match(i, p, tier, score)
+            if (cur == null || score > cur.score) best[p.id] = Match(i, p, tier, score, f.box)
         }
         return best.values.sortedBy { it.faceIndex }
     }
