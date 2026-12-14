@@ -42,6 +42,8 @@ data class PhotoHit(
     val captionMemoryId: String?,
     val captionText: String?,
     val clusterId: String?,
+    /** The photo space that produced the score (null = unknown, e.g. a caption hit): the attach rule follows it, not the model that is active when the hits are filtered. */
+    val spaceId: String? = null,
 )
 
 data class RecallResult(val image: List<PhotoHit>, val captions: List<PhotoHit>, val imageState: ImageSearchState, val scanned: Int, val truncated: Boolean, val captionState: CaptionSearchState = CaptionSearchState.RAN)
@@ -68,14 +70,15 @@ class PhotoRecall(
         var imageIds = emptyList<Pair<String, Double>>()
         var scanned = 0
         var truncated = false
+        var imageSpace: String? = null
         if (imageK > 0) {
             val scan = imageScan(query, imageK, budgetMs, t0, notAfterMs, queryVector, notBeforeMs, queryVectorSpace)
-            state = scan.state; imageIds = scan.hits; scanned = scan.scanned; truncated = scan.truncated
+            state = scan.state; imageIds = scan.hits; scanned = scan.scanned; truncated = scan.truncated; imageSpace = scan.spaceId
         }
         val imageSet = imageIds.map { it.first }.toSet()
         var captionState = CaptionSearchState.RAN
         val captionHits = if (captionK > 0) captionScores(query, imageSet, notAfterMs) ?: run { captionState = CaptionSearchState.FAILED; emptyList() } else emptyList()
-        val image = enrich(imageIds, PhotoSource.IMAGE, notAfterMs)
+        val image = enrich(imageIds, PhotoSource.IMAGE, notAfterMs, imageSpace)
         val cap = enrich(captionHits, PhotoSource.CAPTION, notAfterMs).take(captionK) // cut AFTER frames without frame_meta are dropped
         PcLog.i("PcRecall", "img=${image.size} cap=${cap.size} scanned=$scanned ms=${clock() - t0} state=$state")
         return RecallResult(image, cap, state, scanned, truncated, captionState)
@@ -87,7 +90,7 @@ class PhotoRecall(
      */
     suspend fun reenrich(r: RecallResult): RecallResult = try {
         RecallResult(
-            enrich(r.image.map { it.frameId to it.score }, PhotoSource.IMAGE),
+            enrich(r.image.map { it.frameId to it.score }, PhotoSource.IMAGE, spaceId = r.image.firstOrNull()?.spaceId),
             enrich(r.captions.map { it.frameId to it.score }, PhotoSource.CAPTION),
             r.imageState, r.scanned, r.truncated, r.captionState,
         )
@@ -95,7 +98,7 @@ class PhotoRecall(
 
     private suspend fun isSuspended(): Boolean = try { suspended() } catch (c: CancellationException) { throw c } catch (_: Exception) { false }
 
-    private class ImageScanOutcome(val state: ImageSearchState, val hits: List<Pair<String, Double>>, val scanned: Int, val truncated: Boolean)
+    private class ImageScanOutcome(val state: ImageSearchState, val hits: List<Pair<String, Double>>, val scanned: Int, val truncated: Boolean, val spaceId: String? = null)
 
     private suspend fun imageScan(query: String, k: Int, budgetMs: Long, startMs: Long, notAfterMs: Long?, queryVector: FloatArray? = null, notBeforeMs: Long? = null, queryVectorSpace: String? = null): ImageScanOutcome {
         fun failed() = ImageScanOutcome(ImageSearchState.FAILED, emptyList(), 0, false)
@@ -123,7 +126,7 @@ class PhotoRecall(
                 ImageScan.topK(q, k, { before -> (if (notBeforeMs != null) db.frameVectorDao().pageDescBetween(target.spaceId, before, ImageScan.PAGE, notBeforeMs, notAfterMs ?: Long.MAX_VALUE) else if (notAfterMs == null) db.frameVectorDao().pageDesc(target.spaceId, before, ImageScan.PAGE) else db.frameVectorDao().pageDescNotAfter(target.spaceId, before, ImageScan.PAGE, notAfterMs)).map { it.rowid to (it.frameId to it.blob) } }, clock, budgetMs = remaining)
             }
             if (isSuspended()) rebuilding()
-            else ImageScanOutcome(if (r.timedOut) ImageSearchState.TIMED_OUT else ImageSearchState.RAN, r.hits, r.scanned, r.truncated)
+            else ImageScanOutcome(if (r.timedOut) ImageSearchState.TIMED_OUT else ImageSearchState.RAN, r.hits, r.scanned, r.truncated, target.spaceId)
         } catch (c: CancellationException) { throw c } catch (_: Exception) { failed() }
     }
 
@@ -135,7 +138,7 @@ class PhotoRecall(
         return best.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).map { it.key to it.value }
     }
 
-    private suspend fun enrich(hits: List<Pair<String, Double>>, source: PhotoSource, notAfterMs: Long? = null): List<PhotoHit> {
+    private suspend fun enrich(hits: List<Pair<String, Double>>, source: PhotoSource, notAfterMs: Long? = null, spaceId: String? = null): List<PhotoHit> {
         if (hits.isEmpty()) return emptyList()
         val ids = hits.map { it.first }.distinct()
         val metas = ids.chunked(CHUNK).flatMap { db.frameMetaDao().byIds(it) }.associateBy { it.frameId }
@@ -147,7 +150,7 @@ class PhotoRecall(
             val frame = frames[id]
             val cap = caps[id]
             PhotoHit(id, source, score, ts = frame?.ts ?: meta.capturedAtMs, receivedAt = meta.createdAt, photoStored = frame != null,
-                described = id in described, captionMemoryId = cap?.memoryId, captionText = cap?.text, clusterId = meta.clusterId)
+                described = id in described, captionMemoryId = cap?.memoryId, captionText = cap?.text, clusterId = meta.clusterId, spaceId = spaceId)
         }
     }
 

@@ -56,10 +56,13 @@ object AskPhotoPolicy {
         enabled && pipelineOn && !quietNow && answerHasVision
 
     /** The floor (non-finite scores are dropped first): best first, at or above [MIN_SCORE], within [MARGIN] of the top, at most [MAX_PHOTOS]. */
-    fun select(hits: List<PhotoHit>, siglipActive: Boolean = false): List<PhotoHit> {
-        val (minScore, margin) = attachRule(siglipActive)
-        val sorted = hits.filter { it.score.isFinite() }.sortedByDescending { it.score }
-        val top = sorted.firstOrNull()?.score ?: return emptyList()
-        return sorted.filter { it.score >= minScore && it.score >= top - margin }.take(MAX_PHOTOS)
-    }
+    fun select(hits: List<PhotoHit>, siglipActive: Boolean = false): List<PhotoHit> =
+        hits.filter { it.score.isFinite() }.sortedByDescending { it.score }
+            // each hit is judged by the space that PRODUCED its score (a model switched mid-Ask must not apply SigLIP's low floor to a Nomic score); a hit of unknown space follows the active model
+            .groupBy { it.spaceId?.let(::isSiglipSpace) ?: siglipActive }
+            .flatMap { (siglip, group) -> val (minScore, margin) = attachRule(siglip); val top = group.first().score; group.filter { it.score >= minScore && it.score >= top - margin } }
+            .sortedByDescending { it.score }.take(MAX_PHOTOS)
+
+    /** SigLIP 2 vectors are stored under the tower's fingerprint, which starts `siglip`; Nomic's space ids do not. */
+    fun isSiglipSpace(spaceId: String): Boolean = spaceId.startsWith("siglip")
 }

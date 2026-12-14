@@ -9,6 +9,13 @@ import org.junit.Test
 class AskPhotoPolicyTest {
     private fun hit(id: String, score: Double) = PhotoHit(id, PhotoSource.IMAGE, score, 1L, 1L, true, false, null, null, null)
 
+    @Test fun aHitIsJudgedByTheSpaceThatProducedItNotByTheModelActiveNow() {
+        val nomicHit = hit("n", 0.15).copy(spaceId = "space_nomic")
+        assertEquals("a Nomic score of 0.15 fails Nomic's 0.22 even when SigLIP is active by the time the hits are filtered", emptyList<String>(), AskPhotoPolicy.select(listOf(nomicHit), siglipActive = true).map { it.frameId })
+        val sigHit = hit("s", 0.15).copy(spaceId = "siglip2-b16-224@x|d=768")
+        assertEquals(listOf("s"), AskPhotoPolicy.select(listOf(sigHit), siglipActive = false).map { it.frameId })
+    }
+
     @Test fun theSameHitsGiveDifferentSelectionsUnderTheTwoSpaces() {
         val hits = listOf(hit("a", 0.12), hit("b", 0.105), hit("c", 0.09))
         assertEquals("SigLIP: min 0.10, margin 0.02: a and b", listOf("a", "b"), AskPhotoPolicy.select(hits, siglipActive = true).map { it.frameId })
