@@ -15,9 +15,20 @@ import java.io.IOException
  * Only `faces/` entries are touched (My details entries are not). Nothing here logs a name or a number.
  */
 class SecureFaceVault(private val store: SecureStore) : FaceVault {
+    /** The decoded people, kept for [CACHE_MS]: the detection backfill asks for them for every photo, and each read is a Keystore decryption of three entries per person (about 70 for 24 people). Any change made through this vault drops it; the version guard keeps a read that raced a change from being cached. */
+    @Volatile private var cached: List<EnrolledPerson>? = null
+    @Volatile private var cachedAt = 0L
+    private val version = java.util.concurrent.atomic.AtomicLong()
+    private fun drop() { version.incrementAndGet(); cached = null }
+
     override suspend fun people(): List<EnrolledPerson> {
+        val hit = cached
+        if (hit != null && android.os.SystemClock.elapsedRealtime() - cachedAt < CACHE_MS) return hit
+        val v = version.get()
         val ids = runCatching { store.names(PREFIX) }.getOrDefault(emptyList()).filter { it.endsWith(META) }.map { it.removePrefix(PREFIX).removeSuffix(META) }.filter { ID.matches(it) }
-        return ids.mapNotNull { id -> runCatching { read(id) }.getOrNull() }
+        val read = ids.mapNotNull { id -> runCatching { read(id) }.getOrNull() }
+        if (version.get() == v) { cached = read; cachedAt = android.os.SystemClock.elapsedRealtime() }
+        return read
     }
 
     private suspend fun read(id: String): EnrolledPerson? {
@@ -31,6 +42,7 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
     override suspend fun save(person: EnrolledPerson) {
         if (!ID.matches(person.id) || person.templates.isEmpty()) throw IOException("bad person")
         val base = "$PREFIX${person.id}"
+        drop()
         try {
             store.delete(base + TEMPLATES)      // an older version of this person is invisible from here until the new templates are written
             store.put(base + META, JSONObject().put("name", person.name).apply { person.relation?.takeIf { it.isNotBlank() }?.let { put("relation", it) } }.toString().toByteArray(Charsets.UTF_8))
@@ -40,12 +52,12 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
         } catch (e: Exception) {
             runCatching { removeEntries(person.id) }
             throw if (e is IOException) e else IOException("not stored", e)
-        }
+        } finally { drop() }
     }
 
-    override suspend fun remove(personId: String) { if (ID.matches(personId)) removeEntries(personId) }
+    override suspend fun remove(personId: String) { drop(); try { if (ID.matches(personId)) removeEntries(personId) } finally { drop() } }
 
-    override suspend fun wipe() { store.names(PREFIX).forEach { store.delete(it) } }
+    override suspend fun wipe() { drop(); try { store.names(PREFIX).forEach { store.delete(it) } } finally { drop() } }
 
     private suspend fun removeEntries(id: String) { for (s in listOf(TEMPLATES, META, THUMB)) store.delete("$PREFIX$id$s") }
 
@@ -63,7 +75,7 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
 
     private companion object {
         const val PREFIX = "faces/"; const val META = "/meta"; const val TEMPLATES = "/templates"; const val THUMB = "/thumb"
-        const val MAX_TEMPLATES = 16; const val MAX_DIM = 512
+        const val MAX_TEMPLATES = 16; const val MAX_DIM = 512; const val CACHE_MS = 5 * 60_000L
         /** Ids are made by the app (a UUID); anything else is refused so an id can never carry a path. */
         val ID = Regex("[A-Za-z0-9-]{1,64}")
     }

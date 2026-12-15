@@ -95,7 +95,7 @@ class SecureFaceVaultTest {
     @Test fun aRelationRoundTripsAndAnEntryFromBeforeRelationsReadsAsNull() = runBlocking {
         vault.save(person("p-1").withRelation("sister")); assertEquals("sister", vault.people().single().relation)
         mem.put("faces/p-1/meta", """{"name":"Asha"}""".toByteArray())   // the shape written before v1.16
-        assertNull(vault.people().single().relation)
+        assertNull("read through a new vault: the first one still holds its copy", SecureFaceVault(mem).people().single().relation)
         vault.save(person("p-1").withRelation("   ")); assertNull("blank is not stored", vault.people().single().relation)
     }
 
@@ -117,4 +117,16 @@ class SecureFaceVaultTest {
     }
 
     private fun indexOf(h: ByteArray, n: ByteArray): Int { outer@ for (i in 0..h.size - n.size) { for (j in n.indices) if (h[i + j] != n[j]) continue@outer; return i }; return -1 }
+
+    @Test fun peopleAreReadOnceAndEveryChangeDropsTheCopy() = runBlocking {
+        val counting = object : SecureStore by mem { var gets = 0; override suspend fun get(name: String): ByteArray? { gets++; return mem.get(name) } }
+        val v = SecureFaceVault(counting)
+        v.save(person()); assertEquals(1, v.people().size)
+        val reads = counting.gets
+        repeat(3) { v.people() }
+        assertEquals("further calls come from the copy: no decryption", reads, counting.gets)
+        v.save(person(name = "Asha K")); assertEquals("a save shows at once", "Asha K", v.people().single().name)
+        v.remove("p-1"); assertTrue("a removal shows at once", v.people().isEmpty())
+        v.save(person()); assertEquals(1, v.people().size); v.wipe(); assertTrue("a wipe shows at once", v.people().isEmpty())
+    }
 }

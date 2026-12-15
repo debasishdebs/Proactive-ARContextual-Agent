@@ -27,10 +27,11 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         // naming needs the switch, the recogniser file AND at least one enrolled person; the people are read once per run (the scan signature changes when they change)
         val vault = FaceVaults.get()
         val naming = scan.naming
+        val ownedNow = OwnedVehiclesStore(app).all()
         val pipeline = DetectionPipeline(
             detect = { rgb, w, h -> if (vehicleOn) DetectionEngines.vehicle(app).detect(rgb, w, h) else emptyList() },
             ocr = { rgb, w, h -> if (ocrOn) DetectionEngines.ocr(app).read(rgb, w, h) else emptyList() },
-            owned = { OwnedVehiclesStore(app).all() },
+            owned = { ownedNow },     // read once per run: a change of plates changes the scan signature and restarts the scan
             faces = { rgb, w, h -> if (faceOn) DetectionEngines.face(app).faces(rgb, w, h).map { it.box } else emptyList() },
             people = { vault.people() }, nameFaces = { FaceNames.enabled(app) && naming },     // asked for every photo: turning the switch off stops naming at once
             faceTemplates = { rgb, w, h -> DetectionEngines.face(app).faces(rgb, w, h, withEmbeddings = true) },
