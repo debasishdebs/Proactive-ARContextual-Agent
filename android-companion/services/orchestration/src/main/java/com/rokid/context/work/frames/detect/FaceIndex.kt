@@ -44,12 +44,20 @@ class FaceIndex(
     private val marker: (present: Boolean) -> Unit = {},
     /** Whether naming is in force RIGHT NOW (switch on, recogniser present, someone enrolled), read fresh inside [put] and [flush]: a run that started earlier cannot keep storing after the last person was removed or the switch went off. */
     private val naming: suspend () -> NamingState = { NamingState.ON },
+    /** A durable "a wipe did not finish" flag (production: prefs): read once at start, written when it changes. */
+    private val wipeFlagLoad: () -> Boolean = { false },
+    private val wipeFlagSave: (Boolean) -> Unit = {},
 ) {
     private val lock = Mutex()
     private val loaded = HashMap<Int, MutableMap<String, IndexedPhoto>>()
     private val dirty = HashSet<Int>()
     private val pending = HashSet<String>()
     private var pendingLoaded = false
+    /** True from the start of a wipe until it is confirmed complete: nothing is read or stored meanwhile (a surviving bucket must never be served again), and every flush retries the wipe. */
+    @Volatile private var wipeUnfinished = wipeFlagLoad()
+    private fun setWipeUnfinished(on: Boolean) { wipeUnfinished = on; runCatching { wipeFlagSave(on) } }
+    /** Whether a wipe is still owed (fingerprints may remain on disk). */
+    fun wipeOwed(): Boolean = wipeUnfinished
 
     private fun bucket(frameId: String) = (frameId.hashCode() and 0x7fffffff) % BUCKETS
 
@@ -78,10 +86,11 @@ class FaceIndex(
         try { if (pending.isEmpty()) store.delete(PENDING) else store.put(PENDING, pending.joinToString("\n").toByteArray(Charsets.UTF_8)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
     }
 
-    suspend fun get(frameId: String): IndexedPhoto? = lock.withLock { ensurePending(); if (frameId in pending) null else load(bucket(frameId))?.get(frameId) }
+    suspend fun get(frameId: String): IndexedPhoto? = lock.withLock { if (wipeUnfinished) return@withLock null; ensurePending(); if (frameId in pending) null else load(bucket(frameId))?.get(frameId) }
 
     /** Keeps [photo] for [frameId] in memory until [flush]. Refused (false) when the fence says the photo was forgotten, gone or Delete all ran since [generation] was captured, when a Forget of it is still pending, when its bucket cannot be read, or when there is nothing usable to keep. */
     suspend fun put(frameId: String, photo: IndexedPhoto, generation: Long): Boolean = lock.withLock {
+        if (wipeUnfinished) return@withLock false
         ensurePending()
         if (!pendingLoaded || frameId in pending || photo.faces.isEmpty() || photo.faces.size > MAX_FACES || photo.faces.any { it.embedding.isEmpty() || it.embedding.size > MAX_DIM } || naming() != NamingState.ON || !fence(frameId, generation)) return@withLock false
         val n = bucket(frameId); val b = load(n) ?: return@withLock false
@@ -90,6 +99,7 @@ class FaceIndex(
 
     /** Writes the buckets that changed (and retries any Forget that could not be applied). A bucket that cannot be stored stays dirty and is tried again next time. */
     suspend fun flush() = lock.withLock {
+        if (wipeUnfinished) { wipeLocked(); return@withLock }     // a wipe that did not finish is retried before anything else
         when (naming()) {
             NamingState.OFF -> { wipeLocked(); return@withLock }     // naming went out of force since the puts: nothing is written, whatever is stored goes
             NamingState.UNKNOWN -> return@withLock                   // the roster is unreadable for now: keep the dirty buckets for a later flush, wipe nothing
@@ -131,17 +141,27 @@ class FaceIndex(
     /** Delete all, or naming no longer in force: the memory copy and every stored bucket (the names are deleted directly, so a failing Keystore cannot leave one listed-but-unseen). */
     suspend fun wipe() = lock.withLock { wipeLocked() }
 
-    /** Deletes every stored bucket and the pending entry, each on its own (one failing file stops nothing); the "something is stored" marker is cleared ONLY when nothing is left on disk, so the next run retries. */
+    /**
+     * Deletes every stored bucket, each on its own (one failing file stops nothing); the pending-Forget list goes LAST and only when every bucket is confirmed gone (it is the only record of photos whose fingerprints must not be served).
+     * The durable flag [wipeUnfinished] is set first and cleared only when nothing is left on disk, and the "something is stored" marker stays on until then, so the next run retries.
+     */
     private suspend fun wipeLocked() {
-        loaded.clear(); dirty.clear(); pending.clear(); pendingLoaded = true
+        setWipeUnfinished(true)
+        loaded.clear(); dirty.clear()
         var failed = false
         suspend fun drop(name: String) { try { store.delete(name) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed = true } }
+        suspend fun buckets(): List<String>? = try { store.names(PREFIX).filter { it != PENDING } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
         for (n in 0 until BUCKETS) drop("$PREFIX$n")
-        drop(PENDING)
-        val left = try { store.names(PREFIX) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed = true; emptyList() }
-        left.forEach { drop(it) }
-        val remaining = try { store.names(PREFIX).isNotEmpty() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
-        marker(failed || remaining)
+        (buckets() ?: run { failed = true; emptyList() }).forEach { drop(it) }
+        val remaining = buckets()
+        if (!failed && remaining != null && remaining.isEmpty()) {
+            drop(PENDING)
+            val pendingLeft = try { store.names(PREFIX).isNotEmpty() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
+            if (!failed && !pendingLeft) { pending.clear(); pendingLoaded = true; setWipeUnfinished(false); marker(false); return }
+        }
+        pendingLoaded = false     // the pending list on disk is still the truth: read it again
+        pending.clear()
+        marker(true)
     }
 
     /** The entries still on disk after [wipe] (a test reads it; Delete all counts a leftover). */
@@ -204,9 +224,12 @@ class FaceIndex(
 object FaceIndexes {
     @Volatile private var index: FaceIndex? = null
     private const val KEY = "index_present"
+    private const val WIPE_KEY = "index_wipe_owed"
     fun get(context: Context): FaceIndex = index ?: synchronized(this) {
         val app = context.applicationContext
-        index ?: FaceIndex(KeystoreSecureStore(app), fence(app), naming = { namingState(app) }, marker = { on -> runCatching { app.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply() } }).also { index = it }
+        index ?: FaceIndex(KeystoreSecureStore(app), fence(app), naming = { namingState(app) }, marker = { on -> runCatching { app.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply() } },
+            wipeFlagLoad = { runCatching { app.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).getBoolean(WIPE_KEY, false) }.getOrDefault(true) },
+            wipeFlagSave = { on -> app.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean(WIPE_KEY, on).commit() }).also { index = it }
     }
 
     /** Naming in force now: the switch, the recogniser file and at least one person. The vault caches a clean roster (no Keystore read per photo); an unreadable one is UNKNOWN, never "nobody". */
@@ -224,6 +247,9 @@ object FaceIndexes {
 
     /** The index exists only while naming is in force (policy v1.20): wipes it when the switch goes off, the recogniser is gone or the roster is DEFINITELY empty (an unreadable roster wipes nothing). */
     suspend fun wipeIfNotNaming(context: Context) { if (mayExist(context) && namingState(context.applicationContext) == NamingState.OFF) get(context).wipe() }
+
+    /** True while a wipe did not finish: fingerprints may still be on disk (a cheap prefs read). */
+    fun wipeOwed(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).getBoolean(WIPE_KEY, false) }.getOrDefault(true)
 
     /** The Delete all and Forget fence through the provenance gate (the one place that compares the wipe generation and checks the photo is still there and not forgotten). */
     fun fence(context: Context): suspend (String, Long) -> Boolean = { frameId, g ->

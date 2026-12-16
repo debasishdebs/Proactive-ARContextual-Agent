@@ -25,6 +25,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         // an unreadable roster (scan.rosterKnown false) only holds back the names pass, the fingerprints and any wipe: every scan below still runs
         // v1.20 policy: the face index exists only while naming is in force; whatever is left (switch off, last person removed) goes
         runCatching { FaceIndexes.wipeIfNotNaming(app) }
+        if (FaceIndexes.wipeOwed(app)) runCatching { FaceIndexes.get(app).flush() }     // a wipe that did not finish is retried at every run, whatever naming says now
         val vehicleOn = scan.vehicleOn; val ocrOn = scan.ocrOn; val faceOn = scan.faceOn
         if (!OnDeviceModels.enabled(app) || (!vehicleOn && !ocrOn && !faceOn)) return Result.success()
         // v1.20: the main scan no longer depends on the people. With "Recognise people by name" on and the recogniser present it also stores each face's fingerprint in the face index (faceIndexOn); the names pass below does the naming.
@@ -98,16 +99,21 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         db: com.rokid.context.memory.db.ContextDatabase, index: FaceIndex, allowed: () -> Boolean, budgetMs: Long,
     ): DetectionDrain.Outcome? {
         val vault = FaceVaults.get()
-        runCatching { FaceNames.retryPendingSweeps(app, vault) }     // a reference change whose old notes could not all be deleted: finish that first (it also restarts this pass)
+        val started = android.os.SystemClock.elapsedRealtime(); val deadline = started + budgetMs     // the deadline comes FIRST: housekeeping below spends from this budget
+        // a reference change whose old notes could not all be deleted is finished first (it also restarts this pass); both jobs share a bounded part of the budget
+        kotlinx.coroutines.withTimeoutOrNull(DetectionDrain.housekeepingShareMs(budgetMs)) {
+            runCatching { FaceNames.retryPendingSweeps(app, vault) }
+            runCatching { index.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() } }     // photos forgotten while the index was not listening
+        }
         val prefs = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
         val times = StageTimes()
-        index.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() }     // photos forgotten while the index was not listening
+        val left = deadline - android.os.SystemClock.elapsedRealtime()
+        if (left <= 0) return null
         val capped: suspend (Long, Int) -> List<Pair<Long, com.rokid.context.memory.db.FrameEntity>> = { after, n ->
             val cap = DetectionScan.namesCap(prefs, mainSignature)
             if (after >= cap) emptyList() else frames(after, n).filter { it.first <= cap }
         }
         val dummy = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() })     // never asked: the analyser below replaces the pipeline
-        val deadline = android.os.SystemClock.elapsedRealtime() + budgetMs
         val runner = DetectionRunner(app, capped, ::decode, dummy, { allowed() && FaceNames.enabled(app) }, PrefsCursor(app, NAMES), scan.namesSignature,
             done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
             idAt = { row -> db.frameDao().idAt(row) },
@@ -115,7 +121,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             namingOn = { FaceNames.enabled(app) },
             times = times, timeUp = { android.os.SystemClock.elapsedRealtime() >= deadline },
             analyse = FaceNamesPass.analyser(index, { FaceNamesPass.peopleOrRefuse(vault) }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times, active = { FaceNames.enabled(app) }))
-        val o = DetectionDrain({ n -> try { runner.runOnce(n) } finally { index.flush() } }, android.os.SystemClock::elapsedRealtime, budgetMs = budgetMs, batch = NAMES_BATCH, stopped = { isStopped }).drain()
+        val o = DetectionDrain({ n -> try { runner.runOnce(n) } finally { index.flush() } }, android.os.SystemClock::elapsedRealtime, budgetMs = left, batch = NAMES_BATCH, stopped = { isStopped }).drain()
         val n = o.processed; val saved = o.tagged; val analysed = o.analysed; val state = o.last.name; val stageMs = o.times.logText()
         PcLog.i(TAG, "names run processed=$n tagged=$saved analysed=$analysed stop=$state $stageMs")
         return o

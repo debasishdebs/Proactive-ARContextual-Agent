@@ -99,10 +99,11 @@ class DetectionRunner(
                         var namingSkipped = false
                         for ((personId, named) in a.names.groupBy({ it.personId }, { it.tag })) {
                             if (!namingOn()) { namingSkipped = true; break }
+                            if (a.epochs[personId]?.let { it != FaceNames.epoch(personId) } == true) { namingSkipped = true; break }     // the templates changed while this photo waited: it is matched again, never named with the old ones
                             if (!personPresent(personId)) { if (FaceNames.isRemoving(personId)) { namingSkipped = true; break } else continue }   // being removed or re-referenced: the photo is NOT passed (the same roster names it afterwards); a person missing from the roster is passed
                             if (!namingOn()) { namingSkipped = true; break }   // switched off while personPresent() was suspended
                             val source = DetectionTagWriter.faceNameSource(personId)
-                            tagged += times.time(StageTimes.Stage.WRITE) { FaceNames.nameWrite { DetectionTagWriter.write(context, f.id, source, named, generation, model = "yunet+sface", gate = { personPresent(personId) && namingOn() }) } }
+                            tagged += times.time(StageTimes.Stage.WRITE) { FaceNames.nameWrite { DetectionTagWriter.write(context, f.id, source, named, generation, model = "yunet+sface", gate = { personPresent(personId) && namingOn() && a.epochs[personId]?.let { it == FaceNames.epoch(personId) } != false }) } }
                             // a note written before boxes existed gets its box added IN PLACE (same row); a refused store keeps the frame for the next run
                             val box = named.firstNotNullOfOrNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("box:") } }
                             if (FaceNames.isRemoving(personId)) { namingSkipped = true; break }     // marked while this photo was being written: the gate may have refused the note, so the photo is not passed

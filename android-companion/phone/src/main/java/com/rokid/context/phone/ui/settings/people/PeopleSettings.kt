@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
 class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?, val relation: String? = null, /** How many reference photos (templates) the person has. */ val references: Int = 1, /** Old notes of this person still wait for a sweep after a reference change. */ val sweepPending: Boolean = false)
 
 /** What the outcome of the last add or remove was (shown once, in words). */
-enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED, REFERENCES_FULL, REFERENCES_PARTLY, NOTES_CLEARED, NOT_CHECKED }
+enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED, REFERENCES_FULL, REFERENCES_PARTLY, NOTES_CLEARED, NOT_CHECKED, REMOVED_PARTLY }
 
 /** What adding reference photos did: [added] photos gave a usable face and were kept, [skipped] did not (no face, too small, unreadable, or over the person's limit). */
 data class ReferenceReport(val name: String, val added: Int, val skipped: Int)
@@ -117,6 +117,7 @@ object PeopleModel {
         PeopleMessage.MODELS_UNAVAILABLE -> "The face models are not ready: turn on \"Use on-device models\" and download them first."
         PeopleMessage.FAILED -> "That did not work. Try again."
         PeopleMessage.REFERENCES_PARTLY -> "Photos added. Some older notes could not be cleared yet: they will be cleared on the next run, or tap Clear old notes."
+        PeopleMessage.REMOVED_PARTLY -> "Removed, with every note that named them. Some stored face data could not be deleted yet: it will be retried."
         PeopleMessage.NOT_CHECKED -> "Could not check right now. Try again in a moment."
         PeopleMessage.NOTES_CLEARED -> "Old notes cleared. Earlier photos are checked again over the next while."
         PeopleMessage.REFERENCES_FULL -> "This person already has ${FaceEnrolment.MAX_TEMPLATES} reference photos, the most that are kept."
@@ -172,7 +173,7 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
             val vault = FaceVaults.get()
             val person = vault.people().firstOrNull { it.id == personId } ?: return@launch reload()
             val ok = runCatching { FaceNames.removePerson(app, vault, person) }.getOrDefault(false)
-            reload(if (ok) PeopleMessage.REMOVED else PeopleMessage.FAILED)
+            reload(if (!ok) PeopleMessage.FAILED else if (com.rokid.context.work.frames.detect.FaceIndexes.wipeOwed(app)) PeopleMessage.REMOVED_PARTLY else PeopleMessage.REMOVED)
         }
     }
 
@@ -330,7 +331,7 @@ fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> 
                 TextFieldRow("Name", name, { name = it }, tag = "person_name", placeholder = "Asha")
                 PrimaryAction(PeopleModel.CHOOSE, { onChoosePhotos(name) }, tag = "person_add", enabled = !state.busy)
                 if (state.busy) NoticeText(PeopleModel.BUSY, tag = "people_busy")
-                state.message?.let { NoticeText(PeopleModel.message(it), error = it != PeopleMessage.ADDED && it != PeopleMessage.REMOVED && it != PeopleMessage.NOTES_CLEARED, tag = "people_message") }
+                state.message?.let { NoticeText(PeopleModel.message(it), error = it != PeopleMessage.ADDED && it != PeopleMessage.REMOVED && it != PeopleMessage.NOTES_CLEARED && it != PeopleMessage.REMOVED_PARTLY, tag = "people_message") }
             }
         }
     }

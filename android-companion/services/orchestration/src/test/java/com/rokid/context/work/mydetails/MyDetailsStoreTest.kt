@@ -117,4 +117,30 @@ class MyDetailsStoreTest {
             assertArrayEquals(byteArrayOf(1, 2, 3), real.photo("p1", 0))
         } finally { real.wipe() }
     }
+
+    // ---- a store whose deletes fail: every entry is tried, the failure is reported, a committed import stays committed ----
+    private class StuckStore(val inner: InMemorySecureStore, var stuck: (String) -> Boolean) : SecureStore by inner {
+        override suspend fun delete(name: String) { if (stuck(name) && name in inner.names("")) throw java.io.IOException("locked"); inner.delete(name) }
+    }
+
+    @Test fun wipeDetailsTriesEveryEntryAndReportsTheOneThatStayed() = runBlocking {
+        val s = StuckStore(mem, { it == "g1/numbers" }); val st = MyDetailsStore(ctx, s); st.import(pack()); mem.put("faces/p1/meta", byteArrayOf(1))
+        try { st.wipeDetails(); org.junit.Assert.fail("the failure must be reported") } catch (_: java.io.IOException) {}
+        assertEquals(listOf("faces/p1/meta", "g1/numbers"), mem.names("").sorted())
+    }
+
+    @Test fun clearTriesEveryPersonEntryAndRethrowsAfterwards() = runBlocking {
+        val s = StuckStore(mem, { it.endsWith("people/p1/photo-0") }); val st = MyDetailsStore(ctx, s); st.import(pack())
+        try { st.clear(DetailKind.PEOPLE); org.junit.Assert.fail() } catch (_: java.io.IOException) {}
+        assertEquals(listOf("g1/people/p1/photo-0"), mem.names("g1/people/"))
+    }
+
+    @Test fun anImportThatCommittedKeepsItsResultWhenOnlyTheOldCopyCannotBeRemovedAndTheCleanupIsRetried() = runBlocking {
+        val s = StuckStore(mem, { it.startsWith("g1/") }); val st = MyDetailsStore(ctx, s)
+        assertTrue(st.import(pack())); assertFalse(st.cleanupOwed())
+        assertTrue("committed", st.import(pack("2"))); assertTrue(st.cleanupOwed())
+        assertEquals(listOf(MyVehicle("Tata Nexon2", "car", "23BH4235A")), st.vehicles())
+        s.stuck = { false }; st.retryCleanup()
+        assertFalse(st.cleanupOwed()); assertTrue(mem.names().all { it == "current" || it.startsWith("g2/") })
+    }
 }

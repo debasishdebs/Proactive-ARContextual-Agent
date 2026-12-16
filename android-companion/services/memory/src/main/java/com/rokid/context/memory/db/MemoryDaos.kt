@@ -25,6 +25,8 @@ interface FrameDao {
     @Query("SELECT COUNT(*) FROM frame") suspend fun count(): Int
     /** Ask's keyword channel: the newest frames whose place label holds [lowerWord] (already lowercase; a plain substring, `_` and `%` are not wildcards). */
     @Query("SELECT * FROM frame WHERE placeLabel IS NOT NULL AND instr(lower(placeLabel), :lowerWord) > 0 ORDER BY ts DESC LIMIT :limit") suspend fun byPlaceWord(lowerWord: String, limit: Int): List<FrameEntity>
+    /** [byPlaceWord] for the frames taken in `[fromMs, toMs)`: the limit applies inside the window. */
+    @Query("SELECT * FROM frame WHERE placeLabel IS NOT NULL AND instr(lower(placeLabel), :lowerWord) > 0 AND ts >= :fromMs AND ts < :toMs ORDER BY ts DESC LIMIT :limit") suspend fun byPlaceWordInWindow(lowerWord: String, fromMs: Long, toMs: Long, limit: Int): List<FrameEntity>
     /** How many frames sit at or before insertion position [row]: the detection progress ("N of M photos analysed") reads the shared cursor's position through it. */
     @Query("SELECT COUNT(*) FROM frame WHERE rowid <= :row") suspend fun countUpToRow(row: Long): Int
 }
@@ -44,6 +46,13 @@ interface MemoryDao {
             "AND (m.createdAt < :beforeAt OR (m.createdAt = :beforeAt AND m.id < :beforeId)) ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit",
     )
     suspend fun tagged(type: String, token: String, beforeAt: Long, beforeId: String, limit: Int): List<MemoryEntity>
+
+    /** [tagged] for the photos taken in `[fromMs, toMs)` (the PHOTO's time, not the note's): the limit applies INSIDE the window, so newer matches cannot hide the ones of the asked date. */
+    @Query(
+        "SELECT m.* FROM memory m JOIN frame f ON f.id = m.frameId WHERE m.type = :type AND instr(' ' || m.tags || ' ', ' ' || :token || ' ') > 0 AND ${ProvenanceSql.LIVE_DERIVED} " +
+            "AND m.createdAt < :beforeAt AND f.ts >= :fromMs AND f.ts < :toMs ORDER BY f.ts DESC, m.id DESC LIMIT :limit",
+    )
+    suspend fun taggedInWindow(type: String, token: String, beforeAt: Long, fromMs: Long, toMs: Long, limit: Int): List<MemoryEntity>
 
     /** v1.6.3: the live memories (captions, detection tags) of the photos the image embedding matched, newest first. */
     @Query("SELECT m.* FROM memory m WHERE m.frameId IN (:frameIds) AND ${ProvenanceSql.LIVE_DERIVED} ORDER BY m.createdAt DESC, m.id DESC LIMIT :limit")

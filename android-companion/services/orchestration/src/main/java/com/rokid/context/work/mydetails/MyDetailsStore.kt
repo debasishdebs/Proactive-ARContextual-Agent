@@ -67,11 +67,12 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
             }
             store.put(CURRENT, next.toString().toByteArray()) // the swap
         } catch (e: kotlinx.coroutines.CancellationException) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { dropGeneration(next) }; throw e
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { runCatching { dropGeneration(next) } }; throw e     // a failing cleanup never replaces the cancellation
         } catch (_: Exception) {
-            dropGeneration(next); return@withLock false
+            runCatching { dropGeneration(next) }; return@withLock false
         }
-        dropOthers(next)
+        // the swap committed: a failure to remove the OLD copy does not undo it. It is remembered and retried ([retryCleanup]).
+        try { dropOthers(next); cleanupOwed = false } catch (e: kotlinx.coroutines.CancellationException) { cleanupOwed = true; throw e } catch (_: Exception) { cleanupOwed = true }
         true
     }
 
@@ -81,7 +82,7 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
         when (kind) {
             DetailKind.PEOPLE -> {
                 val mine = store.names("g$g/people/$id/")
-                mine.forEach { store.delete(it) }; mine.isNotEmpty()
+                deleteAll(mine); mine.isNotEmpty()
             }
             else -> {
                 val name = "g$g/${listName(kind)}"; val a = readArray(name); val i = id.toIntOrNull() ?: return@withLock false
@@ -95,14 +96,14 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
     /** Removes every entry of [kind]. */
     suspend fun clear(kind: DetailKind): Unit = lock.withLock {
         val g = gen()
-        if (kind == DetailKind.PEOPLE) store.names("g$g/people/").forEach { store.delete(it) } else store.delete("g$g/${listName(kind)}")
+        if (kind == DetailKind.PEOPLE) deleteAll(store.names("g$g/people/")) else store.delete("g$g/${listName(kind)}")
     }
 
     /** Deletes everything in the store, the generation pointer and any enrolled faces included (Delete all). */
     suspend fun wipe() = lock.withLock { store.wipe() }
 
     /** "Wipe my details": the pack's entries only. Enrolled faces (`faces/`) are kept: they have their own Remove in Settings > People, which also deletes the notes that name them. */
-    suspend fun wipeDetails() = lock.withLock { store.names("").filter { !it.startsWith("faces/") && !it.startsWith("faceindex/") }.forEach { store.delete(it) } }
+    suspend fun wipeDetails() = lock.withLock { deleteAll(store.names("").filter { !it.startsWith("faces/") && !it.startsWith("faceindex/") }) }
 
     private suspend fun gen(): Int = store.get(CURRENT)?.let { String(it).toIntOrNull() } ?: 0
 
@@ -119,13 +120,30 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
         (0 until a.length()).mapNotNull { runCatching { map(a.getJSONObject(it)) }.getOrNull() }
     }
 
-    private suspend fun dropGeneration(g: Int) = store.names("g$g/").forEach { store.delete(it) }
+    private suspend fun dropGeneration(g: Int) = deleteAll(store.names("g$g/"))
+
+    /** Deletes every name, each on its own (one that cannot be deleted stops nothing), then throws the first failure. Cancellation is never swallowed. */
+    private suspend fun deleteAll(names: List<String>) {
+        var failure: Exception? = null
+        for (n in names) try { store.delete(n) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { if (failure == null) failure = e }
+        failure?.let { throw it }
+    }
+
+    /** True when the last import committed but its old copy could not be removed yet. */
+    fun cleanupOwed(): Boolean = cleanupOwed
+
+    /** Retries the removal of an old copy a committed import left behind. Never throws (cancellation aside). */
+    suspend fun retryCleanup() = lock.withLock {
+        if (!cleanupOwed) return@withLock
+        try { dropOthers(gen()); cleanupOwed = false } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+    }
 
     /** Everything that is not the live generation (an old one after a swap, or a half-written one after a crash). */
-    private suspend fun dropOthers(live: Int) = store.names("g").filter { !it.startsWith("g$live/") }.forEach { store.delete(it) }
+    private suspend fun dropOthers(live: Int) = deleteAll(store.names("g").filter { !it.startsWith("g$live/") })
 
     private companion object {
         const val CURRENT = "current"
+        @Volatile var cleanupOwed = false
         const val VEHICLES = "vehicles"
         const val BLUETOOTH = "bluetooth"
         const val PLACES = "places"

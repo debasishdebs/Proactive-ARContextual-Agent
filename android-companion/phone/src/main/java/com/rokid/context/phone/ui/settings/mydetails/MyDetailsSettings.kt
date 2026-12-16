@@ -50,6 +50,8 @@ object MyDetailsModel {
     const val WIPE_TEXT = "This deletes every vehicle, person, photo, device, place and number kept here. Your memories are not touched."
     const val LOADING = "Loading…"
     const val WIPED = "My details were wiped."
+    const val NOT_REMOVED = "Some entries could not be removed. Try again."
+    const val OLD_COPY_KEPT = " The old copy could not be removed yet; it will be retried."
     const val NOTHING_TO_IMPORT = "Nothing was read from that file. Nothing was imported."
     const val NOT_STORED = "The pack is fine but could not be stored on this phone. Your earlier details are unchanged."
 
@@ -104,7 +106,7 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
     /** Cancels the control's own scope: the route calls it when the screen leaves. */
     fun close() { scope.cancel() }
 
-    override fun refresh() { scope.launch { flow.update { it.copy(counts = details.counts(), loading = false) } } }
+    override fun refresh() { scope.launch { runCatching { details.retryCleanup() }; flow.update { it.copy(counts = details.counts(), loading = false) } } }
 
     override fun importPack(open: () -> InputStream?) {
         scope.launch {
@@ -115,7 +117,7 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
                 bytes.size > MyDetailsPack.MAX_ZIP_BYTES -> MyDetailsModel.refusal(Refusal.TOO_BIG) to true
                 else -> when (val r = MyDetailsPack.parse(bytes)) {
                     is PackResult.Refused -> MyDetailsModel.refusal(r.reason) to true
-                    is PackResult.Ok -> if (details.import(r.pack)) MyDetailsModel.imported(details.counts()) to false else MyDetailsModel.NOT_STORED to true
+                    is PackResult.Ok -> if (details.import(r.pack)) (MyDetailsModel.imported(details.counts()) + (if (details.cleanupOwed()) MyDetailsModel.OLD_COPY_KEPT else "")) to false else MyDetailsModel.NOT_STORED to true
                 }
             }
             flow.update { it.copy(busy = false, message = msg.first, messageIsError = msg.second, counts = details.counts(), loading = false) }
@@ -129,9 +131,9 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
         return out.toByteArray()
     }
 
-    override fun remove(kind: DetailKind) { scope.launch { details.clear(kind); flow.update { it.copy(message = null, counts = details.counts()) } } }
+    override fun remove(kind: DetailKind) { scope.launch { val ok = try { details.clear(kind); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }; flow.update { it.copy(message = if (ok) null else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = details.counts()) } } }
 
-    override fun wipe() { scope.launch { details.wipeDetails(); flow.update { it.copy(message = MyDetailsModel.WIPED, messageIsError = false, counts = details.counts()) } } }
+    override fun wipe() { scope.launch { val ok = try { details.wipeDetails(); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }; flow.update { it.copy(message = if (ok) MyDetailsModel.WIPED else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = details.counts()) } } }
 
     init { refresh() }
 }

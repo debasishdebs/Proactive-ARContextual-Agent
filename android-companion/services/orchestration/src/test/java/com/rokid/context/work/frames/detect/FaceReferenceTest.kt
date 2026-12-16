@@ -189,7 +189,7 @@ class FaceReferenceTest {
     @Test fun aRemoveBetweenTheMetaCheckAndTheWriteLeavesNoOrphanedTemplates() = runBlocking {
         val inner = InMemorySecureStore(); lateinit var vault: SecureFaceVault; var armed = false
         val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
-            override suspend fun put(name: String, bytes: ByteArray) { if (armed && name.endsWith("/templates") && inner.names("faces/").any { it.endsWith("/meta") }) vault.remove("p1"); inner.put(name, bytes) }
+            override suspend fun put(name: String, bytes: ByteArray) { if (armed && name.endsWith("/templates") && inner.names("faces/").any { it.endsWith("/meta") }) for (n in inner.names("faces/")) inner.delete(n); inner.put(name, bytes) }
         }
         vault = SecureFaceVault(store); vault.save(asha); armed = true
         assertFalse(vault.setTemplates("p1", asha.templates + away))
@@ -214,14 +214,58 @@ class FaceReferenceTest {
         assertEquals("the orphaned templates are swept", emptyList<String>(), inner.names("faces/"))
     }
 
-    @Test fun aWriteBetweenTheRemovalsDeletesCannotLeaveAnOrphanedTemplatesEntry() = runBlocking {
-        val inner = InMemorySecureStore(); lateinit var vault: SecureFaceVault; var armed = false
+    @Test fun everyVaultChangeIsSerialisedSoARemoveCannotBeUndoneByAnEditThatReadTheOldPerson() = runBlocking {
+        val inner = InMemorySecureStore(); val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>(); var armed = false
         val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
-            override suspend fun delete(name: String) { inner.delete(name); if (armed && name.endsWith("/templates")) { armed = false; vault.setTemplates("p1", asha.templates + away) } }
+            override suspend fun put(name: String, bytes: ByteArray) { if (armed && name.endsWith("/templates")) { armed = false; entered.complete(Unit); release.await() }; inner.put(name, bytes) }
         }
-        vault = SecureFaceVault(store); vault.save(asha); armed = true
-        vault.remove("p1")
-        assertEquals(emptyList<String>(), inner.names("faces/"))
+        val vault = SecureFaceVault(store); vault.save(asha); armed = true
+        val edit = launch(Dispatchers.Default) { vault.setTemplates("p1", asha.templates + away) }
+        entered.await()                                                   // the edit read the person and is writing
+        val rel = launch(Dispatchers.Default) { vault.setRelation("p1", "mom") }
+        val rm = launch(Dispatchers.Default) { vault.remove("p1") }
+        kotlinx.coroutines.delay(100); release.complete(Unit); edit.join(); rel.join(); rm.join()
+        assertEquals("whatever the order, a person removed last stays removed", emptyList<String>(), inner.names("faces/")); assertEquals(0, vault.people().size)
+        vault.save(asha)
+        val rm2 = launch(Dispatchers.Default) { vault.wipe() }; val rel2 = launch(Dispatchers.Default) { vault.setRelation("p1", "x") }
+        rm2.join(); rel2.join(); vault.wipe(); assertEquals(emptyList<String>(), inner.names("faces/"))
+    }
+
+    // ---- an optional or unattributable failure never blocks naming for ever ----
+    @Test fun anUnreadableThumbnailIsJustNoThumbnail() = runBlocking {
+        val inner = InMemorySecureStore(); SecureFaceVault(inner).save(asha)
+        val flaky = SecureFaceVault(object : com.rokid.context.work.mydetails.SecureStore by inner { override suspend fun getChecked(name: String) = if (name.endsWith("/thumb")) com.rokid.context.work.mydetails.StoreRead.Unreadable else inner.getChecked(name) })
+        val p = flaky.people().single(); assertEquals("p1", p.id); assertEquals(null, p.thumbnail)
+    }
+
+    @Test fun anUnattributableHeaderFailureBlocksAtFirstThenStopsBlockingAReadableRosterButNeverMeansNobody() = runBlocking {
+        val inner = InMemorySecureStore(); SecureFaceVault(inner).save(asha)
+        var failures = 1
+        val store = object : com.rokid.context.work.mydetails.SecureStore by inner { override suspend fun listChecked(prefix: String) = com.rokid.context.work.mydetails.ListResult(inner.names(prefix), failures, 0) }
+        var now = 0L; val vault = SecureFaceVault(store, clock = { now })
+        assertEquals(com.rokid.context.work.mydetails.RosterRead.Unreadable, vault.peopleChecked())
+        now += 60_000; assertEquals(com.rokid.context.work.mydetails.RosterRead.Unreadable, vault.peopleChecked())
+        now += 60_000; assertEquals("three checks but under 30 minutes", com.rokid.context.work.mydetails.RosterRead.Unreadable, vault.peopleChecked())
+        now += 31 * 60_000; val r = vault.peopleChecked()
+        assertTrue("now the readable person is listed", r is com.rokid.context.work.mydetails.RosterRead.Roster && r.people.single().id == "p1")
+        inner.delete("faces/p1/meta"); now += 10 * 60_000
+        assertEquals("an empty readable roster is still not 'nobody' while the failure is there", com.rokid.context.work.mydetails.RosterRead.Unreadable, vault.peopleChecked())
+        failures = 0; now += 10 * 60_000
+        assertEquals("the failure went away: now it is definite", com.rokid.context.work.mydetails.RosterRead.Empty, vault.peopleChecked())
+    }
+
+    // ---- a folder that cannot be listed is a failure, not an empty store ----
+    @Test fun aFolderThatCannotBeListedIsNeverAnEmptyListing() = runBlocking {
+        val store = com.rokid.context.work.mydetails.KeystoreSecureStore(ctx, com.rokid.context.work.mydetails.InMemoryKeys())
+        assertEquals("no folder yet: nothing", emptyList<String>(), store.names("x"))
+        store.put("x/a", byteArrayOf(1))
+        val dir = java.io.File(ctx.filesDir, com.rokid.context.work.mydetails.KeystoreSecureStore.DIR)
+        assertTrue(dir.setReadable(false)); assertTrue(dir.setExecutable(false))
+        try {
+            if (dir.listFiles() == null) {     // the sandbox honours the permission change: the store must say it could not list
+                assertFalse(runCatching { store.names("x") }.isSuccess); assertFalse(runCatching { store.listChecked("x") }.isSuccess)
+            }
+        } finally { dir.setReadable(true); dir.setExecutable(true) }
     }
 
     @Test fun aNamesPassThatStartsWhilePersonIsMarkedDoesNotAdvancePastThePhotosAndNamesThemAfterwards() = runBlocking {
@@ -353,7 +397,7 @@ class FaceReferenceTest {
     @Test fun aRelationEditThatRacesARemoveLeavesNoNameOrRelationOnDisk() = runBlocking {
         val inner = InMemorySecureStore(); lateinit var vault: SecureFaceVault; var armed = false
         val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
-            override suspend fun put(name: String, bytes: ByteArray) { if (armed && name.endsWith("/meta")) { armed = false; vault.remove("p1") }; inner.put(name, bytes) }
+            override suspend fun put(name: String, bytes: ByteArray) { if (armed && name.endsWith("/meta")) { armed = false; for (n in inner.names("faces/")) inner.delete(n) }; inner.put(name, bytes) }
         }
         vault = SecureFaceVault(store); vault.save(asha); armed = true
         assertFalse(vault.setRelation("p1", "mom"))
@@ -412,5 +456,23 @@ class FaceReferenceTest {
             personPresent = { true }, namingOn = { true }, times = times, timeUp = { photos++ >= 1 },
             analyse = FaceNamesPass.analyser(index, { people }, { null }, { throw AssertionError() }, times)).runOnce()
         assertEquals(DetectionRunner.Stop.MORE, r.stop); assertEquals("one photo, then the budget was spent", 1, r.analysed)
+    }
+
+    // ---- a match made with the old templates is never written after they changed ----
+    @Test fun aMatchMadeBeforeTheReferenceChangedIsNotWrittenAfterwardsAndIsMatchedAgain() = runBlocking {
+        val index = indexedPhotos(); val vault = InMemoryFaceVault().also { it.save(asha) }
+        val cur = Cur(); val times = StageTimes(); val old = listOf(asha)
+        val base = FaceNamesPass.analyser(index, { old }, { null }, { throw AssertionError() }, times)
+        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>(); var paused = false
+        val strict = DetectionPipeline({ _, _, _ -> throw AssertionError() }, { _, _, _ -> throw AssertionError() }, { emptyList() })
+        fun runner(analyse: suspend (FrameEntity) -> PhotoAnalysis?) = DetectionRunner(ctx, frames(), { null }, strict, { true }, cur, "s", done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+            personPresent = { id -> !FaceNames.isRemoving(id) && vault.people().any { it.id == id } }, namingOn = { true }, times = times, analyse = analyse)
+        val run = launch(Dispatchers.Default) { runner { f -> base(f).also { if (!paused) { paused = true; entered.complete(Unit); release.await() } } }.runOnce() }
+        entered.await()                                           // photo matched with the OLD templates, not written yet
+        assertEquals(FaceNames.ReferenceOutcome.DONE, FaceNames.changeReference(ctx, vault, asha, asha.templates + away))      // the change and its sweep finish; the mark is gone
+        release.complete(Unit); run.join()
+        assertEquals("the stale match was refused", 0, found("person:asha").size)
+        namesPass(index, vault.people())
+        assertEquals("matched again with the new templates", listOf("f1"), framesOf("person:asha"))
     }
 }

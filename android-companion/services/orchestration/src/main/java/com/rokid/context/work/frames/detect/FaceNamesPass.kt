@@ -42,16 +42,17 @@ object FaceNamesPass {
         if (!active()) throw DetectionRefused(DetectionRefused.Reason.SWITCHED_OFF)     // naming went off: nothing is read, indexed or passed
         val generation = MemoryWipe.generation.get()     // BEFORE the photo is read
         val enrolled = people()
+        val epochs = enrolled.associate { it.id to FaceNames.epoch(it.id) }     // BEFORE matching: the templates below are the ones of these epochs
         val stored = index.get(f.id)
-        if (stored != null) named(stored.faces.map { it.result() }, stored.imgW, stored.imgH, enrolled, times)
+        if (stored != null) named(stored.faces.map { it.result() }, stored.imgW, stored.imgH, enrolled, times, epochs)
         else times.time(StageTimes.Stage.DECODE) { decode(f.path) }?.let { rgb ->
             val found = times.time(StageTimes.Stage.FACE) { faces(rgb) }.filter { it.embedding != null && it.box.w >= FaceThresholds.MIN_FACE_WIDTH_PX }
             if (!active()) throw DetectionRefused(DetectionRefused.Reason.SWITCHED_OFF)
             index.put(f.id, IndexedPhoto(rgb.w, rgb.h, found.map { IndexedFace(it.box.x, it.box.y, it.box.w, it.box.h, it.box.score, it.embedding!!) }), generation)
-            named(found, rgb.w, rgb.h, enrolled, times)
+            named(found, rgb.w, rgb.h, enrolled, times, epochs)
         }
     }
 
-    private suspend fun named(faces: List<FaceResult>, w: Int, h: Int, enrolled: List<EnrolledPerson>, times: StageTimes) =
-        PhotoAnalysis(emptyList(), emptyList(), names = times.time(StageTimes.Stage.MATCH) { match(faces, w, h, enrolled) })
+    private suspend fun named(faces: List<FaceResult>, w: Int, h: Int, enrolled: List<EnrolledPerson>, times: StageTimes, epochs: Map<String, Long>) =
+        PhotoAnalysis(emptyList(), emptyList(), names = times.time(StageTimes.Stage.MATCH) { match(faces, w, h, enrolled) }, epochs = epochs)
 }
