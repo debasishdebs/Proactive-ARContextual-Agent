@@ -146,4 +146,19 @@ class MyDetailsScreenTest {
         assertEquals(MyDetailsModel.NOTHING_TO_IMPORT, control.await { it.message == MyDetailsModel.NOTHING_TO_IMPORT }.message)
         control.close()
     }
+
+    @Test fun anUnlistableStoreShowsAFailureAndNeverCrashes() {
+        val inner = InMemorySecureStore()
+        val broken = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun names(prefix: String): List<String> = throw java.io.IOException("unlistable")
+            override suspend fun get(name: String): ByteArray? = throw java.io.IOException("unreadable")
+            override suspend fun getChecked(name: String): com.rokid.context.work.mydetails.StoreRead = throw java.io.IOException("unreadable")
+        }
+        val control = AndroidMyDetailsControl(ctx, MyDetailsStore(ctx, broken))
+        control.wipe()
+        assertTrue(control.await { it.message == MyDetailsModel.NOT_REMOVED }.messageIsError)
+        control.refresh(); control.remove(DetailKind.PEOPLE)
+        assertTrue(control.await { it.message == MyDetailsModel.NOT_REMOVED }.messageIsError)
+        control.close()
+    }
 }
