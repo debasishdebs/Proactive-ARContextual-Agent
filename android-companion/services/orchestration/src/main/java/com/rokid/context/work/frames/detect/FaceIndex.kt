@@ -64,22 +64,25 @@ class FaceIndex(
      */
     private suspend fun setWipeUnfinished(on: Boolean) {
         wipeUnfinished = on
-        val prefsOk = runCatching { wipeFlagSave(on) }.getOrDefault(false)
-        val storeOk = try { if (on) store.put(WIPE_OWED, byteArrayOf(1)) else store.delete(WIPE_OWED); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+        runCatching { wipeFlagSave(on) }
+        try { if (on) store.put(WIPE_OWED, byteArrayOf(1)) else store.delete(WIPE_OWED) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }     // either copy is enough; both failing leaves the in-memory flag
     }
 
     private suspend fun checkStart() {
         if (startChecked) return
         val owedOnDisk = try { store.getChecked(WIPE_OWED) is StoreRead.Data } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
-        if (owedOnDisk) wipeUnfinished = true
+        if (owedOnDisk) { wipeUnfinished = true; runCatching { wipeFlagSave(true) } }     // found on disk: the prefs flag the People screen reads is written again
         else if (!wipeUnfinished && naming() == NamingState.OFF) {
             val left = try { store.names(PREFIX).any { it != PENDING && it != WIPE_OWED } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
-            if (left) wipeUnfinished = true
+            if (left) { wipeUnfinished = true; runCatching { wipeFlagSave(true) } }
         }
         startChecked = true
     }
     /** Whether a wipe is still owed (fingerprints may remain on disk). */
     fun wipeOwed(): Boolean = wipeUnfinished
+
+    /** [wipeOwed] after the disk was consulted (the stored flag, or buckets left while naming is off): what a screen must read. */
+    suspend fun wipeOwedChecked(): Boolean = lock.withLock { checkStart(); wipeUnfinished }
 
     private fun bucket(frameId: String) = (frameId.hashCode() and 0x7fffffff) % BUCKETS
 
@@ -273,7 +276,7 @@ object FaceIndexes {
     suspend fun wipeIfNotNaming(context: Context) { if (mayExist(context) && namingState(context.applicationContext) == NamingState.OFF) get(context).wipe() }
 
     /** True while a wipe did not finish: fingerprints may still be on disk (a cheap prefs read). */
-    fun wipeOwed(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).getBoolean(WIPE_KEY, false) }.getOrDefault(true)
+    suspend fun wipeOwed(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).getBoolean(WIPE_KEY, false) }.getOrDefault(true) || runCatching { get(context).wipeOwedChecked() }.getOrDefault(true)
 
     /** The Delete all and Forget fence through the provenance gate (the one place that compares the wipe generation and checks the photo is still there and not forgotten). */
     fun fence(context: Context): suspend (String, Long) -> Boolean = { frameId, g ->

@@ -517,4 +517,13 @@ class FaceIndexPassTest {
         store.failDeletes = true; i.wipe(); store.failDeletes = false
         val fresh = FaceIndex(store); assertNull(fresh.get("f1")); assertTrue(fresh.wipeOwed()); fresh.flush(); assertFalse(fresh.wipeOwed()); assertEquals(emptyList<String>(), store.names(FaceIndex.PREFIX))
     }
+
+    @Test fun anOwedWipeFoundOnDiskIsWrittenBackToThePrefsFlagAndTheScreenAccessorSeesIt() = runBlocking {
+        val store = InMemorySecureStore(); val saved = mutableListOf<Boolean>()
+        store.put("faceindex/wipeowed", byteArrayOf(1)); store.put("faceindex/3", byteArrayOf(9))
+        val i = FaceIndex(store, wipeFlagSave = { saved += it; true })
+        assertTrue("the disk is consulted, not only the prefs", i.wipeOwedChecked()); assertEquals(listOf(true), saved)
+        val j = FaceIndex(InMemorySecureStore().also { it.put("faceindex/5", byteArrayOf(1)) }, naming = { NamingState.OFF }, wipeFlagSave = { saved += it; true })
+        assertTrue("buckets left with naming off", j.wipeOwedChecked()); assertEquals(listOf(true, true), saved)
+    }
 }
