@@ -9,6 +9,12 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
 
+/** What a roster read found: the people ([Roster], possibly none left readable), DEFINITELY nobody ([Empty]), or a failure that may pass ([Unreadable]: nothing can be concluded). */
+sealed class RosterRead { class Roster(val people: List<EnrolledPerson>) : RosterRead(); object Empty : RosterRead(); object Unreadable : RosterRead() }
+
+/** The roster of any vault with its certainty (only the encrypted vault can be unreadable). */
+suspend fun FaceVault.roster(): RosterRead = if (this is SecureFaceVault) peopleChecked() else people().let { if (it.isEmpty()) RosterRead.Empty else RosterRead.Roster(it) }
+
 /**
  * The face vault kept in the encrypted [SecureStore] (v1.4.1): per person `faces/<id>/meta` (JSON name and, optionally, relation), `faces/<id>/templates` (a small binary float table) and, optionally, `faces/<id>/thumb` (JPEG). Everything is sealed
  * at rest by the store. A missing, corrupt or tampered entry drops that person from [people] and never throws. [save] writes the templates LAST and clears them FIRST, so a failed save never leaves a visible half person.
@@ -21,21 +27,42 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
     private val version = java.util.concurrent.atomic.AtomicLong()
     private fun drop() { version.incrementAndGet(); cached = null }
 
-    override suspend fun people(): List<EnrolledPerson> {
+    override suspend fun people(): List<EnrolledPerson> = (peopleChecked() as? RosterRead.Roster)?.people ?: emptyList()
+
+    /**
+     * The roster with its certainty: [RosterRead.Empty] only when the store was listed and nothing is there AND no entry is unreadable; [RosterRead.Unreadable] when the store or an entry could not be read (a Keystore or disk
+     * failure, which may pass); otherwise the people read (a genuinely corrupt person is skipped). Only a fully clean read is cached, so a failure is never remembered as "nobody".
+     */
+    suspend fun peopleChecked(): RosterRead {
         val hit = cached
-        if (hit != null && android.os.SystemClock.elapsedRealtime() - cachedAt < CACHE_MS) return hit
+        if (hit != null && android.os.SystemClock.elapsedRealtime() - cachedAt < CACHE_MS) return if (hit.isEmpty()) RosterRead.Empty else RosterRead.Roster(hit)
         val v = version.get()
-        val ids = runCatching { store.names(PREFIX) }.getOrDefault(emptyList()).filter { it.endsWith(META) }.map { it.removePrefix(PREFIX).removeSuffix(META) }.filter { ID.matches(it) }
-        val read = ids.mapNotNull { id -> runCatching { read(id) }.getOrNull() }
-        if (version.get() == v) { cached = read; cachedAt = android.os.SystemClock.elapsedRealtime() }
-        return read
+        val listed = try { store.names(PREFIX) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { return RosterRead.Unreadable }
+        val ids = listed.filter { it.endsWith(META) }.map { it.removePrefix(PREFIX).removeSuffix(META) }.filter { ID.matches(it) }
+        val unlisted = runCatching { store.unlistedCount() }.getOrDefault(1)
+        var clean = unlisted == 0
+        val read = ArrayList<EnrolledPerson>()
+        for (id in ids) when (val r = try { readChecked(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }) {
+            null -> return RosterRead.Unreadable
+            is Read.Person -> read += r.person
+            Read.Skipped -> clean = false      // a corrupt entry: skipped, but then the roster is not "definitely empty"
+            Read.Unreadable -> return RosterRead.Unreadable
+        }
+        if (read.isEmpty()) return if (ids.isEmpty() && unlisted == 0) RosterRead.Empty.also { if (version.get() == v) { cached = emptyList(); cachedAt = android.os.SystemClock.elapsedRealtime() } } else if (ids.isEmpty()) RosterRead.Unreadable else RosterRead.Roster(emptyList())
+        if (clean && version.get() == v) { cached = read; cachedAt = android.os.SystemClock.elapsedRealtime() }
+        return RosterRead.Roster(read)
     }
 
-    private suspend fun read(id: String): EnrolledPerson? {
-        val meta = JSONObject(String(store.get("$PREFIX$id$META") ?: return null, Charsets.UTF_8))
-        val name = meta.getString("name").takeIf { it.isNotBlank() } ?: return null
-        val templates = decode(store.get("$PREFIX$id$TEMPLATES") ?: return null) ?: return null
-        return EnrolledPerson(id, name, templates, store.get("$PREFIX$id$THUMB"), meta.optString("relation", "").takeIf { it.isNotBlank() })   // entries from before relations have none
+    private sealed class Read { class Person(val person: EnrolledPerson) : Read(); object Skipped : Read(); object Unreadable : Read() }
+
+    private suspend fun readChecked(id: String): Read {
+        val meta = when (val m = store.getChecked("$PREFIX$id$META")) { is StoreRead.Data -> m.bytes; StoreRead.Unreadable -> return Read.Unreadable; else -> return Read.Skipped }
+        val tpl = when (val t = store.getChecked("$PREFIX$id$TEMPLATES")) { is StoreRead.Data -> t.bytes; StoreRead.Unreadable -> return Read.Unreadable; else -> return Read.Skipped }
+        val thumb = when (val t = store.getChecked("$PREFIX$id$THUMB")) { is StoreRead.Data -> t.bytes; StoreRead.Unreadable -> return Read.Unreadable; else -> null }
+        val m = runCatching { JSONObject(String(meta, Charsets.UTF_8)) }.getOrNull() ?: return Read.Skipped
+        val name = m.optString("name", "").takeIf { it.isNotBlank() } ?: return Read.Skipped
+        val templates = decode(tpl) ?: return Read.Skipped
+        return Read.Person(EnrolledPerson(id, name, templates, thumb, m.optString("relation", "").takeIf { it.isNotBlank() }))
     }
 
     /** Replaces the person's entries. Throws [IOException] when anything could not be stored; then no part of this person remains. */

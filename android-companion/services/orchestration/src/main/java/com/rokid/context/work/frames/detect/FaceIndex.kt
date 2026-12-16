@@ -6,7 +6,9 @@ import com.rokid.context.ai.detect.FaceResult
 import com.rokid.context.memory.forget.ForgetListener
 import com.rokid.context.work.mydetails.KeystoreSecureStore
 import com.rokid.context.work.mydetails.SecureStore
+import com.rokid.context.work.mydetails.RosterRead
 import com.rokid.context.work.mydetails.StoreRead
+import com.rokid.context.work.mydetails.roster
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayInputStream
@@ -23,6 +25,9 @@ class IndexedFace(val x: Float, val y: Float, val w: Float, val h: Float, val sc
 /** The faces of one photo and the size of the decoded image their boxes are measured in (the tag writer turns them into 0..1 boxes). */
 class IndexedPhoto(val imgW: Int, val imgH: Int, val faces: List<IndexedFace>)
 
+/** Whether naming is in force: [ON]; [OFF] (switch off, recogniser missing, or the roster is DEFINITELY empty: the index must go); [UNKNOWN] (the roster could not be read just now: nothing is stored or wiped, dirty data waits). */
+enum class NamingState { ON, OFF, UNKNOWN }
+
 /**
  * The face fingerprint index (v1.20): for every photo with a face, its faces' boxes and SFace embeddings, so a new person is matched against stored fingerprints without opening a photo or running a model. Kept in the
  * Keystore-encrypted [SecureStore] (the phone database is not encrypted), in [BUCKETS] large blobs `faceindex/<n>` (a photo lives in the bucket of its id's hash): each blob is decrypted at most once per process and
@@ -38,7 +43,7 @@ class FaceIndex(
     /** Told true when something is kept and false when everything is wiped, so a cheap check can tell whether a wipe is needed. */
     private val marker: (present: Boolean) -> Unit = {},
     /** Whether naming is in force RIGHT NOW (switch on, recogniser present, someone enrolled), read fresh inside [put] and [flush]: a run that started earlier cannot keep storing after the last person was removed or the switch went off. */
-    private val naming: suspend () -> Boolean = { true },
+    private val naming: suspend () -> NamingState = { NamingState.ON },
 ) {
     private val lock = Mutex()
     private val loaded = HashMap<Int, MutableMap<String, IndexedPhoto>>()
@@ -78,14 +83,18 @@ class FaceIndex(
     /** Keeps [photo] for [frameId] in memory until [flush]. Refused (false) when the fence says the photo was forgotten, gone or Delete all ran since [generation] was captured, when a Forget of it is still pending, when its bucket cannot be read, or when there is nothing usable to keep. */
     suspend fun put(frameId: String, photo: IndexedPhoto, generation: Long): Boolean = lock.withLock {
         ensurePending()
-        if (!pendingLoaded || frameId in pending || photo.faces.isEmpty() || photo.faces.size > MAX_FACES || photo.faces.any { it.embedding.isEmpty() || it.embedding.size > MAX_DIM } || !naming() || !fence(frameId, generation)) return@withLock false
+        if (!pendingLoaded || frameId in pending || photo.faces.isEmpty() || photo.faces.size > MAX_FACES || photo.faces.any { it.embedding.isEmpty() || it.embedding.size > MAX_DIM } || naming() != NamingState.ON || !fence(frameId, generation)) return@withLock false
         val n = bucket(frameId); val b = load(n) ?: return@withLock false
         b[frameId] = photo; dirty += n; marker(true); true
     }
 
     /** Writes the buckets that changed (and retries any Forget that could not be applied). A bucket that cannot be stored stays dirty and is tried again next time. */
     suspend fun flush() = lock.withLock {
-        if (!naming()) { wipeLocked(); return@withLock }     // naming went out of force since the puts: nothing is written, whatever is stored goes
+        when (naming()) {
+            NamingState.OFF -> { wipeLocked(); return@withLock }     // naming went out of force since the puts: nothing is written, whatever is stored goes
+            NamingState.UNKNOWN -> return@withLock                   // the roster is unreadable for now: keep the dirty buckets for a later flush, wipe nothing
+            NamingState.ON -> {}
+        }
         ensurePending(); if (pending.isNotEmpty()) applyPending() else writeDirty()
     }
 
@@ -190,21 +199,30 @@ object FaceIndexes {
     private const val KEY = "index_present"
     fun get(context: Context): FaceIndex = index ?: synchronized(this) {
         val app = context.applicationContext
-        index ?: FaceIndex(KeystoreSecureStore(app), fence(app), naming = { namingNow(app) }, marker = { on -> runCatching { app.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply() } }).also { index = it }
+        index ?: FaceIndex(KeystoreSecureStore(app), fence(app), naming = { namingState(app) }, marker = { on -> runCatching { app.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply() } }).also { index = it }
     }
 
-    /** Naming in force now: the switch, the recogniser file and at least one person (the vault caches its roster, so this is no Keystore read per photo). */
-    private suspend fun namingNow(app: Context): Boolean = FaceNames.enabled(app) && DetectionEngines.faceNamesReady(app) && runCatching { FaceVaults.get().people().isNotEmpty() }.getOrDefault(false)
+    /** Naming in force now: the switch, the recogniser file and at least one person. The vault caches a clean roster (no Keystore read per photo); an unreadable one is UNKNOWN, never "nobody". */
+    suspend fun namingState(app: Context): NamingState {
+        if (!FaceNames.enabled(app) || !modelsReady(app)) return NamingState.OFF
+        return when (val r = runCatching { FaceVaults.get().roster() }.getOrDefault(RosterRead.Unreadable)) {
+            RosterRead.Empty -> NamingState.OFF
+            RosterRead.Unreadable -> NamingState.UNKNOWN
+            is RosterRead.Roster -> if (r.people.isEmpty()) NamingState.UNKNOWN else NamingState.ON     // only corrupt entries left: not provably empty
+        }
+    }
 
     /** True when something may be stored (a cheap check, so "naming is off, wipe whatever is left" does not open the Keystore every time). */
     fun mayExist(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false) }.getOrDefault(true)
 
-    /** The index exists only while naming is in force (policy v1.20): wipes it when the switch goes off or the last person is removed. */
-    suspend fun wipeIfNotNaming(context: Context, naming: Boolean) { if (!naming && mayExist(context)) get(context).wipe() }
+    /** The index exists only while naming is in force (policy v1.20): wipes it when the switch goes off, the recogniser is gone or the roster is DEFINITELY empty (an unreadable roster wipes nothing). */
+    suspend fun wipeIfNotNaming(context: Context) { if (mayExist(context) && namingState(context.applicationContext) == NamingState.OFF) get(context).wipe() }
 
     /** The Delete all and Forget fence through the provenance gate (the one place that compares the wipe generation and checks the photo is still there and not forgotten). */
     fun fence(context: Context): suspend (String, Long) -> Boolean = { frameId, g ->
         com.rokid.context.provenance.ProvenanceGate.forGraph(com.rokid.context.memory.MemoryGraph.get(context)).check(com.rokid.context.model.PayloadSources.stored(listOf(frameId), emptyList()), g, requirePresent = true) !is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied
     }
-    internal fun installForTests(i: FaceIndex?) { synchronized(this) { index = i } }
+    /** The recogniser files are on the phone (a test seam). */
+    @Volatile internal var modelsReady: (Context) -> Boolean = { DetectionEngines.faceNamesReady(it) }
+    internal fun installForTests(i: FaceIndex?) { synchronized(this) { index = i; modelsReady = { DetectionEngines.faceNamesReady(it) } } }
 }

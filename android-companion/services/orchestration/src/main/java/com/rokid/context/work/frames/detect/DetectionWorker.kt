@@ -22,8 +22,9 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result {
         val app = applicationContext
         val scan = DetectionScan.state(app)
+        if (!scan.rosterKnown) return Result.success()     // the people could not be read just now (a Keystore failure): do nothing, the periodic run tries again
         // v1.20 policy: the face index exists only while naming is in force; whatever is left (switch off, last person removed) goes
-        runCatching { FaceIndexes.wipeIfNotNaming(app, scan.naming) }
+        runCatching { FaceIndexes.wipeIfNotNaming(app) }
         val vehicleOn = scan.vehicleOn; val ocrOn = scan.ocrOn; val faceOn = scan.faceOn
         if (!OnDeviceModels.enabled(app) || (!vehicleOn && !ocrOn && !faceOn)) return Result.success()
         // v1.20: the main scan no longer depends on the people. With "Recognise people by name" on and the recogniser present it also stores each face's fingerprint in the face index (faceIndexOn); the names pass below does the naming.

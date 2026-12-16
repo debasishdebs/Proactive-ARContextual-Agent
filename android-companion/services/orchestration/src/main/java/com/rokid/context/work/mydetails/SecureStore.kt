@@ -31,6 +31,9 @@ interface SecureStore {
     suspend fun wipe()
 
     /** Like [get] but says WHY there is nothing: [StoreRead.Absent] (no such entry), [StoreRead.Corrupt] (the entry failed authentication or is malformed: its content is gone for good) or [StoreRead.Unreadable] (a failure that may pass, such as a Keystore error). The default cannot tell the last two from absence. */
+    /** How many entries exist whose NAME could not be read (a Keystore or disk failure, or damage): [names] silently leaves them out, so "no entries listed" is only "no entries" when this is 0. */
+    suspend fun unlistedCount(): Int = 0
+
     suspend fun getChecked(name: String): StoreRead = get(name)?.let { StoreRead.Data(it) } ?: StoreRead.Absent
 }
 
@@ -85,6 +88,10 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
     override suspend fun get(name: String): ByteArray? = withContext(Dispatchers.IO) { lock.withLock { read(File(dir, fileName(name)), name) } }
 
     override suspend fun getChecked(name: String): StoreRead = withContext(Dispatchers.IO) { lock.withLock { readChecked(File(dir, fileName(name)), name) } }
+
+    override suspend fun unlistedCount(): Int = withContext(Dispatchers.IO) {
+        lock.withLock { (dir.listFiles { f -> f.isFile && !f.name.endsWith(TMP) } ?: emptyArray()).count { f -> header(f)?.let { fileName(it) == f.name } != true } }
+    }
 
     override suspend fun delete(name: String) = withContext(Dispatchers.IO) { lock.withLock { File(dir, fileName(name)).delete(); Unit } }
 

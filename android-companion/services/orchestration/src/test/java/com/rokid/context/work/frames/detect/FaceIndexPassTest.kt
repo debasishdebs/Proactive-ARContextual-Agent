@@ -298,7 +298,8 @@ class FaceIndexPassTest {
         val index = FaceIndex(InMemorySecureStore()); FaceIndexes.installForTests(index)
         ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean("index_present", true).commit()
         index.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())
-        val vault = com.rokid.context.ai.detect.InMemoryFaceVault().also { it.save(asha); it.save(ravi) }
+        FaceNames.setSwitch(ctx, true); OnDeviceModels.setEnabled(ctx, true); FaceIndexes.modelsReady = { true }
+        val vault = com.rokid.context.ai.detect.InMemoryFaceVault().also { it.save(asha); it.save(ravi) }; FaceVaults.install(vault)
         assertTrue(FaceNames.removePerson(ctx, vault, asha)); assertNotNull("others remain: nothing changes", index.get("f1"))
         assertTrue(FaceNames.removePerson(ctx, vault, ravi)); assertNull("nobody is enrolled: no fingerprints", index.get("f1"))
     }
@@ -307,18 +308,54 @@ class FaceIndexPassTest {
         val index = FaceIndex(InMemorySecureStore()); FaceIndexes.installForTests(index)
         ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean("index_present", true).commit()
         index.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())
-        FaceIndexes.wipeIfNotNaming(ctx, naming = true); assertNotNull("naming in force: kept", index.get("f1"))
-        FaceIndexes.wipeIfNotNaming(ctx, naming = false); assertNull(index.get("f1"))
+        FaceNames.setSwitch(ctx, true); OnDeviceModels.setEnabled(ctx, true); FaceIndexes.modelsReady = { true }; FaceVaults.install(com.rokid.context.ai.detect.InMemoryFaceVault().also { it.save(asha) })
+        FaceIndexes.wipeIfNotNaming(ctx); assertNotNull("naming in force: kept", index.get("f1"))
+        FaceNames.setSwitch(ctx, false); FaceIndexes.wipeIfNotNaming(ctx); assertNull("the switch is off: wiped", index.get("f1"))
     }
 
     @Test fun nothingIsStoredOrFlushedOnceNamingIsOutOfForce() = runBlocking {
-        var naming = true; val store = InMemorySecureStore(); val i = FaceIndex(store, naming = { naming })
+        var naming = NamingState.ON; val store = InMemorySecureStore(); val i = FaceIndex(store, naming = { naming })
         assertTrue("normal path stores", i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()))
         i.flush(); assertEquals(1, FaceIndex(store).ids().size)
-        naming = false     // the last person was removed (or the switch went off) between the analysis and the put
+        naming = NamingState.OFF     // the last person was removed (or the switch went off) between the analysis and the put
         assertFalse(i.put("f2", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()))
-        naming = true; assertTrue(i.put("f3", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()))
-        naming = false; i.flush()
+        naming = NamingState.ON; assertTrue(i.put("f3", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()))
+        naming = NamingState.OFF; i.flush()
         assertEquals("flush wrote nothing and dropped what was stored", 0, store.names(FaceIndex.PREFIX).size); assertNull(i.get("f3"))
+    }
+
+    private class FlakyVault(val inner: InMemorySecureStore) : com.rokid.context.work.mydetails.SecureStore by inner {
+        @Volatile var fail = false
+        override suspend fun names(prefix: String): List<String> = if (fail && prefix.startsWith("faces/")) throw java.io.IOException("keystore") else inner.names(prefix)
+        override suspend fun getChecked(name: String) = if (fail) com.rokid.context.work.mydetails.StoreRead.Unreadable else inner.getChecked(name)
+        override suspend fun unlistedCount() = if (fail) 1 else 0
+    }
+
+    @Test fun anUnreadableRosterIsNeverNobodyNeverCachedAndNeverWipesTheIndex() = runBlocking {
+        FaceNames.setSwitch(ctx, true); OnDeviceModels.setEnabled(ctx, true); FaceIndexes.modelsReady = { true }
+        val inner = InMemorySecureStore(); val flaky = FlakyVault(inner); com.rokid.context.work.mydetails.SecureFaceVault(inner).save(asha)
+        val store = InMemorySecureStore(); val i = FaceIndex(store, naming = { FaceIndexes.namingState(ctx) })
+        FaceVaults.install(com.rokid.context.work.mydetails.SecureFaceVault(flaky))
+        assertTrue(i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())); i.flush()
+        // the cache has expired (a fresh vault) and the Keystore is briefly unavailable
+        flaky.fail = true; FaceVaults.install(com.rokid.context.work.mydetails.SecureFaceVault(flaky))
+        assertEquals(NamingState.UNKNOWN, FaceIndexes.namingState(ctx))
+        assertFalse("puts wait", i.put("f2", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get())); i.flush()
+        assertEquals("nothing was wiped", listOf("f1"), FaceIndex(store).ids())
+        flaky.fail = false     // recovery: the failure was not remembered
+        val vault = com.rokid.context.work.mydetails.SecureFaceVault(flaky); FaceVaults.install(vault)
+        assertEquals(NamingState.ON, FaceIndexes.namingState(ctx)); assertTrue(i.put("f2", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get())); i.flush()
+        assertEquals(listOf("f1", "f2"), FaceIndex(store).ids().sorted())
+    }
+
+    @Test fun aDefinitelyEmptyRosterAndTheSwitchOffStillWipeOnFlush() = runBlocking {
+        FaceNames.setSwitch(ctx, true); OnDeviceModels.setEnabled(ctx, true); FaceIndexes.modelsReady = { true }
+        val store = InMemorySecureStore(); val i = FaceIndex(store, naming = { FaceIndexes.namingState(ctx) })
+        FaceVaults.install(com.rokid.context.work.mydetails.SecureFaceVault(InMemorySecureStore()).also { })
+        assertEquals(NamingState.OFF, FaceIndexes.namingState(ctx))
+        store.put("${FaceIndex.PREFIX}3", byteArrayOf(1)); i.flush(); assertEquals(0, store.names(FaceIndex.PREFIX).size)
+        val one = InMemorySecureStore(); com.rokid.context.work.mydetails.SecureFaceVault(one).save(asha); FaceVaults.install(com.rokid.context.work.mydetails.SecureFaceVault(one))
+        assertEquals(NamingState.ON, FaceIndexes.namingState(ctx)); assertTrue(i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())); i.flush()
+        FaceNames.setSwitch(ctx, false); i.flush(); assertEquals(0, store.names(FaceIndex.PREFIX).size)
     }
 }

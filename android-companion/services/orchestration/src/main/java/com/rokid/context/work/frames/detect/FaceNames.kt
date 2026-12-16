@@ -27,7 +27,7 @@ object FaceNames {
         val app = context.applicationContext
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
         // v1.20 policy: the face index exists only while naming is in force, so turning the switch off wipes it (the detection worker repeats the check if this is interrupted)
-        if (!on) kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { runCatching { FaceIndexes.wipeIfNotNaming(app, naming = false) } }
+        if (!on) kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { runCatching { FaceIndexes.wipeIfNotNaming(app) } }
     }
 
     /** Whether names may be matched right now: the switch and the master switch. */
@@ -57,7 +57,7 @@ object FaceNames {
             nameWrites.withLock { }   // an in-flight write finishes (its gate ran before the mark); later ones are refused by the gate
             if (!sweep(context, token(person.name))) return@withContext false
             vault.remove(person.id)
-            if (runCatching { vault.people().isEmpty() }.getOrDefault(false)) runCatching { FaceIndexes.wipeIfNotNaming(context, naming = false) }     // the last person is gone: naming is out of force, so no fingerprints stay
+            runCatching { FaceIndexes.wipeIfNotNaming(context) }     // the last person is gone (a definitely empty roster): naming is out of force, so no fingerprints stay
             true
         } finally { removing -= person.id }
     }
