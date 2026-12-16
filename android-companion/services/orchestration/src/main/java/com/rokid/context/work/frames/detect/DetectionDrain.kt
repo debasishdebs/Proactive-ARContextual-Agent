@@ -29,6 +29,10 @@ class DetectionDrain(
     }
 
     companion object {
+        /** A closed gate (power, heat, a person being changed) ended the drain: the worker asks for ONE delayed re-check instead of waiting for the 15-minute periodic request. */
+        fun recheck(o: Outcome?): Boolean = o?.last == DetectionRunner.Stop.NOT_ALLOWED
+        /** How long the re-check waits: no tight loop, and at most one is queued (a delayed run schedules the next only while its own gate is still closed). */
+        const val RECHECK_DELAY_MIN = 3L
         /** About 8 of WorkManager's 10 minutes. */
         const val BUDGET_MS = 8 * 60_000L
         const val BATCH = 8

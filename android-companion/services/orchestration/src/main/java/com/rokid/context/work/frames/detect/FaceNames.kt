@@ -78,10 +78,14 @@ object FaceNames {
         try {
             nameWrites.withLock { }
             if (!vault.setTemplates(person.id, templates)) return@withContext ReferenceOutcome.FAILED
+            kickNames(context)
             setPending(context, person.id, true)      // stored: the old notes are owed a sweep until one completes (a restart or a failure keeps the marker)
             if (sweep(context, token(person.name))) { setPending(context, person.id, false); ReferenceOutcome.DONE } else ReferenceOutcome.UPDATED_PARTLY
         } finally { removing -= person.id }
     }
+
+    /** Starts a detection run now (the names pass follows the main scan), so a change of people or references is matched in about a minute instead of at the next periodic run. Never throws. */
+    fun kickNames(context: Context) { runCatching { DetectionWorker.enqueueChain(context.applicationContext) } }
 
     private const val PENDING = "sweep_pending"
     private val pendingLock = Any()

@@ -187,6 +187,7 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
         flow.update { it.copy(busy = true, message = null, reference = null) }
         scope.launch {
             val ok = try { FaceNames.clearOldNotes(app, FaceVaults.get(), personId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
+            if (ok) FaceNames.kickNames(app)
             reload(if (ok) PeopleMessage.NOTES_CLEARED else PeopleMessage.REFERENCES_PARTLY)
         }
     }
@@ -242,7 +243,7 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
         val engine = DetectionEngines.face(app)
         val r = FaceEnrolment({ rgb, w, h -> engine.faces(rgb, w, h, withEmbeddings = true) }, { rgb, w, h -> engine.embedWhole(rgb, w, h) }).enrol(name, bytes)
         return when (r.status) {
-            FaceEnrolment.Status.OK -> { vault.save(r.person!!); PeopleMessage.ADDED }
+            FaceEnrolment.Status.OK -> { vault.save(r.person!!); FaceNames.kickNames(app); PeopleMessage.ADDED }
             else -> refusal(r.status)
         }
     }
@@ -258,7 +259,7 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
         scope.launch {
             val r = try {
                 if (!OnDeviceModels.enabled(app) || !DetectionEngines.faceNamesReady(app)) null
-                else fromDetails().run().let { DetailsReport(it.enrolled, it.skipped, it.noFace, it.tooSmall, it.other, it.remaining) }
+                else fromDetails().run().also { if (it.enrolled > 0) FaceNames.kickNames(app) }.let { DetailsReport(it.enrolled, it.skipped, it.noFace, it.tooSmall, it.other, it.remaining) }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
             reload(if (r == null) PeopleMessage.MODELS_UNAVAILABLE else null)
             flow.update { it.copy(report = r) }
