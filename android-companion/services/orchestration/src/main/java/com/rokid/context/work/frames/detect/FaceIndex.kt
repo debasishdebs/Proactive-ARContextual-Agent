@@ -37,6 +37,8 @@ class FaceIndex(
     private val fence: suspend (frameId: String, generation: Long) -> Boolean = { _, _ -> true },
     /** Told true when something is kept and false when everything is wiped, so a cheap check can tell whether a wipe is needed. */
     private val marker: (present: Boolean) -> Unit = {},
+    /** Whether naming is in force RIGHT NOW (switch on, recogniser present, someone enrolled), read fresh inside [put] and [flush]: a run that started earlier cannot keep storing after the last person was removed or the switch went off. */
+    private val naming: suspend () -> Boolean = { true },
 ) {
     private val lock = Mutex()
     private val loaded = HashMap<Int, MutableMap<String, IndexedPhoto>>()
@@ -76,13 +78,16 @@ class FaceIndex(
     /** Keeps [photo] for [frameId] in memory until [flush]. Refused (false) when the fence says the photo was forgotten, gone or Delete all ran since [generation] was captured, when a Forget of it is still pending, when its bucket cannot be read, or when there is nothing usable to keep. */
     suspend fun put(frameId: String, photo: IndexedPhoto, generation: Long): Boolean = lock.withLock {
         ensurePending()
-        if (!pendingLoaded || frameId in pending || photo.faces.isEmpty() || photo.faces.size > MAX_FACES || photo.faces.any { it.embedding.isEmpty() || it.embedding.size > MAX_DIM } || !fence(frameId, generation)) return@withLock false
+        if (!pendingLoaded || frameId in pending || photo.faces.isEmpty() || photo.faces.size > MAX_FACES || photo.faces.any { it.embedding.isEmpty() || it.embedding.size > MAX_DIM } || !naming() || !fence(frameId, generation)) return@withLock false
         val n = bucket(frameId); val b = load(n) ?: return@withLock false
         b[frameId] = photo; dirty += n; marker(true); true
     }
 
     /** Writes the buckets that changed (and retries any Forget that could not be applied). A bucket that cannot be stored stays dirty and is tried again next time. */
-    suspend fun flush() = lock.withLock { ensurePending(); if (pending.isNotEmpty()) applyPending() else writeDirty() }
+    suspend fun flush() = lock.withLock {
+        if (!naming()) { wipeLocked(); return@withLock }     // naming went out of force since the puts: nothing is written, whatever is stored goes
+        ensurePending(); if (pending.isNotEmpty()) applyPending() else writeDirty()
+    }
 
     private suspend fun writeDirty() {
         for (n in dirty.toList()) {
@@ -115,7 +120,9 @@ class FaceIndex(
     }
 
     /** Delete all, or naming no longer in force: the memory copy and every stored bucket (the names are deleted directly, so a failing Keystore cannot leave one listed-but-unseen). */
-    suspend fun wipe() = lock.withLock {
+    suspend fun wipe() = lock.withLock { wipeLocked() }
+
+    private suspend fun wipeLocked() {
         loaded.clear(); dirty.clear(); pending.clear(); pendingLoaded = true
         try { (0 until BUCKETS).forEach { store.delete("$PREFIX$it") }; store.delete(PENDING); store.names(PREFIX).forEach { store.delete(it) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
         marker(false)
@@ -183,8 +190,11 @@ object FaceIndexes {
     private const val KEY = "index_present"
     fun get(context: Context): FaceIndex = index ?: synchronized(this) {
         val app = context.applicationContext
-        index ?: FaceIndex(KeystoreSecureStore(app), fence(app)) { on -> runCatching { app.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply() } }.also { index = it }
+        index ?: FaceIndex(KeystoreSecureStore(app), fence(app), naming = { namingNow(app) }, marker = { on -> runCatching { app.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply() } }).also { index = it }
     }
+
+    /** Naming in force now: the switch, the recogniser file and at least one person (the vault caches its roster, so this is no Keystore read per photo). */
+    private suspend fun namingNow(app: Context): Boolean = FaceNames.enabled(app) && DetectionEngines.faceNamesReady(app) && runCatching { FaceVaults.get().people().isNotEmpty() }.getOrDefault(false)
 
     /** True when something may be stored (a cheap check, so "naming is off, wipe whatever is left" does not open the Keystore every time). */
     fun mayExist(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false) }.getOrDefault(true)

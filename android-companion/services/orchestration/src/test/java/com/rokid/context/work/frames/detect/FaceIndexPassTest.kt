@@ -310,4 +310,15 @@ class FaceIndexPassTest {
         FaceIndexes.wipeIfNotNaming(ctx, naming = true); assertNotNull("naming in force: kept", index.get("f1"))
         FaceIndexes.wipeIfNotNaming(ctx, naming = false); assertNull(index.get("f1"))
     }
+
+    @Test fun nothingIsStoredOrFlushedOnceNamingIsOutOfForce() = runBlocking {
+        var naming = true; val store = InMemorySecureStore(); val i = FaceIndex(store, naming = { naming })
+        assertTrue("normal path stores", i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()))
+        i.flush(); assertEquals(1, FaceIndex(store).ids().size)
+        naming = false     // the last person was removed (or the switch went off) between the analysis and the put
+        assertFalse(i.put("f2", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()))
+        naming = true; assertTrue(i.put("f3", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()))
+        naming = false; i.flush()
+        assertEquals("flush wrote nothing and dropped what was stored", 0, store.names(FaceIndex.PREFIX).size); assertNull(i.get("f3"))
+    }
 }
