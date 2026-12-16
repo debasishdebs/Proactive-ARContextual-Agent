@@ -31,7 +31,7 @@ import com.rokid.context.work.mydetails.RelationLookup
 /** The contact card's words (v1.16). Nothing here names anybody. */
 object ContactCardModel {
     const val RELATION_LABEL = "Relation"
-    const val RELATION_HINT = "e.g. sister, mom. Stays on this phone, encrypted; removing the person deletes it."
+    const val RELATION_HINT = "Used when you ask questions (for example \'my wife\'). Kept encrypted on this phone; it can be included in a question sent to your online model unless Model privacy is Offline only. Removing the person deletes it."
     const val SAVE = "Save"
     const val SHOW_MOMENTS = "Show their moments"
     const val CLEAR_OLD_NOTES = "Clear old notes"

@@ -282,14 +282,15 @@ class AnswerService(
     suspend fun retrieve(question: String, nowMs: Long, plan: FlowPlan = FlowPlan.BUILT_IN_QUERY, visitedNote: String? = null): Retrieved {
         val q = AskText.collapse(question).take(MAX_QUESTION)
         val builtIn = plan == FlowPlan.BUILT_IN_QUERY
-        val ragSources = plan.askSources(windowOf(q, nowMs, plan.window)).map { if (builtIn && it is RagSource.MemoryStore) it.copy(stateNewest = true) else it }
+        val window = windowOf(q, nowMs, plan.window)
+        val ragSources = plan.askSources(window).map { if (builtIn && it is RagSource.MemoryStore) it.copy(stateNewest = true) else it }
         // T10: the search words (and the own-language probe) replace the question for the SEARCH only; the Answer prompt below still gets the original question.
         // Multilingual flag ON: the built-in plan gets the same step (same fences); its failure falls back to the offline lexicon. OFF: exactly the plan's own node, if any.
         val multilingual = multilingualAsk()
         val condenseSpec = plan.condense ?: if (builtIn && multilingual) com.rokid.context.ai.canvas.CondenseSpec() else null
         val condensed = condenseSpec?.let { condensedQuery(q, nowMs, it) ?: if (multilingual && builtIn) lexiconQuery(q) else null }
         val c = rag.retrieve(RagQuery(q, search = condensed?.query, probe = condensed?.probe), ragSources, plan.ragParams(), nowMs)
-        val cards = if (builtIn) cardsFor(q, c) else null
+        val cards = if (builtIn) cardsFor(q, c, window = window) else null
         return Retrieved(
             PromptVars(
                 // The question is user (later ASR) text: a data block folds look-alike markers as for memories.
@@ -319,15 +320,17 @@ class AnswerService(
      */
     /** Cards for the photo memories, then the normal line of every retrieved memory that has no photo (notes, voice, legacy): they never lose their line. */
     private fun withCardLines(cards: EvidenceCards.Built?, c: RagContext): List<String> =
-        if (cards == null) c.memoryLines else cards.cards + c.memoryLines.filterIndexed { i, _ -> c.memories.getOrNull(i)?.frameId == null }
+        if (cards == null) c.memoryLines else if (c.fallback) cards.cards + c.memoryLines     // the fallback's newest memories keep their own lines; the cards are only what the keywords found
+        else cards.cards + c.memoryLines.filterIndexed { i, _ -> c.memories.getOrNull(i)?.frameId == null }
 
     private fun withCardMemories(cards: EvidenceCards.Built?, c: RagContext): List<MemoryEntity> =
-        if (cards == null) c.memories else (cards.memories + c.memories.filter { it.frameId == null }).distinctBy { it.id }
+        if (cards == null) c.memories else if (c.fallback) (cards.memories + c.memories).distinctBy { it.id }
+        else (cards.memories + c.memories.filter { it.frameId == null }).distinctBy { it.id }
 
-    private suspend fun cardsFor(q: String, c: RagContext, notAfterMs: Long? = null): EvidenceCards.Built? {
+    private suspend fun cardsFor(q: String, c: RagContext, notAfterMs: Long? = null, window: TimeWindow? = null): EvidenceCards.Built? {
         val e = evidence ?: return null
-        if (c.fallback) return null
-        return try { e.build(q, c.memories, notAfterMs).takeIf { it.cards.isNotEmpty() } } catch (x: CancellationException) { throw x } catch (x: Exception) { PcLog.i(TAG, "evidence cards unavailable (${x.javaClass.simpleName})"); null }
+        // on the fallback the recalled memories are only the newest ones (no match): the keyword channel (names, relations, words) still runs, alone
+        return try { e.build(q, if (c.fallback) emptyList() else c.memories, notAfterMs, window).takeIf { it.cards.isNotEmpty() } } catch (x: CancellationException) { throw x } catch (x: Exception) { PcLog.i(TAG, "evidence cards unavailable (${x.javaClass.simpleName})"); null }
     }
 
     /**
@@ -343,8 +346,9 @@ class AnswerService(
         withSources: Boolean = true,
     ): ScoredRetrieved {
         val q = AskText.collapse(question).take(MAX_QUESTION)
-        val c = rag.retrieve(RagQuery(q), listOf(RagSource.MemoryStore(notAfterMs, windowOf(q, nowMs), stateNewest = true)), params, nowMs)
-        val cards = cardsFor(q, c, notAfterMs)
+        val window = windowOf(q, nowMs)
+        val c = rag.retrieve(RagQuery(q), listOf(RagSource.MemoryStore(notAfterMs, window, stateNewest = true)), params, nowMs)
+        val cards = cardsFor(q, c, notAfterMs, window)
         val vars = PromptVars(
             question = PromptComposer.dataBlock("question", listOf(q)),
             retrievedMemories = PromptComposer.dataBlock("memories", listOfNotNull(c.windowNote) + withCardLines(cards, c)),
@@ -656,7 +660,7 @@ class AnswerService(
                     MemoryGraph.get(context),
                     names = PersonNames { if (com.rokid.context.work.frames.detect.FaceNames.enabled(context)) com.rokid.context.work.frames.detect.FaceVaults.get().people().map { NamedPerson(it.id, it.name) } else emptyList() },
                     relations = com.rokid.context.work.mydetails.VaultRelationLookup { com.rokid.context.work.frames.detect.FaceVaults.get() },
-                    embedder = { ai.embedders.forBinding() },
+                    embedder = { ai.embedders.forBinding()?.let { EvidenceCards.CardEmbedder(it, it.spec.kind == com.rokid.context.ai.EndpointKind.LLAMACPP_LOCAL) } },
                 ),
                 onNoMatch = { if (com.rokid.context.data.runtime.AppConfigStore.isPipelineEnabled(context)) com.rokid.context.work.OrchestrationScheduler(context).enqueueFrameIngestIfIdle() },
             )

@@ -142,7 +142,7 @@ class PeopleScreenTest {
         compose.onNodeWithTag("person_open_0").performClick()
         compose.onNodeWithTag("contact_relation").performTextInput("x".repeat(60))
         compose.onNodeWithTag("contact_relation").assertTextContains("x".repeat(40))
-        compose.onNodeWithTag("contact_relation").assertTextEquals("Relation", "x".repeat(40), "e.g. sister, mom. Stays on this phone, encrypted; removing the person deletes it.")
+        compose.onNodeWithTag("contact_relation").assertTextEquals("Relation", "x".repeat(40), ContactCardModel.RELATION_HINT)
     }
 
     @Test fun theCardShowsHowManyReferencePhotosAndAddReferencePhotosCallsTheLambdaForThatPerson() {

@@ -23,18 +23,21 @@ class EvidenceCards(
     private val memory: MemoryGraph,
     private val names: PersonNames = PersonNames.None,
     private val relations: RelationLookup = RelationLookup.None,
-    /** The active text embedder, for ranking cards against the question; null or a failure = recall order. */
-    private val embedder: suspend () -> Embedder? = { null },
+    /** The active text embedder, for ranking cards against the question; null, a REMOTE one or a failure = keyword match and recency only (no card text is sent anywhere). */
+    private val embedder: suspend () -> CardEmbedder? = { null },
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     /** The scene summary of a photo's cluster, if one is stored; null = none. */
     private val scene: suspend (frameId: String) -> String? = { null },
 ) {
+    /** An embedder and whether it runs ON this phone: card text (names, places, what was in a photo) is embedded only locally. */
+    class CardEmbedder(val embedder: Embedder, val local: Boolean)
+
     /** [cards]: the shortlisted card texts in prompt order; [memories]: every memory a kept card cites (the prompt's dependencies). */
     class Built(val cards: List<String>, val memories: List<MemoryEntity>, val keywordCards: Int)
 
     private class Group(val key: String, val frameId: String?, var matches: Int, var order: Int) { val memories = ArrayList<MemoryEntity>() }
 
-    suspend fun build(question: String, recalled: List<MemoryEntity>, notAfterMs: Long? = null): Built {
+    suspend fun build(question: String, recalled: List<MemoryEntity>, notAfterMs: Long? = null, window: com.rokid.context.orchestration.retrieval.TimeWindow? = null): Built {
         val q = AskText.collapse(question)
         val entities = QuestionEntities.extract(q, names, relations)
         val people = names.all()
@@ -48,14 +51,16 @@ class EvidenceCards(
         if (groups.isEmpty()) return Built(emptyList(), emptyList(), 0)
         load(groups)
         val frames = memory.db.frameDao().byIds(groups.values.mapNotNull { it.frameId }).associateBy { it.id }
-        val live = groups.values.filter { it.memories.isNotEmpty() }
-        val texts = live.associateWith { card(it, frames[it.frameId], people) }
+        // an explicit question window applies to the keyword channel too: a matching photo of another date never outranks (or joins) the hits inside it
+        val live = groups.values.filter { g -> g.memories.isNotEmpty() && (window == null || g.matches == 0 || (frames[g.frameId]?.ts ?: g.memories.minOf { it.createdAt }).let { it >= window.fromMs && it < window.toMs }) }
+        val texts = live.associateWith { card(it, frames[it.frameId], people, withRelation = true) }
         // A state question ("where did I park") keeps the recall's newest-first order: similarity must not push the latest state down.
-        val sim = if (com.rokid.context.orchestration.retrieval.OrderRules.isStateQuestion(q)) null else similarity(q, live.map { texts.getValue(it) })
+        val sim = if (com.rokid.context.orchestration.retrieval.OrderRules.isStateQuestion(q)) null else similarity(q, live.map { card(it, frames[it.frameId], people, withRelation = false) })     // the relation word is added only to the text the ANSWER model gets, never to embed input
         val ranked = live.withIndex().sortedWith(
             compareByDescending<IndexedValue<Group>> { it.value.matches > 0 }
                 .thenByDescending { if (it.value.matches > 0) it.value.matches else 0 }
                 .thenByDescending { sim?.get(it.index) ?: 0.0 }
+                .thenByDescending { if (sim == null) (frames[it.value.frameId]?.ts ?: 0L) else 0L }     // no similarity (no local embedder): newest first
                 .thenBy { it.value.order },
         ).map { it.value }.take(SHORTLIST)
         val lines = AskText.bounded(ranked.map { texts.getValue(it) }, MAX_CHARS)
@@ -97,7 +102,7 @@ class EvidenceCards(
         for (g in groups.values) g.frameId?.let { f -> byFrame[f]?.let { g.memories += it.sortedBy { m -> m.createdAt }.take(PER_FRAME_MAX) } }
     }
 
-    private suspend fun card(g: Group, frame: FrameEntity?, people: List<NamedPerson>): String {
+    private suspend fun card(g: Group, frame: FrameEntity?, people: List<NamedPerson>, withRelation: Boolean): String {
         val ms = g.memories
         val at = frame?.ts ?: ms.minOf { it.createdAt }
         val present = LinkedHashMap<String, String>() // person id to "Name (relation)" or "possibly Name"
@@ -108,7 +113,7 @@ class EvidenceCards(
                 val slug = m.tags.split(' ').firstOrNull { it.startsWith("person:") }
                 val p = slug?.let { s -> people.firstOrNull { DetectionTags.token("person", it.name) == s } }
                 if (p != null) {
-                    val rel = relations.relationOf(p.id)?.trim()?.takeIf { it.isNotEmpty() }
+                    val rel = if (withRelation) relations.relationOf(p.id)?.trim()?.takeIf { it.isNotEmpty() } else null
                     val label = p.name + (rel?.let { " ($it)" } ?: "")
                     present[p.id] = if ("tier:possible" in m.tags && present[p.id] == null) "possibly $label" else label
                 } else m.tags.split(' ').firstOrNull { it.startsWith("count:") }?.removePrefix("count:")?.toIntOrNull()?.let { unnamed = maxOf(unnamed, it) }
@@ -127,8 +132,8 @@ class EvidenceCards(
         if (texts.isNotEmpty()) parts += "text in photo: ${texts.distinct().take(6).joinToString("; ")}"
         if (captions.isNotEmpty()) parts += "captions: ${captions.distinct().take(6).joinToString(" | ")}"
         g.frameId?.let { f -> try { scene(f) } catch (c: CancellationException) { throw c } catch (_: Exception) { null } }?.takeIf { it.isNotBlank() }?.let { parts += "scene: ${clip(it, 300)}" }
-        parts += "ids ${ms.joinToString(" ") { it.id }}"
-        return clip(parts.joinToString(" · "), MAX_CARD_CHARS)
+        // the ids are what the answer cites: the CONTENT is clipped to make room, never the ids
+        return clip(parts.joinToString(" · "), MAX_CARD_CHARS) + " · ids ${ms.joinToString(" ") { it.id }}"
     }
 
     /** Cosine of each card text to the question; null when there is no embedder or it fails (the order then stays the recall's). */
@@ -136,7 +141,7 @@ class EvidenceCards(
         if (cards.isEmpty()) return null
         return try {
             val e = kotlinx.coroutines.withTimeoutOrNull(EMBED_TIMEOUT_MS) {
-                val emb = embedder() ?: return@withTimeoutOrNull null
+                val emb = embedder()?.takeIf { it.local }?.embedder ?: return@withTimeoutOrNull null     // a remote endpoint never receives card text
                 val qv = emb.embedQuery(question)
                 emb.embedDocuments(cards).map { cosine(qv, it) }
             }
@@ -156,7 +161,7 @@ class EvidenceCards(
     companion object {
         private const val TAG = "EvidenceCards"
         const val SHORTLIST = 30
-        /** One card's bound and the whole block's (a 30-card shortlist of short cards fits; the lowest-ranked whole cards drop first). */
+        /** One card's CONTENT bound (its ids are added after it, whole) and the whole block's (the lowest-ranked whole cards drop first). */
         const val MAX_CARD_CHARS = 900
         const val MAX_CHARS = 9_000
         private const val PER_TOKEN = 60
