@@ -1,6 +1,7 @@
 package com.rokid.context.work.frames.detect
 
 import android.content.Context
+import com.rokid.context.ai.detect.DetectionRefused
 import com.rokid.context.ai.detect.DetectionTags
 import com.rokid.context.ai.detect.EnrolledPerson
 import com.rokid.context.ai.detect.FaceMatcher
@@ -25,14 +26,16 @@ object FaceNamesPass {
 
     /** The runner's [DetectionRunner] `analyse` seam for the names pass: [faces] runs the face models on a decoded photo (with fingerprints). */
     fun analyser(
-        index: FaceIndex, people: suspend () -> List<EnrolledPerson>, decode: (path: String) -> Rgb?, faces: suspend (Rgb) -> List<FaceResult>, times: StageTimes,
+        index: FaceIndex, people: suspend () -> List<EnrolledPerson>, decode: (path: String) -> Rgb?, faces: suspend (Rgb) -> List<FaceResult>, times: StageTimes, active: () -> Boolean = { true },
     ): suspend (FrameEntity) -> PhotoAnalysis? = { f ->
+        if (!active()) throw DetectionRefused(DetectionRefused.Reason.SWITCHED_OFF)     // naming went off: nothing is read, indexed or passed
         val generation = MemoryWipe.generation.get()     // BEFORE the photo is read
         val enrolled = people()
         val stored = index.get(f.id)
         if (stored != null) named(stored.faces.map { it.result() }, stored.imgW, stored.imgH, enrolled, times)
         else times.time(StageTimes.Stage.DECODE) { decode(f.path) }?.let { rgb ->
             val found = times.time(StageTimes.Stage.FACE) { faces(rgb) }.filter { it.embedding != null && it.box.w >= FaceThresholds.MIN_FACE_WIDTH_PX }
+            if (!active()) throw DetectionRefused(DetectionRefused.Reason.SWITCHED_OFF)
             index.put(f.id, IndexedPhoto(rgb.w, rgb.h, found.map { IndexedFace(it.box.x, it.box.y, it.box.w, it.box.h, it.box.score, it.embedding!!) }), generation)
             named(found, rgb.w, rgb.h, enrolled, times)
         }

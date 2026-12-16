@@ -29,6 +29,16 @@ interface SecureStore {
     suspend fun delete(name: String)
     suspend fun names(prefix: String = ""): List<String>
     suspend fun wipe()
+
+    /** Like [get] but says WHY there is nothing: [StoreRead.Absent] (no such entry), [StoreRead.Corrupt] (the entry failed authentication or is malformed: its content is gone for good) or [StoreRead.Unreadable] (a failure that may pass, such as a Keystore error). The default cannot tell the last two from absence. */
+    suspend fun getChecked(name: String): StoreRead = get(name)?.let { StoreRead.Data(it) } ?: StoreRead.Absent
+}
+
+sealed class StoreRead {
+    class Data(val bytes: ByteArray) : StoreRead()
+    object Absent : StoreRead()
+    object Corrupt : StoreRead()
+    object Unreadable : StoreRead()
 }
 
 /** The AES key behind a [SecureStore]. Production: an Android Keystore key that cannot be exported; tests: an in-memory key (Robolectric has no real Keystore). */
@@ -73,6 +83,8 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
     }
 
     override suspend fun get(name: String): ByteArray? = withContext(Dispatchers.IO) { lock.withLock { read(File(dir, fileName(name)), name) } }
+
+    override suspend fun getChecked(name: String): StoreRead = withContext(Dispatchers.IO) { lock.withLock { readChecked(File(dir, fileName(name)), name) } }
 
     override suspend fun delete(name: String) = withContext(Dispatchers.IO) { lock.withLock { File(dir, fileName(name)).delete(); Unit } }
 
@@ -124,6 +136,22 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
             decrypt(ivB, i.readBytes(), nm)
         }
     } catch (_: Exception) { null }
+
+    /** A clear authentication failure or a malformed file is [StoreRead.Corrupt]; any other failure (the Keystore, the disk) may be transient and is [StoreRead.Unreadable]. */
+    private fun readChecked(f: File, name: String): StoreRead {
+        if (!f.isFile) return StoreRead.Absent
+        return try {
+            DataInputStream(f.inputStream().buffered()).use { i ->
+                if (i.readUnsignedByte() != VERSION) return StoreRead.Corrupt
+                val ivH = ByteArray(IV_BYTES).also { i.readFully(it) }
+                val h = ByteArray(i.readUnsignedShort()).also { i.readFully(it) }
+                val nm = name.toByteArray(Charsets.UTF_8)
+                if (!decrypt(ivH, h, HEADER_AAD).contentEquals(nm)) return StoreRead.Corrupt
+                val ivB = ByteArray(IV_BYTES).also { i.readFully(it) }
+                StoreRead.Data(decrypt(ivB, i.readBytes(), nm))
+            }
+        } catch (_: javax.crypto.AEADBadTagException) { StoreRead.Corrupt } catch (_: java.io.EOFException) { StoreRead.Corrupt } catch (_: Exception) { StoreRead.Unreadable }
+    }
 
     companion object {
         /** `files/my_details`: pinned in BackupRulesTest and removed by Delete all. */

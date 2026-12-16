@@ -93,10 +93,11 @@ class DetectionRunner(
                                 DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_OCR, a.text, generation, model = "ppocr-v3") +
                                 DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_FACE, a.people, generation, model = "yunet")
                         }
+                        var namingSkipped = false
                         for ((personId, named) in a.names.groupBy({ it.personId }, { it.tag })) {
-                            if (!namingOn()) break
+                            if (!namingOn()) { namingSkipped = true; break }
                             if (!personPresent(personId)) continue
-                            if (!namingOn()) break   // switched off while personPresent() was suspended
+                            if (!namingOn()) { namingSkipped = true; break }   // switched off while personPresent() was suspended
                             val source = DetectionTagWriter.faceNameSource(personId)
                             tagged += times.time(StageTimes.Stage.WRITE) { FaceNames.nameWrite { DetectionTagWriter.write(context, f.id, source, named, generation, model = "yunet+sface", gate = { personPresent(personId) && namingOn() }) } }
                             // a note written before boxes existed gets its box added IN PLACE (same row); a refused store keeps the frame for the next run
@@ -105,6 +106,8 @@ class DetectionRunner(
                             // removed while this photo was being written: sweep the note (Forget of the person ran before it existed)
                             if (!personPresent(personId)) named.mapNotNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("person:") } }.distinct().forEach { FaceNames.sweep(context, it) }
                         }
+                        // a name was skipped because naming went off: the photo is NOT passed, so the same roster names it when naming is back
+                        if (namingSkipped) return result(Stop.NOT_ALLOWED)
                     }
                 } catch (e: DetectionRefused) {
                     return result(when (e.reason) { DetectionRefused.Reason.BUSY -> Stop.BUSY; DetectionRefused.Reason.MODEL_MISSING -> Stop.MODELS_MISSING; else -> Stop.NOT_ALLOWED })

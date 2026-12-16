@@ -9,6 +9,7 @@ import com.rokid.context.memory.MemoryGraph
 import com.rokid.context.orchestration.forget.ForgetActions
 import com.rokid.context.orchestration.forget.OnDeviceModels
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -22,7 +23,12 @@ object FaceNames {
 
     /** The switch as the owner set it (the Settings screen shows this). */
     fun switchOn(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false) }.getOrDefault(false)
-    fun setSwitch(context: Context, on: Boolean) { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply() }
+    fun setSwitch(context: Context, on: Boolean) {
+        val app = context.applicationContext
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
+        // v1.20 policy: the face index exists only while naming is in force, so turning the switch off wipes it (the detection worker repeats the check if this is interrupted)
+        if (!on) kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { runCatching { FaceIndexes.wipeIfNotNaming(app, naming = false) } }
+    }
 
     /** Whether names may be matched right now: the switch and the master switch. */
     fun enabled(context: Context): Boolean = switchOn(context) && OnDeviceModels.enabled(context)
@@ -51,6 +57,7 @@ object FaceNames {
             nameWrites.withLock { }   // an in-flight write finishes (its gate ran before the mark); later ones are refused by the gate
             if (!sweep(context, token(person.name))) return@withContext false
             vault.remove(person.id)
+            if (runCatching { vault.people().isEmpty() }.getOrDefault(false)) runCatching { FaceIndexes.wipeIfNotNaming(context, naming = false) }     // the last person is gone: naming is out of force, so no fingerprints stay
             true
         } finally { removing -= person.id }
     }

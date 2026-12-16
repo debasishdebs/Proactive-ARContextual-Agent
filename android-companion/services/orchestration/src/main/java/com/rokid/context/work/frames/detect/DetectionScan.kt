@@ -8,12 +8,12 @@ import com.rokid.context.orchestration.forget.OnDeviceModels
 /**
  * Which detectors can run now and what the scan is for: its [signature] changes when the models present or the registered vehicles change, which restarts the MAIN scan (vehicles, plates, text, faces) over earlier photos.
  * The enrolled people are NOT part of it (v1.20): they drive the separate names pass, whose [namesSignature] changes when someone is enrolled or removed and restarts only that pass.
- * [faceIndexOn]: fingerprints are stored only while "Recognise people by name" is in force and the recogniser is on the phone (they are biometric).
+ * [faceIndexOn]: fingerprints are kept only while naming is in force (the switch on, the recogniser on the phone, at least one person enrolled): they are biometric. The names signature also holds whether the face detector is present: when it arrives the main scan restarts, and so does the names pass, so photos that got their face tag late are visited.
  */
 class ScanState(val vehicleOn: Boolean, val ocrOn: Boolean, val faceOn: Boolean, val enrolled: List<EnrolledPerson>, registry: Int, val faceIndexOn: Boolean = false) {
     val naming get() = enrolled.isNotEmpty()
     val signature = "v${if (vehicleOn) 1 else 0}o${if (ocrOn) 1 else 0}f${if (faceOn) 1 else 0}r$registry"
-    val namesSignature = FaceNames.signature(enrolled)
+    val namesSignature = FaceNames.signature(enrolled) + "f${if (faceOn) 1 else 0}"
 }
 
 /** The one place that works out [ScanState]: the worker runs by it and the progress screens compare the shared cursor with it. */
@@ -21,8 +21,11 @@ object DetectionScan {
     suspend fun state(app: Context): ScanState {
         val enrolled = if (FaceNames.enabled(app) && DetectionEngines.faceNamesReady(app)) FaceVaults.get().people() else emptyList()
         val registry = OwnedVehiclesStore(app).all().map { it.type + it.registration }.sorted().hashCode()
-        return ScanState(DetectionEngines.vehicleReady(app), DetectionEngines.ocrReady(app), DetectionEngines.faceReady(app), enrolled, registry, FaceNames.enabled(app) && DetectionEngines.faceNamesReady(app))
+        return ScanState(DetectionEngines.vehicleReady(app), DetectionEngines.ocrReady(app), DetectionEngines.faceReady(app), enrolled, registry, enrolled.isNotEmpty())
     }
+
+    /** How far the names pass may go: the main scan's position (a photo it has not reached has no face tag yet), or 0 when the main scan is restarting under another signature. */
+    fun namesCap(prefs: android.content.SharedPreferences, mainSignature: String): Long = if (prefs.getString("signature", "") == mainSignature) prefs.getLong("lastRow", 0L) else 0L
 
     private val LEGACY = Regex("""^(v\do\df\d)n[^r]*r(-?\d+)$""")
 

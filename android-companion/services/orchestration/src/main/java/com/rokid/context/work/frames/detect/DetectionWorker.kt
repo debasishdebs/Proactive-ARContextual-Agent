@@ -22,6 +22,8 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result {
         val app = applicationContext
         val scan = DetectionScan.state(app)
+        // v1.20 policy: the face index exists only while naming is in force; whatever is left (switch off, last person removed) goes
+        runCatching { FaceIndexes.wipeIfNotNaming(app, scan.naming) }
         val vehicleOn = scan.vehicleOn; val ocrOn = scan.ocrOn; val faceOn = scan.faceOn
         if (!OnDeviceModels.enabled(app) || (!vehicleOn && !ocrOn && !faceOn)) return Result.success()
         // v1.20: the main scan no longer depends on the people. With "Recognise people by name" on and the recogniser present it also stores each face's fingerprint in the face index (faceIndexOn); the names pass below does the naming.
@@ -34,7 +36,8 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             ocr = { rgb, w, h -> if (ocrOn) DetectionEngines.ocr(app).read(rgb, w, h) else emptyList() },
             owned = { ownedNow },     // read once per run: a change of plates changes the scan signature and restarts the scan
             faces = { rgb, w, h -> if (faceOn) DetectionEngines.face(app).faces(rgb, w, h).map { it.box } else emptyList() },
-            faceTemplates = if (indexOn && faceOn) { rgb, w, h -> DetectionEngines.face(app).faces(rgb, w, h, withEmbeddings = true) } else null,
+            // fingerprints only while naming is in force RIGHT NOW (asked for every photo: turning the switch off stops collecting at once)
+            faceTemplates = if (indexOn && faceOn) { rgb, w, h -> DetectionEngines.face(app).faces(rgb, w, h, withEmbeddings = FaceNames.enabled(app)) } else null,
             times = times,
         )
         val db = MemoryGraph.get(app).db
@@ -50,7 +53,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             done = { f -> val id = f.id; val m = db.memoryDao(); System.currentTimeMillis() - f.ts >= RECENT_MS && (!vehicleOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_DETECTOR}_${id}_") > 0) && (!ocrOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_OCR}_${id}_") > 0) && (!faceOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_FACE}_${id}_") > 0) },
             idAt = { row -> db.frameDao().idAt(row) },
             times = times,
-            onFaces = { id, w, h, found, generation -> if (indexOn) index.put(id, IndexedPhoto(w, h, found.mapNotNull { r -> r.embedding?.let { IndexedFace(r.box.x, r.box.y, r.box.w, r.box.h, r.box.score, it) } }), generation) },
+            onFaces = { id, w, h, found, generation -> if (indexOn && FaceNames.enabled(app)) index.put(id, IndexedPhoto(w, h, found.mapNotNull { r -> r.embedding?.let { IndexedFace(r.box.x, r.box.y, r.box.w, r.box.h, r.box.score, it) } }), generation) },
             selfTest = { runCatching { pipeline.analyse(ByteArray(64 * 64 * 3), 64, 64); true }.getOrDefault(false) })
         // the periodic request and its chained successor must never analyse the same library twice at once
         if (!running.compareAndSet(false, true)) return Result.success()
@@ -88,7 +91,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val times = StageTimes()
         index.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() }     // photos forgotten while the index was not listening
         val capped: suspend (Long, Int) -> List<Pair<Long, com.rokid.context.memory.db.FrameEntity>> = { after, n ->
-            val cap = if (prefs.getString("signature", "") == mainSignature) prefs.getLong("lastRow", 0L) else 0L
+            val cap = DetectionScan.namesCap(prefs, mainSignature)
             if (after >= cap) emptyList() else frames(after, n).filter { it.first <= cap }
         }
         val dummy = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() })     // never asked: the analyser below replaces the pipeline
@@ -98,7 +101,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             personPresent = { id -> !FaceNames.isRemoving(id) && vault.people().any { it.id == id } },
             namingOn = { FaceNames.enabled(app) },
             times = times,
-            analyse = FaceNamesPass.analyser(index, { vault.people() }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times))
+            analyse = FaceNamesPass.analyser(index, { vault.people() }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times, active = { FaceNames.enabled(app) }))
         val o = DetectionDrain({ n -> try { runner.runOnce(n) } finally { index.flush() } }, android.os.SystemClock::elapsedRealtime, budgetMs = budgetMs, batch = NAMES_BATCH, stopped = { isStopped }).drain()
         val n = o.processed; val saved = o.tagged; val analysed = o.analysed; val state = o.last.name; val stageMs = o.times.logText()
         PcLog.i(TAG, "names run processed=$n tagged=$saved analysed=$analysed stop=$state $stageMs")

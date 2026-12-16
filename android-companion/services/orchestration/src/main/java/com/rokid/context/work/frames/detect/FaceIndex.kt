@@ -6,6 +6,7 @@ import com.rokid.context.ai.detect.FaceResult
 import com.rokid.context.memory.forget.ForgetListener
 import com.rokid.context.work.mydetails.KeystoreSecureStore
 import com.rokid.context.work.mydetails.SecureStore
+import com.rokid.context.work.mydetails.StoreRead
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayInputStream
@@ -25,34 +26,63 @@ class IndexedPhoto(val imgW: Int, val imgH: Int, val faces: List<IndexedFace>)
 /**
  * The face fingerprint index (v1.20): for every photo with a face, its faces' boxes and SFace embeddings, so a new person is matched against stored fingerprints without opening a photo or running a model. Kept in the
  * Keystore-encrypted [SecureStore] (the phone database is not encrypted), in [BUCKETS] large blobs `faceindex/<n>` (a photo lives in the bucket of its id's hash): each blob is decrypted at most once per process and
- * rewritten by [flush], never once per photo. A blob that cannot be read or authenticated reads as empty and its photos are indexed again; nothing here throws to a caller. The `my_details` folder is excluded from backup and
- * device transfer (BackupRulesTest); Forget of a photo and Delete all come through [listener]. Nothing is logged.
+ * rewritten by [flush], never once per photo. A blob that FAILS AUTHENTICATION (or is malformed) reads as empty and its photos are indexed again; a blob that merely could not be read (a Keystore or disk error) is NOT cached
+ * as empty and is never overwritten: its photos are neither read nor written until it can be read. Nothing here throws to a caller. A Forget that cannot rewrite its blob leaves a persistent pending-delete entry
+ * (`faceindex/pending`) that is retried at every [flush] and refuses the photo meanwhile. The `my_details` folder is excluded from backup and device transfer (BackupRulesTest); Forget of a photo and Delete all come through
+ * [listener]; the policy that the index exists only while naming is in force is kept by the callers. Nothing is logged.
  */
 class FaceIndex(
     private val store: SecureStore,
-    /** Asked with the generation captured before a photo was read: false when Delete all ran since (production: the provenance gate). */
-    private val fence: suspend (generation: Long) -> Boolean = { true },
+    /** Asked inside [put] with the photo and the generation captured before it was read: false when Delete all ran since or the photo was forgotten or is gone (production: the provenance gate). */
+    private val fence: suspend (frameId: String, generation: Long) -> Boolean = { _, _ -> true },
+    /** Told true when something is kept and false when everything is wiped, so a cheap check can tell whether a wipe is needed. */
+    private val marker: (present: Boolean) -> Unit = {},
 ) {
     private val lock = Mutex()
     private val loaded = HashMap<Int, MutableMap<String, IndexedPhoto>>()
     private val dirty = HashSet<Int>()
+    private val pending = HashSet<String>()
+    private var pendingLoaded = false
 
     private fun bucket(frameId: String) = (frameId.hashCode() and 0x7fffffff) % BUCKETS
 
-    private suspend fun load(n: Int): MutableMap<String, IndexedPhoto> = loaded.getOrPut(n) {
-        (runCatching { store.get("$PREFIX$n") }.getOrNull()?.let { decode(it) } ?: emptyMap()).toMutableMap()
+    /** The bucket, or null when it could not be read (not cached: the next call tries again). */
+    private suspend fun load(n: Int): MutableMap<String, IndexedPhoto>? {
+        loaded[n]?.let { return it }
+        val m = when (val r = runCatching { store.getChecked("$PREFIX$n") }.getOrDefault(StoreRead.Unreadable)) {
+            is StoreRead.Data -> decode(r.bytes)?.toMutableMap() ?: HashMap()
+            StoreRead.Absent, StoreRead.Corrupt -> HashMap()
+            StoreRead.Unreadable -> return null
+        }
+        loaded[n] = m
+        return m
     }
 
-    suspend fun get(frameId: String): IndexedPhoto? = lock.withLock { load(bucket(frameId))[frameId] }
+    private suspend fun ensurePending() {
+        if (pendingLoaded) return
+        when (val r = runCatching { store.getChecked(PENDING) }.getOrDefault(StoreRead.Unreadable)) {
+            is StoreRead.Data -> { pending += String(r.bytes, Charsets.UTF_8).lines().filter { it.isNotEmpty() }; pendingLoaded = true }
+            StoreRead.Absent, StoreRead.Corrupt -> pendingLoaded = true
+            StoreRead.Unreadable -> {}
+        }
+    }
 
-    /** Keeps [photo] for [frameId] in memory until [flush]. Refused (false) when Delete all ran since [generation] was captured, or there is nothing usable to keep. */
+    private suspend fun persistPending() {
+        try { if (pending.isEmpty()) store.delete(PENDING) else store.put(PENDING, pending.joinToString("\n").toByteArray(Charsets.UTF_8)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+    }
+
+    suspend fun get(frameId: String): IndexedPhoto? = lock.withLock { ensurePending(); if (frameId in pending) null else load(bucket(frameId))?.get(frameId) }
+
+    /** Keeps [photo] for [frameId] in memory until [flush]. Refused (false) when the fence says the photo was forgotten, gone or Delete all ran since [generation] was captured, when a Forget of it is still pending, when its bucket cannot be read, or when there is nothing usable to keep. */
     suspend fun put(frameId: String, photo: IndexedPhoto, generation: Long): Boolean = lock.withLock {
-        if (!fence(generation) || photo.faces.isEmpty() || photo.faces.size > MAX_FACES || photo.faces.any { it.embedding.isEmpty() || it.embedding.size > MAX_DIM }) return@withLock false
-        val n = bucket(frameId); load(n)[frameId] = photo; dirty += n; true
+        ensurePending()
+        if (!pendingLoaded || frameId in pending || photo.faces.isEmpty() || photo.faces.size > MAX_FACES || photo.faces.any { it.embedding.isEmpty() || it.embedding.size > MAX_DIM } || !fence(frameId, generation)) return@withLock false
+        val n = bucket(frameId); val b = load(n) ?: return@withLock false
+        b[frameId] = photo; dirty += n; marker(true); true
     }
 
-    /** Writes the buckets that changed. A bucket that cannot be stored stays dirty and is tried again next time. */
-    suspend fun flush() = lock.withLock { writeDirty() }
+    /** Writes the buckets that changed (and retries any Forget that could not be applied). A bucket that cannot be stored stays dirty and is tried again next time. */
+    suspend fun flush() = lock.withLock { ensurePending(); if (pending.isNotEmpty()) applyPending() else writeDirty() }
 
     private suspend fun writeDirty() {
         for (n in dirty.toList()) {
@@ -61,14 +91,22 @@ class FaceIndex(
         }
     }
 
-    /** Drops the photos' entries at once (a Forget must not wait for the next flush). */
-    suspend fun remove(frameIds: Collection<String>) = lock.withLock {
-        for (id in frameIds) { val n = bucket(id); if (load(n).remove(id) != null) dirty += n }
+    /** Takes every pending photo out of its bucket and rewrites the buckets; an id stays pending until its bucket was read and rewritten. */
+    private suspend fun applyPending() {
+        for (id in pending.toList()) { val n = bucket(id); val b = load(n) ?: continue; if (b.remove(id) != null) dirty += n }
         writeDirty()
+        val before = pending.size
+        pending.removeAll { id -> val n = bucket(id); loaded[n] != null && n !in dirty }
+        if (pending.size != before) persistPending()
     }
 
-    /** Every indexed photo id (loads all buckets once). */
-    suspend fun ids(): List<String> = lock.withLock { (0 until BUCKETS).flatMap { load(it).keys } }
+    /** A Forget: the photos are refused and marked pending at once (persistently), then removed from their buckets. When a bucket cannot be rewritten the marker stays and [flush] retries it (also after a restart). */
+    suspend fun remove(frameIds: Collection<String>) = lock.withLock {
+        ensurePending(); pending += frameIds; persistPending(); applyPending()
+    }
+
+    /** Every indexed photo id (loads all buckets once; a bucket that cannot be read is skipped). */
+    suspend fun ids(): List<String> = lock.withLock { (0 until BUCKETS).flatMap { load(it)?.keys ?: emptySet() } }
 
     /** Removes the entries of photos that no longer exist: [existing] answers which of the given ids are still stored. */
     suspend fun prune(existing: suspend (List<String>) -> Set<String>) {
@@ -76,13 +114,14 @@ class FaceIndex(
         if (gone.isNotEmpty()) remove(gone)
     }
 
-    /** Delete all: the memory copy and every stored bucket. */
+    /** Delete all, or naming no longer in force: the memory copy and every stored bucket (the names are deleted directly, so a failing Keystore cannot leave one listed-but-unseen). */
     suspend fun wipe() = lock.withLock {
-        loaded.clear(); dirty.clear()
-        try { store.names(PREFIX).forEach { store.delete(it) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+        loaded.clear(); dirty.clear(); pending.clear(); pendingLoaded = true
+        try { (0 until BUCKETS).forEach { store.delete("$PREFIX$it") }; store.delete(PENDING); store.names(PREFIX).forEach { store.delete(it) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+        marker(false)
     }
 
-    /** The buckets still on disk after [wipe] (a test reads it; Delete all counts a leftover). */
+    /** The entries still on disk after [wipe] (a test reads it; Delete all counts a leftover). */
     suspend fun stored(): Int = runCatching { store.names(PREFIX).size }.getOrDefault(0)
 
     private fun encode(m: Map<String, IndexedPhoto>): ByteArray {
@@ -130,6 +169,7 @@ class FaceIndex(
 
     companion object {
         const val PREFIX = "faceindex/"
+        private const val PENDING = "faceindex/pending"
         const val BUCKETS = 64
         private const val VERSION = 1
         private const val MAX_PHOTOS = 200_000; private const val MAX_FACES = 64; private const val MAX_DIM = 512; private const val MAX_SIDE = 20_000; private const val MAX_ID = 200
@@ -140,9 +180,21 @@ class FaceIndex(
 /** The process-wide index over the app's encrypted store (made on first use, so the Keystore is not touched at start). */
 object FaceIndexes {
     @Volatile private var index: FaceIndex? = null
-    fun get(context: Context): FaceIndex = index ?: synchronized(this) { index ?: FaceIndex(KeystoreSecureStore(context.applicationContext), fence(context.applicationContext)).also { index = it } }
+    private const val KEY = "index_present"
+    fun get(context: Context): FaceIndex = index ?: synchronized(this) {
+        val app = context.applicationContext
+        index ?: FaceIndex(KeystoreSecureStore(app), fence(app)) { on -> runCatching { app.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply() } }.also { index = it }
+    }
 
-    /** The Delete all fence through the provenance gate (the one place that compares the wipe generation). */
-    fun fence(context: Context): suspend (Long) -> Boolean = { g -> com.rokid.context.provenance.ProvenanceGate.forGraph(com.rokid.context.memory.MemoryGraph.get(context)).check(emptyList<String>(), g) !is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied }
+    /** True when something may be stored (a cheap check, so "naming is off, wipe whatever is left" does not open the Keystore every time). */
+    fun mayExist(context: Context): Boolean = runCatching { context.applicationContext.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false) }.getOrDefault(true)
+
+    /** The index exists only while naming is in force (policy v1.20): wipes it when the switch goes off or the last person is removed. */
+    suspend fun wipeIfNotNaming(context: Context, naming: Boolean) { if (!naming && mayExist(context)) get(context).wipe() }
+
+    /** The Delete all and Forget fence through the provenance gate (the one place that compares the wipe generation and checks the photo is still there and not forgotten). */
+    fun fence(context: Context): suspend (String, Long) -> Boolean = { frameId, g ->
+        com.rokid.context.provenance.ProvenanceGate.forGraph(com.rokid.context.memory.MemoryGraph.get(context)).check(com.rokid.context.model.PayloadSources.stored(listOf(frameId), emptyList()), g, requirePresent = true) !is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied
+    }
     internal fun installForTests(i: FaceIndex?) { synchronized(this) { index = i } }
 }

@@ -63,10 +63,10 @@ class FaceIndexPassTest {
     private fun frames(): suspend (Long, Int) -> List<Pair<Long, FrameEntity>> = { after, n -> val rows = db.frameDao().afterRow(after, n); val by = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }; rows.mapNotNull { r -> by[r.id]?.let { r.rid to it } } }
 
     /** The names pass as the worker builds it, with a pipeline that fails the test if anything but the face step is asked. */
-    private fun namesRunner(index: FaceIndex, people: List<EnrolledPerson>, cur: Cur, decodes: MutableList<String>, engine: suspend (Rgb) -> List<FaceResult>, namingOn: () -> Boolean = { true }, times: StageTimes = StageTimes()): DetectionRunner {
+    private fun namesRunner(index: FaceIndex, people: List<EnrolledPerson>, cur: Cur, decodes: MutableList<String>, engine: suspend (Rgb) -> List<FaceResult>, namingOn: () -> Boolean = { true }, times: StageTimes = StageTimes(), sig: String = FaceNames.signature(people)): DetectionRunner {
         val strict = DetectionPipeline({ _, _, _ -> throw AssertionError("vehicle detector must not run") }, { _, _, _ -> throw AssertionError("OCR must not run") }, { emptyList() })
         val decode: (String) -> Rgb? = { decodes += it; Rgb(ByteArray(80 * 40 * 3), 80, 40) }
-        return DetectionRunner(ctx, frames(), decode, strict, { true }, cur, FaceNames.signature(people), done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+        return DetectionRunner(ctx, frames(), decode, strict, { true }, cur, sig, done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
             namingOn = namingOn, times = times, analyse = FaceNamesPass.analyser(index, { people }, decode, engine, times))
     }
 
@@ -223,5 +223,91 @@ class FaceIndexPassTest {
         val seq = listOf(a, b).iterator()
         val o = DetectionDrain({ seq.next() }, { 0L }).drain()
         assertEquals(7, o.analysed); assertEquals(80L, o.times[StageTimes.Stage.OCR]); assertEquals(11, o.processed)
+    }
+
+    // ---- review fixes ----
+    private class Flaky(val inner: com.rokid.context.work.mydetails.SecureStore) : com.rokid.context.work.mydetails.SecureStore by inner {
+        @Volatile var unreadable = true
+        override suspend fun getChecked(name: String) = if (unreadable && name.startsWith(FaceIndex.PREFIX)) com.rokid.context.work.mydetails.StoreRead.Unreadable else inner.getChecked(name)
+    }
+
+    @Test fun aFingerprintCannotComeBackAfterItsPhotoWasForgottenOrIsGone() = runBlocking {
+        val i = FaceIndex(InMemorySecureStore(), FaceIndexes.fence(ctx)); val g = MemoryWipe.generation.get()
+        assertTrue(i.put("f1", photo(floatArrayOf(1f, 0f)), g))
+        i.remove(listOf("f1")); db.frameDao().deleteByIds(listOf("f1"))
+        assertFalse("the analysis that was in flight cannot put it back", i.put("f1", photo(floatArrayOf(1f, 0f)), g)); assertNull(i.get("f1"))
+        assertFalse("a photo that is gone is refused by the fence", i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()))
+    }
+
+    @Test fun aForgetThatCannotRewriteItsBlobIsRetriedAndMeanwhileTheFingerprintIsHidden() = runBlocking {
+        val store = InMemorySecureStore(); val i = FaceIndex(store); i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())
+        val mate = (0..1000).map { "m$it" }.first { (it.hashCode() and 0x7fffffff) % FaceIndex.BUCKETS == ("f1".hashCode() and 0x7fffffff) % FaceIndex.BUCKETS }
+        i.put(mate, photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()); i.flush()     // a neighbour keeps the bucket non-empty, so the rewrite needs a put
+        store.putsBeforeFailure = 1     // the pending marker is stored, the bucket rewrite fails
+        i.remove(listOf("f1"))
+        assertNull(i.get("f1")); assertNull("a restarted process also hides it", FaceIndex(store).get("f1"))
+        assertFalse("and refuses it", FaceIndex(store).put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()))
+        store.putsBeforeFailure = null
+        val restarted = FaceIndex(store); restarted.flush()
+        assertNull(FaceIndex(store).get("f1")); assertNotNull("the neighbour stays", FaceIndex(store).get(mate)); assertNull("the marker is cleared", store.get("${FaceIndex.PREFIX}pending"))
+    }
+
+    @Test fun anUnreadableBlobIsNotCachedAsEmptyAndIsNeverOverwritten() = runBlocking {
+        val inner = InMemorySecureStore(); val first = FaceIndex(inner)
+        first.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()); first.put("f2", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()); first.flush()
+        val flaky = Flaky(inner); val i = FaceIndex(flaky)
+        assertFalse("its bucket cannot be read, so nothing is written to it", i.put("f1", photo(floatArrayOf(1f, 1f)), MemoryWipe.generation.get())); assertNull(i.get("f1")); i.flush()
+        flaky.unreadable = false
+        assertNotNull("a later read finds the original", i.get("f1")); assertNotNull(i.get("f2"))
+        assertEquals(listOf("f1", "f2"), FaceIndex(inner).ids().sorted())
+    }
+
+    @Test fun onlyAClearAuthenticationFailureIsCorruptAndEmpty() = runBlocking {
+        val store = KeystoreSecureStore(ctx, InMemoryKeys()); store.put("${FaceIndex.PREFIX}0", byteArrayOf(1, 2, 3))
+        assertTrue(store.getChecked("${FaceIndex.PREFIX}0") is com.rokid.context.work.mydetails.StoreRead.Data)
+        File(ctx.filesDir, KeystoreSecureStore.DIR).listFiles()!!.forEach { f -> f.writeBytes(f.readBytes().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }) }
+        assertEquals(com.rokid.context.work.mydetails.StoreRead.Corrupt, store.getChecked("${FaceIndex.PREFIX}0"))
+        assertEquals(com.rokid.context.work.mydetails.StoreRead.Absent, store.getChecked("${FaceIndex.PREFIX}9"))
+    }
+
+    @Test fun namingTurnedOffAtWriteTimeLeavesThePhotoForTheSameRosterToName() = runBlocking {
+        faceTag("f1"); val cur = Cur(); val index = FaceIndex(InMemorySecureStore())
+        val r = namesRunner(index, listOf(asha), cur, mutableListOf(), { listOf(ashaFace) }, namingOn = { false }).runOnce()
+        assertEquals(DetectionRunner.Stop.NOT_ALLOWED, r.stop); assertEquals("the cursor did not pass the photo", 0L, cur.cursor); assertEquals(0, found("person:asha").size)
+        namesRunner(index, listOf(asha), cur, mutableListOf(), { listOf(ashaFace) }).runOnce()
+        assertEquals(1, found("person:asha").size)
+    }
+
+    @Test fun aFaceTagThatAppearsLaterBehindTheCursorIsVisitedWhenTheFaceDetectorArrives() = runBlocking {
+        val before = ScanState(true, true, false, listOf(asha), 7); val after = ScanState(true, true, true, listOf(asha), 7)
+        assertTrue(before.namesSignature != after.namesSignature)
+        val cur = Cur(); val e: suspend (Rgb) -> List<FaceResult> = { listOf(ashaFace) }
+        namesRunner(FaceIndex(InMemorySecureStore()), listOf(asha), cur, mutableListOf(), e, sig = before.namesSignature).runOnce()
+        assertEquals("passed: no face tag yet", 0, found("person:asha").size); assertTrue(cur.cursor > 0)
+        faceTag("f1")    // the detector arrived and the main pass tagged it
+        namesRunner(FaceIndex(InMemorySecureStore()), listOf(asha), cur, mutableListOf(), e, sig = after.namesSignature).runOnce()
+        assertEquals(listOf("f1"), found("person:asha").mapNotNull { it.frameId })
+    }
+
+    @Test fun theNamesPassNeverGoesPastTheMainScan() {
+        val p = ctx.getSharedPreferences("cap_test", Context.MODE_PRIVATE); p.edit().clear().putString("signature", "v1o1f1r7").putLong("lastRow", 5L).commit()
+        assertEquals(5L, DetectionScan.namesCap(p, "v1o1f1r7")); assertEquals("the main scan is restarting", 0L, DetectionScan.namesCap(p, "v1o1f0r7"))
+    }
+
+    @Test fun theIndexGoesWhenTheLastPersonIsRemovedButStaysWhileOthersRemain() = runBlocking {
+        val index = FaceIndex(InMemorySecureStore()); FaceIndexes.installForTests(index)
+        ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean("index_present", true).commit()
+        index.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())
+        val vault = com.rokid.context.ai.detect.InMemoryFaceVault().also { it.save(asha); it.save(ravi) }
+        assertTrue(FaceNames.removePerson(ctx, vault, asha)); assertNotNull("others remain: nothing changes", index.get("f1"))
+        assertTrue(FaceNames.removePerson(ctx, vault, ravi)); assertNull("nobody is enrolled: no fingerprints", index.get("f1"))
+    }
+
+    @Test fun turningTheSwitchOffWipesTheIndexAndTheWorkerCheckRepeatsIt() = runBlocking {
+        val index = FaceIndex(InMemorySecureStore()); FaceIndexes.installForTests(index)
+        ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean("index_present", true).commit()
+        index.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())
+        FaceIndexes.wipeIfNotNaming(ctx, naming = true); assertNotNull("naming in force: kept", index.get("f1"))
+        FaceIndexes.wipeIfNotNaming(ctx, naming = false); assertNull(index.get("f1"))
     }
 }
