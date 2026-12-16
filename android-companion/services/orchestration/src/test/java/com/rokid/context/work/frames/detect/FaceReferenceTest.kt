@@ -168,8 +168,11 @@ class FaceReferenceTest {
         assertEquals(2, vault.people().single().templates.size); assertFalse(FaceNames.isRemoving("p1"))
         assertTrue("the signature changed, so the names cursor resets", FaceNames.signature(vault.people()) != sigBefore)
         assertEquals("notes the sweep did not reach stay", listOf("f1", "f2"), framesOf("person:asha"))
-        // a later sweep (a retry) and the restarted pass: the false one is gone, the true one is back
-        assertTrue(FaceNames.sweep(ctx, FaceNames.token("Asha")))
+        assertEquals("the owed sweep is recorded", setOf("p1"), FaceNames.sweepPending(ctx))
+        // the sweep-only retry (the card's button, or the worker before the names pass), then the restarted pass: the false one is gone, the true one is back
+        assertTrue(FaceNames.clearOldNotes(ctx, vault, "p1"))
+        assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx)); assertEquals(0, found("person:asha").size)
+        assertEquals("the names cursor is restarted", "", ctx.getSharedPreferences(DetectionWorker.PROGRESS_PREFS, Context.MODE_PRIVATE).getString(DetectionWorker.NAMES_SIGNATURE, ""))
         namesPass(index, vault.people())
         assertEquals(listOf("f1"), framesOf("person:asha"))
     }
@@ -237,5 +240,25 @@ class FaceReferenceTest {
         release.complete(Unit); change.join()
         runner().runOnce()
         assertEquals(listOf("f1", "f2"), framesOf("person:asha"))
+    }
+
+    @Test fun aCompletedChangeLeavesNoMarkerAndAFailedStoreSetsNone() = runBlocking {
+        val vault = InMemoryFaceVault().also { it.save(asha) }
+        assertEquals(FaceNames.ReferenceOutcome.DONE, FaceNames.changeReference(ctx, vault, asha, asha.templates + away)); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+        val failing = object : FaceVault by vault { override suspend fun setTemplates(personId: String, templates: List<FloatArray>) = false }
+        assertEquals(FaceNames.ReferenceOutcome.FAILED, FaceNames.changeReference(ctx, failing, asha, asha.templates + away)); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+    }
+
+    @Test fun theWorkersRetryClearsTheOwedSweeps() = runBlocking {
+        val vault = InMemoryFaceVault().also { it.save(asha) }
+        DetectionTagWriter.write(ctx, "f1", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface")
+        DataOpGate.shared = DataOpGate(waitMs = 50)
+        val held = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        val job = launch(Dispatchers.Default) { DataOpGate.shared.export { held.complete(Unit); release.await() } }
+        held.await()
+        try { assertEquals(FaceNames.ReferenceOutcome.UPDATED_PARTLY, FaceNames.changeReference(ctx, vault, asha, asha.templates + away)) } finally { release.complete(Unit); job.join() }
+        assertEquals(setOf("p1"), FaceNames.sweepPending(ctx)); assertEquals(1, found("person:asha").size)
+        FaceNames.retryPendingSweeps(ctx, vault)
+        assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx)); assertEquals(0, found("person:asha").size)
     }
 }

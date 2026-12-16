@@ -55,10 +55,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** One enrolled person as the screen shows it. The thumbnail is a small JPEG (or null). */
-class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?, val relation: String? = null, /** How many reference photos (templates) the person has. */ val references: Int = 1)
+class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?, val relation: String? = null, /** How many reference photos (templates) the person has. */ val references: Int = 1, /** Old notes of this person still wait for a sweep after a reference change. */ val sweepPending: Boolean = false)
 
 /** What the outcome of the last add or remove was (shown once, in words). */
-enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED, REFERENCES_FULL, REFERENCES_PARTLY }
+enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED, REFERENCES_FULL, REFERENCES_PARTLY, NOTES_CLEARED }
 
 /** What adding reference photos did: [added] photos gave a usable face and were kept, [skipped] did not (no face, too small, unreadable, or over the person's limit). */
 data class ReferenceReport(val name: String, val added: Int, val skipped: Int)
@@ -116,7 +116,8 @@ object PeopleModel {
         PeopleMessage.NO_PHOTOS -> "No photo was chosen."
         PeopleMessage.MODELS_UNAVAILABLE -> "The face models are not ready: turn on \"Use on-device models\" and download them first."
         PeopleMessage.FAILED -> "That did not work. Try again."
-        PeopleMessage.REFERENCES_PARTLY -> "Photos added, but some old notes could not be cleared. Try again."
+        PeopleMessage.REFERENCES_PARTLY -> "Photos added. Some older notes could not be cleared yet: they will be cleared on the next run, or tap Clear old notes."
+        PeopleMessage.NOTES_CLEARED -> "Old notes cleared. Earlier photos are checked again over the next while."
         PeopleMessage.REFERENCES_FULL -> "This person already has ${FaceEnrolment.MAX_TEMPLATES} reference photos, the most that are kept."
     }
 }
@@ -132,6 +133,8 @@ interface PeopleControl {
     fun add(name: String, photos: List<Uri>)
     /** v1.21: adds 1 to 8 reference photos to an enrolled person (their total is capped); their old notes are re-matched against the new reference. */
     fun addReferences(personId: String, photos: List<Uri>)
+    /** Deletes the old notes a reference change could not clear (v1.21). */
+    fun clearOldNotes(personId: String)
     fun dismissMessage()
     /** Enrols the pack's people from My details (one person at a time, off the main thread). */
     fun enrolFromDetails()
@@ -146,7 +149,8 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
     override fun refresh() { scope.launch { reload() } }
 
     private suspend fun reload(message: PeopleMessage? = null, keep: Boolean = false) {
-        val rows = FaceVaults.get().people().map { PersonRow(it.id, it.name, it.thumbnail, it.relation, it.templates.size) }
+        val pendingSweeps = FaceNames.sweepPending(app)
+        val rows = FaceVaults.get().people().map { PersonRow(it.id, it.name, it.thumbnail, it.relation, it.templates.size, it.id in pendingSweeps) }
         val pending = runCatching { fromDetails().pending() }.getOrDefault(0)
         flow.update { it.copy(switchOn = FaceNames.switchOn(app), masterOn = OnDeviceModels.enabled(app), people = rows, busy = false, message = if (keep) it.message else message, pendingFromDetails = pending, modelsReady = DetectionEngines.faceNamesReady(app)) }
     }
@@ -176,6 +180,14 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
         scope.launch {
             val msg = try { enrol(name, photos) } catch (e: DetectionRefused) { PeopleMessage.MODELS_UNAVAILABLE } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { PeopleMessage.FAILED }
             reload(msg)
+        }
+    }
+
+    override fun clearOldNotes(personId: String) {
+        flow.update { it.copy(busy = true, message = null, reference = null) }
+        scope.launch {
+            val ok = try { FaceNames.clearOldNotes(app, FaceVaults.get(), personId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
+            reload(if (ok) PeopleMessage.NOTES_CLEARED else PeopleMessage.REFERENCES_PARTLY)
         }
     }
 
@@ -271,14 +283,14 @@ fun PeopleRoute(control: PeopleControl, back: () -> Unit, scan: DetectionProgres
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> control.add(pendingName, uris) }
     var pendingPerson by remember { mutableStateOf("") }
     val referencePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> control.addReferences(pendingPerson, uris) }
-    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan, openPhotos, control::setRelation, { id -> pendingPerson = id; referencePicker.launch("image/*") })
+    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan, openPhotos, control::setRelation, { id -> pendingPerson = id; referencePicker.launch("image/*") }, control::clearOldNotes)
 }
 
 @Composable
-fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit, scan: DetectionProgress? = null, onOpenPerson: (String) -> Unit = {}, onSetRelation: (String, String) -> Unit = { _, _ -> }, onAddReferences: (personId: String) -> Unit = {}) {
+fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit, scan: DetectionProgress? = null, onOpenPerson: (String) -> Unit = {}, onSetRelation: (String, String) -> Unit = { _, _ -> }, onAddReferences: (personId: String) -> Unit = {}, onClearOldNotes: (personId: String) -> Unit = {}) {
     var name by remember { mutableStateOf("") }
     var cardId by remember { mutableStateOf<String?>(null) }   // the person whose contact card is open
-    state.people.firstOrNull { it.id == cardId }?.let { p -> ContactCardDialog(p, { onSetRelation(p.id, it) }, { cardId = null; onOpenPerson(p.id) }, { cardId = null }, onAddReferences = { onAddReferences(p.id) }, busy = state.busy, note = state.reference?.let { PeopleModel.referenceReport(it) } ?: state.message?.let { PeopleModel.message(it) }) }
+    state.people.firstOrNull { it.id == cardId }?.let { p -> ContactCardDialog(p, { onSetRelation(p.id, it) }, { cardId = null; onOpenPerson(p.id) }, { cardId = null }, onAddReferences = { onAddReferences(p.id) }, onClearOldNotes = { onClearOldNotes(p.id) }, busy = state.busy, note = state.reference?.let { PeopleModel.referenceReport(it) } ?: state.message?.let { PeopleModel.message(it) }) }
     SettingsPage(PeopleModel.TITLE, back, tag = "people_settings") {
         item {
             SettingsCard {
@@ -316,7 +328,7 @@ fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> 
                 TextFieldRow("Name", name, { name = it }, tag = "person_name", placeholder = "Asha")
                 PrimaryAction(PeopleModel.CHOOSE, { onChoosePhotos(name) }, tag = "person_add", enabled = !state.busy)
                 if (state.busy) NoticeText(PeopleModel.BUSY, tag = "people_busy")
-                state.message?.let { NoticeText(PeopleModel.message(it), error = it != PeopleMessage.ADDED && it != PeopleMessage.REMOVED, tag = "people_message") }
+                state.message?.let { NoticeText(PeopleModel.message(it), error = it != PeopleMessage.ADDED && it != PeopleMessage.REMOVED && it != PeopleMessage.NOTES_CLEARED, tag = "people_message") }
             }
         }
     }

@@ -88,6 +88,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         db: com.rokid.context.memory.db.ContextDatabase, index: FaceIndex, allowed: () -> Boolean, budgetMs: Long,
     ): DetectionDrain.Outcome? {
         val vault = FaceVaults.get()
+        runCatching { FaceNames.retryPendingSweeps(app, vault) }     // a reference change whose old notes could not all be deleted: finish that first (it also restarts this pass)
         val prefs = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
         val times = StageTimes()
         index.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() }     // photos forgotten while the index was not listening

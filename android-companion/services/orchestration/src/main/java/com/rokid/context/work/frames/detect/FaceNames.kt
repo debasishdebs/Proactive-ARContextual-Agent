@@ -57,6 +57,7 @@ object FaceNames {
             nameWrites.withLock { }   // an in-flight write finishes (its gate ran before the mark); later ones are refused by the gate
             if (!sweep(context, token(person.name))) return@withContext false
             vault.remove(person.id)
+            setPending(context, person.id, false)
             runCatching { FaceIndexes.wipeIfNotNaming(context) }     // the last person is gone (a definitely empty roster): naming is out of force, so no fingerprints stay
             true
         } finally { removing -= person.id }
@@ -77,9 +78,37 @@ object FaceNames {
         try {
             nameWrites.withLock { }
             if (!vault.setTemplates(person.id, templates)) return@withContext ReferenceOutcome.FAILED
-            if (sweep(context, token(person.name))) ReferenceOutcome.DONE else ReferenceOutcome.UPDATED_PARTLY
+            setPending(context, person.id, true)      // stored: the old notes are owed a sweep until one completes (a restart or a failure keeps the marker)
+            if (sweep(context, token(person.name))) { setPending(context, person.id, false); ReferenceOutcome.DONE } else ReferenceOutcome.UPDATED_PARTLY
         } finally { removing -= person.id }
     }
+
+    private const val PENDING = "sweep_pending"
+    private val pendingLock = Any()
+    /** Opaque ids of people whose old notes still wait for a sweep after a reference change (no names; in the backup-excluded prefs of the switch). */
+    fun sweepPending(context: Context): Set<String> = runCatching { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(PENDING, emptySet()).orEmpty().toSet() }.getOrDefault(emptySet())
+    private fun setPending(context: Context, id: String, on: Boolean) = synchronized(pendingLock) {
+        val now = sweepPending(context); val next = if (on) now + id else now - id
+        if (next != now) runCatching { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putStringSet(PENDING, next).commit() }
+    }
+
+    /**
+     * The sweep-only retry of a reference change that ended [ReferenceOutcome.UPDATED_PARTLY] (the card's "Clear old notes", and the names pass before it starts): deletes the person's remaining notes under the same mark, restarts the
+     * names pass from the first photo (the notes it may have made meanwhile are swept too, so it must visit every photo again) and clears the marker. True when the marker is clear afterwards (a person who is gone has nothing owed).
+     */
+    suspend fun clearOldNotes(context: Context, vault: FaceVault, personId: String): Boolean = withContext(NonCancellable) {
+        val person = vault.people().firstOrNull { it.id == personId } ?: return@withContext true.also { setPending(context, personId, false) }
+        removing += personId
+        try {
+            nameWrites.withLock { }
+            if (!sweep(context, token(person.name))) return@withContext false
+            runCatching { context.applicationContext.getSharedPreferences(DetectionWorker.PROGRESS_PREFS, Context.MODE_PRIVATE).edit().remove(DetectionWorker.NAMES_SIGNATURE).commit() }
+            setPending(context, personId, false); true
+        } finally { removing -= personId }
+    }
+
+    /** Runs [clearOldNotes] for every person who still owes a sweep (the worker, before the names pass). */
+    suspend fun retryPendingSweeps(context: Context, vault: FaceVault) { for (id in sweepPending(context)) clearOldNotes(context, vault, id) }
 
     /**
      * The newest [limit] photos on which [person] was identified, one per photo with the face box stored on the note (null for a note from before boxes): the PERSON notes carrying `person:<slug>`, newest first.

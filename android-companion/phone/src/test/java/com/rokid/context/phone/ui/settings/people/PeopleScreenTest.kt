@@ -174,4 +174,15 @@ class PeopleScreenTest {
         compose.onNodeWithTag("person_open_0").performClick()
         compose.onNodeWithTag("contact_references_note").assertTextContains(PeopleModel.message(PeopleMessage.NO_FACE))
     }
+
+    @Test fun clearOldNotesIsOnTheCardOnlyWhileASweepIsOwedAndCallsTheLambda() {
+        var cleared: String? = null
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null), PersonRow("p2", "Ravi", null, null, 2, sweepPending = true))), {}, {}, {}, {}, {}, null, {}, { _, _ -> }, {}, { cleared = it }) } }
+        compose.onNodeWithTag("person_open_0").performClick()
+        compose.onNodeWithTag("contact_clear_notes").assertDoesNotExist()
+        compose.onNodeWithTag("contact_close").performClick()
+        compose.onNodeWithTag("person_open_1").performClick()
+        compose.onNodeWithTag("contact_clear_notes").performScrollTo().performClick()
+        assertEquals("p2", cleared)
+    }
 }

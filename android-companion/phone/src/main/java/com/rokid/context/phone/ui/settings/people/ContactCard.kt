@@ -34,6 +34,7 @@ object ContactCardModel {
     const val RELATION_HINT = "e.g. sister, mom. Stays on this phone, encrypted; removing the person deletes it."
     const val SAVE = "Save"
     const val SHOW_MOMENTS = "Show their moments"
+    const val CLEAR_OLD_NOTES = "Clear old notes"
     const val ADD_REFERENCES = "Add reference photos"
     const val REFERENCES_HINT = "More photos of their face make the name more reliable. Their earlier photos are checked again afterwards."
     fun references(n: Int) = "$n reference photo${if (n == 1) "" else "s"}"
@@ -42,7 +43,7 @@ object ContactCardModel {
 
 /** A person's contact card: big photo, name, the owner's relation note and the way to their photos. [onSave] gets the typed text (the control cleans it); saving closes the card. */
 @Composable
-fun ContactCardDialog(person: PersonRow, onSave: (String) -> Unit, onShowMoments: () -> Unit, onDismiss: () -> Unit, onAddReferences: () -> Unit = {}, busy: Boolean = false, note: String? = null) {
+fun ContactCardDialog(person: PersonRow, onSave: (String) -> Unit, onShowMoments: () -> Unit, onDismiss: () -> Unit, onAddReferences: () -> Unit = {}, busy: Boolean = false, note: String? = null, onClearOldNotes: () -> Unit = {}) {
     var relation by remember(person.id) { mutableStateOf(person.relation.orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -58,6 +59,7 @@ fun ContactCardDialog(person: PersonRow, onSave: (String) -> Unit, onShowMoments
                 PrimaryAction(ContactCardModel.SAVE, { onSave(relation); onDismiss() }, tag = "contact_save")
                 SecondaryAction(ContactCardModel.SHOW_MOMENTS, onShowMoments, tag = "contact_moments")
                 SecondaryAction(ContactCardModel.ADD_REFERENCES, onAddReferences, tag = "contact_add_references", enabled = !busy)
+                if (person.sweepPending) SecondaryAction(ContactCardModel.CLEAR_OLD_NOTES, onClearOldNotes, tag = "contact_clear_notes", enabled = !busy)
                 NoticeText(if (busy) PeopleModel.BUSY else note ?: ContactCardModel.REFERENCES_HINT, tag = "contact_references_note")
             }
         },
