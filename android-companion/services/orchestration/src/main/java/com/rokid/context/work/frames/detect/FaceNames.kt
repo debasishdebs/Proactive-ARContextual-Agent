@@ -91,7 +91,9 @@ object FaceNames {
     }
 
     /** Starts a detection run now (the names pass follows the main scan), so a change of people or references is matched in about a minute instead of at the next periodic run. Never throws. */
-    fun kickNames(context: Context) { runCatching { DetectionWorker.enqueueChain(context.applicationContext) } }
+    fun kickNames(context: Context) { runCatching { kicker(context.applicationContext) } }
+    /** The enqueue behind [kickNames] (a test seam: a test that is not about scheduling must not wake the real worker). */
+    @Volatile internal var kicker: (Context) -> Unit = { DetectionWorker.enqueueChain(it) }
 
     private const val PENDING = "sweep_pending"
     private val pendingLock = Any()

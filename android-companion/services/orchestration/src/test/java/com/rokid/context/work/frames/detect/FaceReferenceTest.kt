@@ -49,11 +49,12 @@ class FaceReferenceTest {
     private val away = floatArrayOf(0f, 0f, -1f)     // a second reference of Asha that pulls her mean away from photo f2
 
     @Before fun setUp() {
+        FaceNames.kicker = {}     // these tests are not about scheduling: the real worker must not run inside them
         MemoryGraph.resetForTests(DatabaseFactory.inMemory(ctx)); FaceVaults.resetForTests()
         ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().clear().commit(); ctx.getSharedPreferences(OnDeviceModels.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         runBlocking { for ((i, id) in listOf("f1", "f2", "f3").withIndex()) PipelineRecords.appendFrame(ctx, FrameEntity(id, 1_000L * (i + 1), File(ctx.cacheDir, "$id.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }.absolutePath, "rokid_glasses", "frame")) }
     }
-    @After fun tearDown() { db.close(); MemoryGraph.resetForTests(null); FaceVaults.resetForTests() }
+    @After fun tearDown() { FaceNames.kicker = { DetectionWorker.enqueueChain(it) }; db.close(); MemoryGraph.resetForTests(null); FaceVaults.resetForTests() }
 
     private suspend fun faceTag(frame: String) = DetectionTagWriter.write(ctx, frame, DetectionTagWriter.SOURCE_FACE, listOfNotNull(DetectionTags.people(1)), MemoryWipe.generation.get(), model = "yunet")
     private suspend fun found(token: String) = db.memoryDao().tagged("PERSON", token, Long.MAX_VALUE, "￿", 50)
