@@ -50,6 +50,7 @@ object MyDetailsModel {
     const val WIPE_TEXT = "This deletes every vehicle, person, photo, device, place and number kept here. Your memories are not touched."
     const val LOADING = "Loading…"
     const val WIPED = "My details were wiped."
+    const val FAILED = "That did not work. Try again."
     const val NOT_REMOVED = "Some entries could not be removed. Try again."
     const val OLD_COPY_KEPT = " The old copy could not be removed yet; it will be retried."
     const val NOTHING_TO_IMPORT = "Nothing was read from that file. Nothing was imported."
@@ -102,7 +103,7 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
     private val flow = MutableStateFlow(MyDetailsUiState())
     override val state: StateFlow<MyDetailsUiState> = flow.asStateFlow()
     /** A safety net: an exception nothing caught never reaches the app's crash handler from this scope. */
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> flow.update { it.copy(busy = false, loading = false, message = MyDetailsModel.NOT_REMOVED, messageIsError = true) } })
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> flow.update { it.copy(busy = false, loading = false, message = MyDetailsModel.FAILED, messageIsError = true) } })
 
     /** The counts, or null when the store cannot be listed (a failure that may pass): the screen then keeps what it showed. Cancellation is never swallowed. */
     private suspend fun countsOrNull(): DetailCounts? = try { details.counts() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }

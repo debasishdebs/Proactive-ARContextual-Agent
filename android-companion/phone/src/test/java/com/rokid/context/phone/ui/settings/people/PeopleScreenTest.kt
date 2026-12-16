@@ -185,4 +185,15 @@ class PeopleScreenTest {
         compose.onNodeWithTag("contact_clear_notes").performScrollTo().performClick()
         assertEquals("p2", cleared)
     }
+
+    @Test fun unreadableSavedFacesAreSaidInPlainWordsWithoutAnyNameOrId() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(unreadableFaces = 2), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("people_unreadable").performScrollTo().assertTextContains("2 saved faces cannot be read right now; naming is paused", substring = true)
+        assertEquals("1 saved face cannot be read right now; naming is paused until it can be. If this stays, use Delete all in Settings or contact support.", PeopleModel.unreadable(1))
+    }
+
+    @Test fun noUnreadableFacesNoLine() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("people_unreadable").assertDoesNotExist()
+    }
 }
