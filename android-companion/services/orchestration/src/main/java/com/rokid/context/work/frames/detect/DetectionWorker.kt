@@ -46,7 +46,8 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val rows = db.frameDao().afterRow(after, n); val byId = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }
             rows.mapNotNull { r -> byId[r.id]?.let { r.rid to it } }
         }
-        val allowed = { OnDeviceModels.enabled(app) && mayRun(app) }
+        var refusal: DetectionDrain.Companion.Refusal? = null
+        val allowed = { refusalNow(app).also { if (it != null) refusal = it } == null }
         val prefs = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
         DetectionScan.adoptLegacyCursor(prefs, scan.signature)
         val signature = scan.signature     // the models present and the registered plates: a change restarts the scan so earlier photos are visited again (the people have their own pass)
@@ -64,16 +65,22 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val n = o.processed; val saved = o.tagged; val analysed = o.analysed; val state = o.last.name; val stageMs = o.times.logText()
             PcLog.i(TAG, "detection run processed=$n tagged=$saved analysed=$analysed stop=$state $stageMs")     // counts, milliseconds and an enum name only: the log-content rule
             var next = DetectionDrain.next(o)
-            var gateClosed = DetectionDrain.recheck(o)
+            var gateClosed = DetectionDrain.recheck(o); var progress = o.processed > 0; var namesRefused = false
             // the names pass follows the main scan (never ahead of it) while naming is in force; it has the rest of the time budget
             if (scan.naming && FaceNames.enabled(app) && (o.last == DetectionRunner.Stop.DONE || o.last == DetectionRunner.Stop.MORE)) {
                 val left = (DetectionDrain.BUDGET_MS - (android.os.SystemClock.elapsedRealtime() - started)).coerceAtLeast(MIN_NAMES_MS)
                 val n = namesPass(app, scan, signature, frames, db, index, allowed, left)
-                gateClosed = gateClosed || DetectionDrain.recheck(n)
+                gateClosed = gateClosed || DetectionDrain.recheck(n); progress = progress || (n?.processed ?: 0) > 0; namesRefused = DetectionDrain.recheck(n)
                 if (n != null && DetectionDrain.next(n) == DetectionDrain.Next.CHAIN) next = DetectionDrain.Next.CHAIN
                 else if (n != null && next == DetectionDrain.Next.FINISHED && DetectionDrain.next(n) == DetectionDrain.Next.RETRY) next = DetectionDrain.Next.RETRY
             }
-            if (gateClosed && next == DetectionDrain.Next.FINISHED) enqueueRecheck(app, fromRecheck = RECHECK_NAME in tags)
+            // a short re-check only for heat or a person being changed (the mark stops the names pass without a gate); never for battery saver, the battery limit or the master switch
+            val why = if (!gateClosed || next != DetectionDrain.Next.FINISHED) null else refusal ?: if (namesRefused && FaceNames.enabled(app)) DetectionDrain.Companion.Refusal.PERSON_CHANGING else null
+            val rp = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
+            val closed = rp.getInt(RECHECKS, 0)
+            val delay = DetectionDrain.recheckDelayMin(why, if (progress) 0 else closed)
+            rp.edit().putInt(RECHECKS, DetectionDrain.nextStillClosed(closed, progress, delay != null)).apply()
+            if (delay != null) enqueueRecheck(app, delay, fromRecheck = RECHECK_NAME in tags)
             return when (next) {
                 DetectionDrain.Next.CHAIN -> { enqueueChain(app); Result.success() }
                 DetectionDrain.Next.RETRY -> Result.retry()
@@ -113,16 +120,15 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         return o
     }
 
-    /** The same rules as the caption queue: no background model work while the phone is hot (MODERATE and above), in battery saver, or at or below the user's battery limit while unplugged. */
-    private fun mayRun(app: Context): Boolean = runCatching {
+    /** The same rules as the caption queue: no background model work while the phone is hot (MODERATE and above), in battery saver, or at or below the user's battery limit while unplugged. Null = may run; an unknown state is the quiet reason (no short re-check). */
+    private fun refusalNow(app: Context): DetectionDrain.Companion.Refusal? = runCatching {
         val bm = app.getSystemService(BatteryManager::class.java)
-        val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 100
-        val charging = bm?.isCharging == true
-        val limit = com.rokid.context.work.frames.KeyframeGraph.pauseLimits().phonePct
-        com.rokid.context.work.frames.KeyframeGraph.get(app).power.mayRunBackground(com.rokid.context.work.budget.BackgroundWork.CAPTION_QUEUE) &&
-            app.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode != true &&
-            !(limit > 0 && pct in 0..limit && !charging)
-    }.getOrDefault(false)
+        DetectionDrain.refusal(
+            enabled = OnDeviceModels.enabled(app),
+            heatOk = com.rokid.context.work.frames.KeyframeGraph.get(app).power.mayRunBackground(com.rokid.context.work.budget.BackgroundWork.CAPTION_QUEUE),
+            powerSave = app.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true,
+            batteryPct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 100, limitPct = com.rokid.context.work.frames.KeyframeGraph.pauseLimits().phonePct, charging = bm?.isCharging == true)
+    }.getOrDefault(DetectionDrain.Companion.Refusal.POWER_SAVER)
 
     /** JPEG to R,G,B bytes through the app's own frame reader (an encrypted photo is unsealed), shrunk so the longer side is at most about 1,280 px. Null = not a readable image. */
     private fun decode(path: String): Rgb? {
@@ -172,10 +178,12 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
 
         const val RECHECK_NAME = "detection_recheck"
+        /** How many re-checks in a row found the gate still closed with no progress (the backoff step); in the progress prefs. */
+        private const val RECHECKS = "recheck_closed"
 
-        /** One delayed re-check after a run ended on a closed gate ([DetectionDrain.RECHECK_DELAY_MIN] minutes). From a normal run a queued one is kept; the re-check itself replaces itself once it has run, so there is never more than one and never a tight loop. */
-        fun enqueueRecheck(context: Context, fromRecheck: Boolean = false) {
-            val req = androidx.work.OneTimeWorkRequestBuilder<DetectionWorker>().setInitialDelay(DetectionDrain.RECHECK_DELAY_MIN, TimeUnit.MINUTES)
+        /** One delayed re-check after a run ended on a closed gate ([delayMin] minutes: 3, 6, 12, 15 while the gate stays closed). From a normal run a queued one is kept; the re-check itself replaces itself once it has run, so there is never more than one and never a tight loop. */
+        fun enqueueRecheck(context: Context, delayMin: Long = DetectionDrain.RECHECK_DELAY_MIN, fromRecheck: Boolean = false) {
+            val req = androidx.work.OneTimeWorkRequestBuilder<DetectionWorker>().setInitialDelay(delayMin, TimeUnit.MINUTES)
                 .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).addTag(RECHECK_NAME).build()
             WorkManager.getInstance(context).enqueueUniqueWork(RECHECK_NAME, if (fromRecheck) androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE else androidx.work.ExistingWorkPolicy.KEEP, req)
         }

@@ -65,4 +65,29 @@ class DetectionDrainTest {
         for (stop in DetectionRunner.Stop.values()) assertEquals(stop.name, stop == DetectionRunner.Stop.NOT_ALLOWED, DetectionDrain.recheck(drain(listOf(res(stop)))))
         assertFalse("no names pass ran", DetectionDrain.recheck(null)); assertEquals(3L, DetectionDrain.RECHECK_DELAY_MIN)
     }
+
+    private fun gate(enabled: Boolean = true, heatOk: Boolean = true, powerSave: Boolean = false, pct: Int = 80, limit: Int = 30, charging: Boolean = false) = DetectionDrain.refusal(enabled, heatOk, powerSave, pct, limit, charging)
+
+    @Test fun theGateSaysWhyItRefused() {
+        assertEquals(null, gate()); assertEquals(DetectionDrain.Companion.Refusal.OFF, gate(enabled = false)); assertEquals(DetectionDrain.Companion.Refusal.HEAT, gate(heatOk = false))
+        assertEquals(DetectionDrain.Companion.Refusal.POWER_SAVER, gate(powerSave = true)); assertEquals(DetectionDrain.Companion.Refusal.BATTERY_LIMIT, gate(pct = 25))
+        assertEquals("charging passes the battery limit", null, gate(pct = 25, charging = true)); assertEquals("no limit set", null, gate(pct = 5, limit = 0))
+    }
+
+    @Test fun onlyHeatAndAChangingPersonGetAShortRecheckNeverBatterySaverTheBatteryLimitOrTheSwitch() {
+        val r = DetectionDrain.Companion.Refusal.values()
+        for (x in r) assertEquals(x.name, x == DetectionDrain.Companion.Refusal.HEAT || x == DetectionDrain.Companion.Refusal.PERSON_CHANGING, DetectionDrain.recheckDelayMin(x, 0) != null)
+        assertEquals(null, DetectionDrain.recheckDelayMin(null, 0))
+        assertEquals(null, DetectionDrain.recheckDelayMin(gate(powerSave = true), 0)); assertEquals(null, DetectionDrain.recheckDelayMin(gate(pct = 25), 0))
+    }
+
+    @Test fun theBackoffIsThreeSixTwelveThenFifteenAndProgressResetsIt() {
+        val heat = DetectionDrain.Companion.Refusal.HEAT
+        assertEquals(listOf(3L, 6L, 12L, 15L, 15L, 15L), (0..5).map { DetectionDrain.recheckDelayMin(heat, it) })
+        var n = 0; val seen = ArrayList<Long?>()
+        repeat(4) { seen += DetectionDrain.recheckDelayMin(heat, n); n = DetectionDrain.nextStillClosed(n, progress = false, wanted = true) }
+        assertEquals(listOf(3L, 6L, 12L, 15L), seen)
+        assertEquals("progress resets", 0, DetectionDrain.nextStillClosed(3, progress = true, wanted = true)); assertEquals("no re-check wanted resets", 0, DetectionDrain.nextStillClosed(3, progress = false, wanted = false))
+        assertEquals(3L, DetectionDrain.recheckDelayMin(heat, 0))
+    }
 }
