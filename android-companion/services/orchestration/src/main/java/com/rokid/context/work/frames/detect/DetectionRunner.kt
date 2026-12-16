@@ -56,6 +56,8 @@ class DetectionRunner(
     private val onFaces: suspend (frameId: String, w: Int, h: Int, faces: List<com.rokid.context.ai.detect.FaceResult>, generation: Long) -> Unit = { _, _, _, _, _ -> },
     /** v1.20: replaces "decode, then run the [pipeline]" (the names pass reads the fingerprints of a photo that is already indexed and decodes nothing); null = no result for this frame. */
     private val analyse: (suspend (frame: FrameEntity) -> PhotoAnalysis?)? = null,
+    /** v1.21: true when the worker's time budget is spent; asked before every photo (a batch of face analyses must not run past the budget), and ends the run as [Stop.MORE]. */
+    private val timeUp: () -> Boolean = { false },
 ) {
     /** [MORE]: the per-run limit was reached and frames remain (run again); [DONE]: nothing is left to analyse (or a Delete all restarted the table). */
     enum class Stop { DONE, MORE, NOT_ALLOWED, BUSY, MODELS_MISSING, FAILED }
@@ -78,6 +80,7 @@ class DetectionRunner(
                 if (com.rokid.context.provenance.ProvenanceGate.forGraph(com.rokid.context.memory.MemoryGraph.get(context)).check(emptyList<String>(), startGeneration) is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied) { cursor.reset(signature); return result(Stop.DONE) }   // the gate's wipe check
                 if (analysed >= limit) return result(Stop.MORE)
                 if (!allowed()) return result(Stop.NOT_ALLOWED)
+                if (timeUp()) return result(Stop.MORE)
                 if (done(f)) { cursor.set(row); cursor.setLast(row, f.id); processed++; continue }      // nothing to do: not an analysed frame
                 analysed++
                 val generation = MemoryWipe.generation.get()             // BEFORE the photo is read

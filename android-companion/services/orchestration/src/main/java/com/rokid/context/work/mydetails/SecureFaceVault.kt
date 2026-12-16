@@ -88,14 +88,18 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
         } finally { saving.decrementAndGet(); drop() }
     }
 
-    /** Changes only the relation, by rewriting `meta` alone: the templates and the thumbnail are never touched, so the person never disappears while it is edited. */
+    /** Changes only the relation, by rewriting `meta` alone: the templates and the thumbnail are never touched, so the person never disappears while it is edited. If the person was removed while this ran (their templates are definitely gone), the meta just written is deleted again: no name or relation stays behind. */
     override suspend fun setRelation(personId: String, relation: String?): Boolean {
         if (!ID.matches(personId)) return false
         val name = "$PREFIX$personId$META"
         val meta = (store.getChecked(name) as? StoreRead.Data)?.let { runCatching { JSONObject(String(it.bytes, Charsets.UTF_8)) }.getOrNull() } ?: return false
         if (relation.isNullOrBlank()) meta.remove("relation") else meta.put("relation", relation)
-        drop()
-        try { store.put(name, meta.toString().toByteArray(Charsets.UTF_8)) } catch (e: Exception) { return false } finally { drop() }
+        drop(); saving.incrementAndGet()
+        try {
+            store.put(name, meta.toString().toByteArray(Charsets.UTF_8))
+            val gone = store.getChecked("$PREFIX$personId$TEMPLATES").let { it === StoreRead.Absent || it === StoreRead.Corrupt }
+            if (gone && saving.get() == 1) { runCatching { removeEntries(personId) }; return false }     // another save in progress writes its templates last: leave it alone
+        } catch (e: Exception) { return false } finally { saving.decrementAndGet(); drop() }
         return true
     }
 
@@ -106,9 +110,11 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
         drop(); saving.incrementAndGet()
         try {
             store.put("$PREFIX$personId$TEMPLATES", encode(templates))
-            if (store.getChecked("$PREFIX$personId$META") !is StoreRead.Data) {     // a remove or Delete all ran between the check and the write: no orphaned template may stay
-                runCatching { store.delete("$PREFIX$personId$TEMPLATES") }
-                return false
+            when (store.getChecked("$PREFIX$personId$META")) {
+                is StoreRead.Data -> {}
+                // a remove or Delete all ran between the check and the write: no orphaned template may stay. Only a DEFINITE absence deletes anything
+                StoreRead.Absent, StoreRead.Corrupt -> { runCatching { store.delete("$PREFIX$personId$TEMPLATES") }; return false }
+                StoreRead.Unreadable -> {}     // inconclusive (the Keystore, the disk): the new templates are stored and stay; the next roster read verifies the person
             }
         } catch (e: Exception) { return false } finally { saving.decrementAndGet(); drop() }
         return true
@@ -116,10 +122,17 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
 
     override suspend fun remove(personId: String) { drop(); try { if (ID.matches(personId)) removeEntries(personId) } finally { drop() } }
 
-    override suspend fun wipe() { drop(); try { store.names(PREFIX).sortedBy { if (it.endsWith(META)) 0 else 1 }.forEach { store.delete(it) } } finally { drop() } }     // meta first: a person is gone from the roster before any template goes
+    override suspend fun wipe() { drop(); try { deleteAll(store.names(PREFIX).sortedBy { if (it.endsWith(META)) 0 else 1 }) } finally { drop() } }     // meta first: a person is gone from the roster before any template goes
 
     /** The meta goes FIRST (the roster lists by meta, and [setTemplates] re-checks it after its write), then the templates and the thumbnail. */
-    private suspend fun removeEntries(id: String) { for (s in listOf(META, TEMPLATES, THUMB)) store.delete("$PREFIX$id$s") }
+    private suspend fun removeEntries(id: String) = deleteAll(listOf(META, TEMPLATES, THUMB).map { "$PREFIX$id$it" })
+
+    /** Deletes every name, each on its own (one that cannot be deleted stops nothing), then throws the first failure: the caller knows something is still on disk. */
+    private suspend fun deleteAll(names: List<String>) {
+        var failure: Exception? = null
+        for (n in names) try { store.delete(n) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { if (failure == null) failure = e }
+        failure?.let { throw it }
+    }
 
     private fun encode(templates: List<FloatArray>): ByteArray = ByteArrayOutputStream().also { o ->
         DataOutputStream(o).apply { writeInt(templates.size); writeInt(templates[0].size); templates.forEach { t -> require(t.size == templates[0].size); t.forEach { writeFloat(it) } } }

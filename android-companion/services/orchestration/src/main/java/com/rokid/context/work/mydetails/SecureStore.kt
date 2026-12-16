@@ -26,6 +26,7 @@ import javax.crypto.spec.GCMParameterSpec
 interface SecureStore {
     suspend fun put(name: String, bytes: ByteArray)
     suspend fun get(name: String): ByteArray?
+    /** Removes the entry. Throws [IOException] when it exists and could not be removed (the caller then knows it is still on disk and keeps its retry marker). */
     suspend fun delete(name: String)
     suspend fun names(prefix: String = ""): List<String>
     suspend fun wipe()
@@ -107,7 +108,7 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
         }
     }
 
-    override suspend fun delete(name: String) = withContext(Dispatchers.IO) { lock.withLock { File(dir, fileName(name)).delete(); Unit } }
+    override suspend fun delete(name: String) = withContext(Dispatchers.IO) { lock.withLock { val f = File(dir, fileName(name)); if (f.exists() && !f.delete() && f.exists()) throw IOException("not deleted"); Unit } }
 
     override suspend fun names(prefix: String): List<String> = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -210,7 +211,9 @@ class InMemorySecureStore : SecureStore {
         synchronized(map) { putsBeforeFailure?.let { if (it <= 0) throw IOException("disk full"); putsBeforeFailure = it - 1 }; map[name] = bytes.copyOf() }
     }
     override suspend fun get(name: String): ByteArray? = synchronized(map) { map[name]?.copyOf() }
-    override suspend fun delete(name: String) { synchronized(map) { map.remove(name) } }
+    /** Test hook: while true every [delete] of an existing entry throws and keeps it, as a locked file would. */
+    @Volatile var failDeletes = false
+    override suspend fun delete(name: String) { synchronized(map) { if (failDeletes && name in map) throw IOException("not deleted"); map.remove(name) } }
     override suspend fun names(prefix: String): List<String> = synchronized(map) { map.keys.filter { it.startsWith(prefix) } }
     override suspend fun wipe() { synchronized(map) { map.clear() } }
 }

@@ -49,11 +49,12 @@ class FaceReferenceTest {
     private val away = floatArrayOf(0f, 0f, -1f)     // a second reference of Asha that pulls her mean away from photo f2
 
     @Before fun setUp() {
+        FaceNames.kicker = {}     // these tests are not about scheduling: the real worker must not run inside them
         MemoryGraph.resetForTests(DatabaseFactory.inMemory(ctx)); FaceVaults.resetForTests()
         ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().clear().commit(); ctx.getSharedPreferences(OnDeviceModels.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         runBlocking { for ((i, id) in listOf("f1", "f2", "f3").withIndex()) PipelineRecords.appendFrame(ctx, FrameEntity(id, 1_000L * (i + 1), File(ctx.cacheDir, "$id.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }.absolutePath, "rokid_glasses", "frame")) }
     }
-    @After fun tearDown() { db.close(); MemoryGraph.resetForTests(null); FaceVaults.resetForTests() }
+    @After fun tearDown() { FaceNames.kicker = { DetectionWorker.enqueueChain(it) }; db.close(); MemoryGraph.resetForTests(null); FaceVaults.resetForTests() }
 
     private suspend fun faceTag(frame: String) = DetectionTagWriter.write(ctx, frame, DetectionTagWriter.SOURCE_FACE, listOfNotNull(DetectionTags.people(1)), MemoryWipe.generation.get(), model = "yunet")
     private suspend fun found(token: String) = db.memoryDao().tagged("PERSON", token, Long.MAX_VALUE, "￿", 50)
@@ -297,5 +298,119 @@ class FaceReferenceTest {
         held.await()
         try { FaceNames.changeReference(ctx, vault, asha, asha.templates + away) } finally { release.complete(Unit); job.join() }
         DataOpGate.shared = DataOpGate()
+    }
+
+    private var held = CompletableDeferred<Unit>(); private var release = CompletableDeferred<Unit>(); private lateinit var holder: kotlinx.coroutines.Job
+
+    @Test fun aRetryThatRunsWhileTheStoreIsInFlightNeitherUnmarksTheChangeNorLosesTheOwedSweep() = runBlocking {
+        val inner = InMemoryFaceVault().also { it.save(asha) }
+        DetectionTagWriter.write(ctx, "f2", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface")
+        var markedAfterRetry = false; var pendingAfterRetry: Set<String>? = null
+        val vault = object : FaceVault by inner {
+            override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean {
+                FaceNames.clearOldNotes(ctx, inner, personId)            // the worker's retry fires inside the store window and finishes (it sweeps and clears the marker)
+                markedAfterRetry = FaceNames.isRemoving(personId); pendingAfterRetry = FaceNames.sweepPending(ctx)
+                DetectionTagWriter.write(ctx, "f1", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface")     // the names pass of the same worker wrote a note
+                DataOpGate.shared = DataOpGate(waitMs = 50)              // then the change's own sweep fails
+                held = CompletableDeferred(); release = CompletableDeferred()
+                holder = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Default) { DataOpGate.shared.export { held.complete(Unit); release.await() } }
+                held.await()
+                return inner.setTemplates(personId, templates)
+            }
+        }
+        val r = try { FaceNames.changeReference(ctx, vault, asha, asha.templates + away) } finally { release.complete(Unit); holder.join() }
+        assertTrue("the person stays marked until the change ends", markedAfterRetry); assertFalse(FaceNames.isRemoving("p1"))
+        assertEquals("the retry cleared the marker meanwhile", emptySet<String>(), pendingAfterRetry)
+        assertEquals(FaceNames.ReferenceOutcome.UPDATED_PARTLY, r)
+        assertEquals("the owed sweep is recorded again", setOf("p1"), FaceNames.sweepPending(ctx))
+        assertEquals(FaceNames.ClearOutcome.CLEARED, FaceNames.clearOldNotes(ctx, inner, "p1")); assertEquals(0, found("person:asha").size); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+    }
+
+    @Test fun twoMarksOnOnePersonNeedTwoUnmarks() = runBlocking {
+        val vault = InMemoryFaceVault().also { it.save(asha) }; val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        val slow = object : FaceVault by vault { override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean { entered.complete(Unit); release.await(); return vault.setTemplates(personId, templates) } }
+        val change = launch(Dispatchers.Default) { FaceNames.changeReference(ctx, slow, asha, asha.templates + away) }
+        entered.await()
+        FaceNames.clearOldNotes(ctx, vault, "p1"); assertTrue(FaceNames.isRemoving("p1"))
+        release.complete(Unit); change.join(); assertFalse(FaceNames.isRemoving("p1"))
+    }
+
+    // ---- inconclusive reads never destroy templates ----
+    @Test fun anUnreadableMetaAfterTheWriteKeepsTheNewTemplatesAndReportsSuccess() = runBlocking {
+        val inner = InMemorySecureStore(); var armed = false
+        val flaky = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun getChecked(name: String): com.rokid.context.work.mydetails.StoreRead = if (armed && postPut && name.endsWith("/meta")) com.rokid.context.work.mydetails.StoreRead.Unreadable else inner.getChecked(name)
+            override suspend fun put(name: String, bytes: ByteArray) { inner.put(name, bytes); if (name.endsWith("/templates")) postPut = true }
+        }
+        val vault = SecureFaceVault(flaky); vault.save(asha); armed = true; postPut = false
+        assertTrue(vault.setTemplates("p1", asha.templates + away))
+        armed = false
+        assertEquals("the new templates stay", 2, vault.people().single().templates.size)
+    }
+    private var postPut = false
+
+    // ---- a relation edit cannot resurrect a removed person ----
+    @Test fun aRelationEditThatRacesARemoveLeavesNoNameOrRelationOnDisk() = runBlocking {
+        val inner = InMemorySecureStore(); lateinit var vault: SecureFaceVault; var armed = false
+        val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun put(name: String, bytes: ByteArray) { if (armed && name.endsWith("/meta")) { armed = false; vault.remove("p1") }; inner.put(name, bytes) }
+        }
+        vault = SecureFaceVault(store); vault.save(asha); armed = true
+        assertFalse(vault.setRelation("p1", "mom"))
+        assertEquals(emptyList<String>(), inner.names("faces/")); assertEquals(0, vault.people().size)
+    }
+
+    @Test fun aRelationEditWithUnreadableTemplatesKeepsEverything() = runBlocking {
+        val inner = InMemorySecureStore(); var flaky = false
+        val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun getChecked(name: String): com.rokid.context.work.mydetails.StoreRead = if (flaky && name.endsWith("/templates")) com.rokid.context.work.mydetails.StoreRead.Unreadable else inner.getChecked(name)
+        }
+        val vault = SecureFaceVault(store); vault.save(asha); flaky = true
+        assertTrue(vault.setRelation("p1", "mom")); flaky = false
+        assertEquals("mom", vault.people().single().relation)
+    }
+
+    @Test fun aRemoveThatCannotDeleteOneEntryStillDeletesTheRestAndSaysSo() = runBlocking {
+        val inner = InMemorySecureStore(); val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun delete(name: String) { if (name.endsWith("/thumb")) throw java.io.IOException("locked"); inner.delete(name) }
+        }
+        val vault = SecureFaceVault(store); vault.save(asha)
+        try { vault.remove("p1"); org.junit.Assert.fail("the failure must be reported") } catch (_: java.io.IOException) {}
+        assertEquals(listOf("faces/p1/thumb"), inner.names("faces/"))
+    }
+
+    // ---- an unreadable roster is "unknown", never "nobody" ----
+    @Test fun anUnreadableRosterMidRunKeepsTheNotesAndTheCursorAndStopsBusy() = runBlocking {
+        val index = indexedPhotos(); val inner = InMemorySecureStore(); val good = SecureFaceVault(inner); good.save(asha)
+        var broken = false
+        val vault = SecureFaceVault(object : com.rokid.context.work.mydetails.SecureStore by inner { override suspend fun listChecked(prefix: String): com.rokid.context.work.mydetails.ListResult = if (broken) throw java.io.IOException("keystore") else inner.listChecked(prefix) })
+        val cur = Cur(); val times = StageTimes()
+        val strict = DetectionPipeline({ _, _, _ -> throw AssertionError() }, { _, _, _ -> throw AssertionError() }, { emptyList() })
+        fun runner(sig: String) = DetectionRunner(ctx, frames(), { null }, strict, { true }, cur, sig, done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+            personPresent = { id -> FaceNamesPass.present(vault, id) }, namingOn = { true }, times = times,
+            analyse = FaceNamesPass.analyser(index, { FaceNamesPass.peopleOrRefuse(vault) }, { null }, { throw AssertionError() }, times))
+        assertEquals(DetectionRunner.Stop.DONE, runner("s").runOnce().stop); assertEquals(listOf("f1", "f2"), framesOf("person:asha"))
+        val rowAfter = cur.cursor
+        cur.reset("s2"); vault.save(asha); broken = true     // the save drops the roster cache: the next read goes to the store
+        val r = runner("s2").runOnce()
+        assertEquals(DetectionRunner.Stop.BUSY, r.stop); assertEquals("the cursor did not move", 0L, cur.cursor)
+        assertEquals("no note was swept", listOf("f1", "f2"), framesOf("person:asha")); assertTrue(rowAfter > 0)
+    }
+
+    @Test fun aDefiniteEmptyRosterMeansNobodyAndAReadableOneListsThem() = runBlocking {
+        assertEquals(0, FaceNamesPass.peopleOrRefuse(SecureFaceVault(InMemorySecureStore())).size)
+        val v = SecureFaceVault(InMemorySecureStore()); v.save(asha)
+        assertTrue(FaceNamesPass.present(v, "p1")); assertFalse(FaceNamesPass.present(v, "p9"))
+    }
+
+    // ---- the names pass honours the worker's budget per photo ----
+    @Test fun aSpentBudgetStopsTheRunBeforeTheNextPhoto() = runBlocking {
+        val index = indexedPhotos(); val cur = Cur(); val times = StageTimes(); val people = listOf(asha)
+        val strict = DetectionPipeline({ _, _, _ -> throw AssertionError() }, { _, _, _ -> throw AssertionError() }, { emptyList() })
+        var photos = 0
+        val r = DetectionRunner(ctx, frames(), { null }, strict, { true }, cur, "s", done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+            personPresent = { true }, namingOn = { true }, times = times, timeUp = { photos++ >= 1 },
+            analyse = FaceNamesPass.analyser(index, { people }, { null }, { throw AssertionError() }, times)).runOnce()
+        assertEquals(DetectionRunner.Stop.MORE, r.stop); assertEquals("one photo, then the budget was spent", 1, r.analysed)
     }
 }

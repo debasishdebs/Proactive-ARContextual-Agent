@@ -42,8 +42,11 @@ object FaceNames {
     fun token(name: String): String = DetectionTags.token("person", name)
 
     /** Ids of people whose removal is running: the detection worker writes no note for them (checked inside the write transaction) and treats them as gone. */
-    private val removing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-    fun isRemoving(personId: String): Boolean = personId in removing
+    /** Per person, how many removals or reference changes are running (a count, not a flag: a retry of a sweep that ends must not unmark a change that is still running). */
+    private val removing = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private fun mark(id: String) { removing.merge(id, 1, Int::plus) }
+    private fun unmark(id: String) { removing.compute(id) { _, n -> if (n == null || n <= 1) null else n - 1 } }
+    fun isRemoving(personId: String): Boolean = removing.containsKey(personId)
 
     /** Held by every named-note write (its gate and its commit) and awaited by a removal after the mark: a write that passed its gate before the mark has committed before the sweep starts. */
     private val nameWrites = kotlinx.coroutines.sync.Mutex()
@@ -54,7 +57,7 @@ object FaceNames {
      * count tag ("2 people in the photo") names nobody and stays. Not cancellable. When the notes cannot all be deleted, or the process dies before the vault entry goes, the person is still listed and the owner can retry.
      */
     suspend fun removePerson(context: Context, vault: FaceVault, person: EnrolledPerson): Boolean = withContext(NonCancellable) {
-        removing += person.id
+        mark(person.id)
         try {
             nameWrites.withLock { }   // an in-flight write finishes (its gate ran before the mark); later ones are refused by the gate
             if (!sweep(context, token(person.name))) return@withContext false
@@ -62,7 +65,7 @@ object FaceNames {
             setPending(context, person.id, false)
             runCatching { FaceIndexes.wipeIfNotNaming(context) }     // the last person is gone (a definitely empty roster): naming is out of force, so no fingerprints stay
             true
-        } finally { removing -= person.id }
+        } finally { unmark(person.id) }
     }
 
     /** How a reference change ended: [DONE]; [FAILED] (nothing changed: the old templates and notes are as they were, retry); [UPDATED_PARTLY] (the new templates are stored but some old notes could not be deleted). */
@@ -76,19 +79,21 @@ object FaceNames {
      * Notes of other people are untouched. Not cancellable.
      */
     suspend fun changeReference(context: Context, vault: FaceVault, person: EnrolledPerson, templates: List<FloatArray>): ReferenceOutcome = withContext(NonCancellable) {
-        removing += person.id
+        mark(person.id)
         try {
             nameWrites.withLock { }
             val owed = person.id in sweepPending(context)
             setPending(context, person.id, true)      // BEFORE the store: a process death between the two keeps the owed sweep
             if (!vault.setTemplates(person.id, templates)) { if (!owed) setPending(context, person.id, false); return@withContext ReferenceOutcome.FAILED }     // nothing was stored: no marker of this change
             kickNames(context)
-            if (sweep(context, token(person.name))) { setPending(context, person.id, false); ReferenceOutcome.DONE } else ReferenceOutcome.UPDATED_PARTLY
-        } finally { removing -= person.id }
+            if (sweep(context, token(person.name))) { setPending(context, person.id, false); ReferenceOutcome.DONE } else { setPending(context, person.id, true); ReferenceOutcome.UPDATED_PARTLY }     // a concurrent retry may have cleared it while the store ran: the owed sweep is recorded again
+        } finally { unmark(person.id) }
     }
 
     /** Starts a detection run now (the names pass follows the main scan), so a change of people or references is matched in about a minute instead of at the next periodic run. Never throws. */
-    fun kickNames(context: Context) { runCatching { DetectionWorker.enqueueChain(context.applicationContext) } }
+    fun kickNames(context: Context) { runCatching { kicker(context.applicationContext) } }
+    /** The enqueue behind [kickNames] (a test seam: a test that is not about scheduling must not wake the real worker). */
+    @Volatile internal var kicker: (Context) -> Unit = { DetectionWorker.enqueueChain(it) }
 
     private const val PENDING = "sweep_pending"
     private val pendingLock = Any()
@@ -113,13 +118,13 @@ object FaceNames {
             RosterRead.Empty -> null
             is RosterRead.Roster -> r.people.firstOrNull { it.id == personId }
         } ?: return@withContext ClearOutcome.CLEARED.also { setPending(context, personId, false) }
-        removing += personId
+        mark(personId)
         try {
             nameWrites.withLock { }
             if (!sweep(context, token(person.name))) return@withContext ClearOutcome.PARTLY
             runCatching { context.applicationContext.getSharedPreferences(DetectionWorker.PROGRESS_PREFS, Context.MODE_PRIVATE).edit().remove(DetectionWorker.NAMES_SIGNATURE).commit() }
             setPending(context, personId, false); ClearOutcome.CLEARED
-        } finally { removing -= personId }
+        } finally { unmark(personId) }
     }
 
     /** Runs [clearOldNotes] for every person who still owes a sweep (the worker, before the names pass). */

@@ -10,6 +10,7 @@ import com.rokid.context.ai.detect.FaceThresholds
 import com.rokid.context.ai.detect.NormBox
 import com.rokid.context.memory.db.FrameEntity
 import com.rokid.context.orchestration.MemoryWipe
+import com.rokid.context.work.mydetails.roster
 
 /**
  * The names pass (v1.20): a second scan, with its own cursor and its own signature (the enrolled people), that only names people. It visits photos that carry a face tag, nothing else (no vehicle model, no text reading). A photo
@@ -23,6 +24,16 @@ object FaceNamesPass {
     /** The enrolled people the faces match, as name tags with their face box (0..1 of an image [w] x [h]). */
     fun match(faces: List<FaceResult>, w: Int, h: Int, enrolled: List<EnrolledPerson>): List<NamedTag> =
         FaceMatcher.match(faces, enrolled).mapNotNull { m -> DetectionTags.personNamed(m.person.name, m.tier, m.score, NormBox.of(m.box, w, h))?.let { NamedTag(m.person.id, it) } }
+
+    /** The roster for matching: a DEFINITE answer only. An unreadable roster is unknown, never "nobody": the run stops (BUSY) without advancing, so no photo is passed unnamed and no note is swept. */
+    suspend fun peopleOrRefuse(vault: com.rokid.context.ai.detect.FaceVault): List<EnrolledPerson> = when (val r = vault.roster()) {
+        is com.rokid.context.work.mydetails.RosterRead.Roster -> r.people
+        com.rokid.context.work.mydetails.RosterRead.Empty -> emptyList()
+        com.rokid.context.work.mydetails.RosterRead.Unreadable -> throw DetectionRefused(DetectionRefused.Reason.BUSY)
+    }
+
+    /** Whether the person may be named right now: not being changed, and listed by a readable roster. An unreadable roster throws (see [peopleOrRefuse]) instead of answering "gone". */
+    suspend fun present(vault: com.rokid.context.ai.detect.FaceVault, personId: String): Boolean = !FaceNames.isRemoving(personId) && peopleOrRefuse(vault).any { it.id == personId }
 
     /** The runner's [DetectionRunner] `analyse` seam for the names pass: [faces] runs the face models on a decoded photo (with fingerprints). */
     fun analyser(

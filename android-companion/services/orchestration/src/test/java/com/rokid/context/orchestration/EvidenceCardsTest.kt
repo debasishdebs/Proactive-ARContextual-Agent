@@ -40,8 +40,8 @@ class EvidenceCardsTest {
     @Before fun setUp() { MemoryGraph.resetForTests(DatabaseFactory.inMemory(ctx)) }
     @After fun tearDown() { db.close(); MemoryGraph.resetForTests(null) }
 
-    private fun cards(embedder: Embedder? = null, rel: RelationLookup = relations) =
-        EvidenceCards(MemoryGraph.get(ctx), people, rel, { embedder }, { java.time.ZoneOffset.UTC })
+    private fun cards(embedder: Embedder? = null, rel: RelationLookup = relations, local: Boolean = true) =
+        EvidenceCards(MemoryGraph.get(ctx), people, rel, { embedder?.let { EvidenceCards.CardEmbedder(it, local) } }, { java.time.ZoneOffset.UTC })
 
     private suspend fun frame(id: String, ts: Long, place: String? = null) { db.frameDao().insertIgnore(FrameEntity(id, ts, "/x/$id.jpg", "rokid_glasses", placeLabel = place)) }
     private suspend fun mem(id: String, frame: String?, text: String, type: String = "CAPTION", tags: String = "", at: Long = 1_000) {
@@ -147,5 +147,56 @@ class EvidenceCardsTest {
         assertTrue(r.vars.retrievedMemories, r.vars.retrievedMemories.contains("card") && r.vars.retrievedMemories.contains("id=note1"))
         assertEquals(setOf("c1", "note1"), r.memories.map { it.id }.toSet())
         com.rokid.context.ai.AiGraph.resetForTests(null)
+    }
+
+    private class Recording : Embedder {
+        val seen = ArrayList<String>(); var calls = 0
+        override val fingerprint = "r"
+        override suspend fun embedDocuments(texts: List<String>): List<FloatArray> { calls++; seen += texts; return texts.map { floatArrayOf(1f, 0f) } }
+        override suspend fun embedQuery(text: String): FloatArray { calls++; seen += text; return floatArrayOf(1f, 0f) }
+    }
+
+    @Test fun aRemoteEmbedBindingReceivesNoCardTextAndNoRelationAndTheRankingStillWorks() = runBlocking<Unit> {
+        frame("f1", 5_000); frame("f2", 6_000); mem("c1", "f1", "a sunny park"); mem("c2", "f2", "a bench"); person("n2", "f2", ravi)
+        val remote = Recording()
+        val built = cards(remote, local = false).build("what about Ravi", db.memoryDao().forFrames(listOf("f1", "f2"), 10))
+        assertEquals("nothing was sent to the remote endpoint", 0, remote.calls); assertTrue(remote.seen.isEmpty())
+        assertEquals("the keyword match still comes first, then newest first", listOf("f2", "f1"), built.cards.map { c -> listOf("f1", "f2").first { f -> c.contains("ids c${f.last()}") } })
+    }
+
+    @Test fun aLocalEmbedderSeesNoRelationWordButTheCardForTheAnswerHasIt() = runBlocking<Unit> {
+        frame("f1", 5_000); mem("c1", "f1", "a woman at a table"); person("n1", "f1", asha)
+        val local = Recording()
+        val built = cards(local, local = true).build("who sat there", db.memoryDao().forFrames(listOf("f1"), 10))
+        assertTrue("it was used", local.calls > 0); assertTrue(local.seen.toString(), local.seen.none { it.contains("sister") })
+        assertTrue(built.cards.single().contains("Asha (sister)"))
+    }
+
+    @Test fun aKeywordHitOutsideTheQuestionWindowIsDroppedAndOneInsideIsKept() = runBlocking<Unit> {
+        frame("f1", 5_000); frame("f2", 50_000); mem("c1", "f1", "a room"); person("n1", "f1", asha); mem("c2", "f2", "a garden"); person("n2", "f2", asha)
+        val w = com.rokid.context.orchestration.retrieval.TimeWindow(40_000, 60_000, "x", "y")
+        assertEquals(listOf("f2"), cards().build("where was Asha", emptyList(), window = w).memories.mapNotNull { it.frameId }.distinct())
+        assertEquals(setOf("f1", "f2"), cards().build("where was Asha", emptyList()).memories.mapNotNull { it.frameId }.toSet())
+    }
+
+    @Test fun onTheFallbackTheKeywordEvidenceStillFindsThePhoto() = runBlocking<Unit> {
+        frame("f1", 5_000); mem("c1", "f1", "a woman on a bench"); person("n1", "f1", asha)
+        mem("note9", null, "buy bread", at = 9_000)
+        val ai = TestAi.graph(ctx) { "{}" }.also { TestAi.bindAll(it) }
+        val s = AnswerService(MemoryGraph.get(ctx), ai.runner, ai.retriever, { com.rokid.context.memory.retrieval.RetrievalSettings(mode = com.rokid.context.memory.retrieval.RetrievalMode.LEXICAL) }, evidence = cards())
+        val scored = s.retrieveScored("When did I see my sister?", 1_000_000)
+        assertTrue("the ordinary retrieval fell back", scored.fallback)
+        assertTrue(scored.retrieved.vars.retrievedMemories, scored.retrieved.vars.retrievedMemories.contains("Asha (sister)"))
+        assertTrue("the fallback's own lines stay", scored.retrieved.vars.retrievedMemories.contains("buy bread"))
+        com.rokid.context.ai.AiGraph.resetForTests(null)
+    }
+
+    @Test fun aVeryLongCardKeepsEveryCitationIdAndClipsTheContent() = runBlocking<Unit> {
+        frame("f1", 5_000)
+        for (i in 1..30) mem("cap$i", "f1", "caption number $i " + "word ".repeat(80), at = 1_000L + i)
+        val card = cards().build("anything", db.memoryDao().forFrames(listOf("f1"), 100)).cards.single()
+        for (i in 1..30) assertTrue("id cap$i survives", card.contains("cap$i"))
+        assertTrue(card.contains(" · ids "))
+        assertTrue("the content before the ids is clipped", card.substringBefore(" · ids ").length <= EvidenceCards.MAX_CARD_CHARS)
     }
 }

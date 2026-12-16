@@ -18,6 +18,7 @@ import org.robolectric.annotation.Config
 class DetectionSchedulingTest {
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
     @Before fun setUp() { WorkManagerTestInitHelper.initializeTestWorkManager(ctx) }
+    @org.junit.After fun tearDown() { WorkManager.getInstance(ctx).cancelAllWork().result.get() }
 
     private fun infos(name: String) = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork(name).get()
 

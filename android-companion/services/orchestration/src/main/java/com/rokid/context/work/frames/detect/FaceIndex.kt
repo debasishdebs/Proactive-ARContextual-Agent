@@ -131,10 +131,17 @@ class FaceIndex(
     /** Delete all, or naming no longer in force: the memory copy and every stored bucket (the names are deleted directly, so a failing Keystore cannot leave one listed-but-unseen). */
     suspend fun wipe() = lock.withLock { wipeLocked() }
 
+    /** Deletes every stored bucket and the pending entry, each on its own (one failing file stops nothing); the "something is stored" marker is cleared ONLY when nothing is left on disk, so the next run retries. */
     private suspend fun wipeLocked() {
         loaded.clear(); dirty.clear(); pending.clear(); pendingLoaded = true
-        try { (0 until BUCKETS).forEach { store.delete("$PREFIX$it") }; store.delete(PENDING); store.names(PREFIX).forEach { store.delete(it) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
-        marker(false)
+        var failed = false
+        suspend fun drop(name: String) { try { store.delete(name) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed = true } }
+        for (n in 0 until BUCKETS) drop("$PREFIX$n")
+        drop(PENDING)
+        val left = try { store.names(PREFIX) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed = true; emptyList() }
+        left.forEach { drop(it) }
+        val remaining = try { store.names(PREFIX).isNotEmpty() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
+        marker(failed || remaining)
     }
 
     /** The entries still on disk after [wipe] (a test reads it; Delete all counts a leftover). */
