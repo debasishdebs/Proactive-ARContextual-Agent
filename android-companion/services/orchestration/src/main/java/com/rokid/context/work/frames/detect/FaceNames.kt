@@ -11,6 +11,7 @@ import com.rokid.context.work.mydetails.roster
 import com.rokid.context.orchestration.forget.ForgetActions
 import com.rokid.context.orchestration.forget.OnDeviceModels
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,6 +48,11 @@ object FaceNames {
     private fun mark(id: String) { removing.merge(id, 1, Int::plus) }
     private fun unmark(id: String) { removing.compute(id) { _, n -> if (n == null || n <= 1) null else n - 1 } }
     fun isRemoving(personId: String): Boolean = removing.containsKey(personId)
+
+    /** Per person, how many times their templates changed in this process: a match made with an earlier epoch is stale (see [DetectionRunner]). In memory only: a restart ends every run that could hold an old match. */
+    private val epochs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun epoch(personId: String): Long = epochs[personId] ?: 0L
+    private fun bumpEpoch(personId: String) { epochs.merge(personId, 1L, Long::plus) }
 
     /** Held by every named-note write (its gate and its commit) and awaited by a removal after the mark: a write that passed its gate before the mark has committed before the sweep starts. */
     private val nameWrites = kotlinx.coroutines.sync.Mutex()
@@ -85,6 +91,7 @@ object FaceNames {
             val owed = person.id in sweepPending(context)
             setPending(context, person.id, true)      // BEFORE the store: a process death between the two keeps the owed sweep
             if (!vault.setTemplates(person.id, templates)) { if (!owed) setPending(context, person.id, false); return@withContext ReferenceOutcome.FAILED }     // nothing was stored: no marker of this change
+            bumpEpoch(person.id)     // right after the store: a match made with the old templates can no longer be written
             kickNames(context)
             if (sweep(context, token(person.name))) { setPending(context, person.id, false); ReferenceOutcome.DONE } else { setPending(context, person.id, true); ReferenceOutcome.UPDATED_PARTLY }     // a concurrent retry may have cleared it while the store ran: the owed sweep is recorded again
         } finally { unmark(person.id) }
@@ -128,7 +135,7 @@ object FaceNames {
     }
 
     /** Runs [clearOldNotes] for every person who still owes a sweep (the worker, before the names pass). */
-    suspend fun retryPendingSweeps(context: Context, vault: FaceVault) { for (id in sweepPending(context)) clearOldNotes(context, vault, id) }
+    suspend fun retryPendingSweeps(context: Context, vault: FaceVault) { for (id in sweepPending(context)) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); clearOldNotes(context, vault, id) } }
 
     /**
      * The newest [limit] photos on which [person] was identified, one per photo with the face box stored on the note (null for a note from before boxes): the PERSON notes carrying `person:<slug>`, newest first.
