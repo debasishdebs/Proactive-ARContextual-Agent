@@ -154,6 +154,21 @@ class FaceIndexPassTest {
         assertEquals("only now is it gone", emptyList<String>(), store.names(FaceIndex.PREFIX))
     }
 
+    @Test fun aWipeThatLeavesABucketStaysOwedKeepsThePendingForgetsAndNeverServesTheSurvivor() = runBlocking {
+        val store = InMemorySecureStore(); var flag = false; val i = FaceIndex(store, wipeFlagLoad = { flag }, wipeFlagSave = { flag = it })
+        val g = MemoryWipe.generation.get()
+        i.put("f1", photo(floatArrayOf(1f, 0f)), g); i.put("f2", photo(floatArrayOf(0f, 1f)), g); i.flush()
+        i.remove(listOf("f1"))                                  // a Forget in flight: f1 is pending
+        store.failDeletes = true; i.wipe()
+        assertTrue("the wipe is owed", i.wipeOwed() && flag)
+        assertTrue("the pending-Forget list is still on disk", store.names(FaceIndex.PREFIX).contains("${FaceIndex.PREFIX}pending"))
+        assertNull("a surviving bucket is never read", i.get("f2")); assertFalse("and nothing is stored", i.put("f3", photo(floatArrayOf(1f, 1f)), g))
+        assertTrue("a fresh process still knows", FaceIndex(store, wipeFlagLoad = { flag }).wipeOwed())
+        store.failDeletes = false; i.flush()
+        assertEquals(emptyList<String>(), store.names(FaceIndex.PREFIX)); assertFalse(i.wipeOwed()); assertFalse(flag)
+        assertTrue("the index works again", i.put("f3", photo(floatArrayOf(1f, 1f)), g))
+    }
+
     @Test fun theRealStoreReportsADeleteThatDidNotHappen() = runBlocking {
         val store = KeystoreSecureStore(ctx, InMemoryKeys())
         store.put("x/a", byteArrayOf(1)); store.delete("x/a"); assertNull(store.get("x/a")); store.delete("x/a")     // absent: fine
