@@ -21,36 +21,36 @@ suspend fun FaceVault.roster(): RosterRead = if (this is SecureFaceVault) people
  * Only `faces/` entries are touched (My details entries are not). Nothing here logs a name or a number.
  */
 class SecureFaceVault(private val store: SecureStore) : FaceVault {
-    /** The decoded people, kept for [CACHE_MS]: the detection backfill asks for them for every photo, and each read is a Keystore decryption of three entries per person (about 70 for 24 people). Any change made through this vault drops it; the version guard keeps a read that raced a change from being cached. */
-    @Volatile private var cached: List<EnrolledPerson>? = null
+    /** The last roster read and when: a clean one (people or definitely nobody) is kept for [CACHE_MS], an unreadable one for [UNREADABLE_MS], so a persistently odd state costs one scan per 30 s and never one per photo. Any change made through this vault drops it; the version guard keeps a read that raced a change from being cached. */
+    @Volatile private var cached: RosterRead? = null
     @Volatile private var cachedAt = 0L
     private val version = java.util.concurrent.atomic.AtomicLong()
+    private val saving = java.util.concurrent.atomic.AtomicInteger()
     private fun drop() { version.incrementAndGet(); cached = null }
 
     override suspend fun people(): List<EnrolledPerson> = (peopleChecked() as? RosterRead.Roster)?.people ?: emptyList()
 
     /**
-     * The roster with its certainty: [RosterRead.Empty] only when the store was listed and nothing is there AND no entry is unreadable; [RosterRead.Unreadable] when the store or an entry could not be read (a Keystore or disk
-     * failure, which may pass); otherwise the people read (a genuinely corrupt person is skipped). Only a fully clean read is cached, so a failure is never remembered as "nobody".
+     * The roster with its certainty, from ONE classified pass over `faces/`: [RosterRead.Empty] when the listing succeeded and no readable person is there and nothing failed transiently; [RosterRead.Unreadable] when the listing
+     * or a person's entries failed in a way that may pass (the Keystore, the disk). A corrupt or half-saved person is definitely not a person: it never blocks Empty and is deleted best-effort. Entries outside `faces/` never count.
      */
     suspend fun peopleChecked(): RosterRead {
         val hit = cached
-        if (hit != null && android.os.SystemClock.elapsedRealtime() - cachedAt < CACHE_MS) return if (hit.isEmpty()) RosterRead.Empty else RosterRead.Roster(hit)
+        if (hit != null && android.os.SystemClock.elapsedRealtime() - cachedAt < (if (hit === RosterRead.Unreadable) UNREADABLE_MS else CACHE_MS)) return hit
         val v = version.get()
-        val listed = try { store.names(PREFIX) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { return RosterRead.Unreadable }
-        val ids = listed.filter { it.endsWith(META) }.map { it.removePrefix(PREFIX).removeSuffix(META) }.filter { ID.matches(it) }
-        val unlisted = runCatching { store.unlistedCount() }.getOrDefault(1)
-        var clean = unlisted == 0
-        val read = ArrayList<EnrolledPerson>()
-        for (id in ids) when (val r = try { readChecked(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }) {
-            null -> return RosterRead.Unreadable
+        fun remember(r: RosterRead): RosterRead { if (version.get() == v) { cached = r; cachedAt = android.os.SystemClock.elapsedRealtime() }; return r }
+        val listed = try { store.listChecked(PREFIX) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { return remember(RosterRead.Unreadable) }
+        if (listed.transientFailures > 0) return remember(RosterRead.Unreadable)
+        val ids = listed.names.filter { it.endsWith(META) }.map { it.removePrefix(PREFIX).removeSuffix(META) }.filter { ID.matches(it) }
+        val read = ArrayList<EnrolledPerson>(); val notPeople = ArrayList<String>()
+        for (id in ids) when (val r = try { readChecked(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Read.Unreadable }) {
             is Read.Person -> read += r.person
-            Read.Skipped -> clean = false      // a corrupt entry: skipped, but then the roster is not "definitely empty"
-            Read.Unreadable -> return RosterRead.Unreadable
+            Read.Skipped -> notPeople += id
+            Read.Unreadable -> return remember(RosterRead.Unreadable)
         }
-        if (read.isEmpty()) return if (ids.isEmpty() && unlisted == 0) RosterRead.Empty.also { if (version.get() == v) { cached = emptyList(); cachedAt = android.os.SystemClock.elapsedRealtime() } } else if (ids.isEmpty()) RosterRead.Unreadable else RosterRead.Roster(emptyList())
-        if (clean && version.get() == v) { cached = read; cachedAt = android.os.SystemClock.elapsedRealtime() }
-        return RosterRead.Roster(read)
+        val result = remember(if (read.isEmpty()) RosterRead.Empty else RosterRead.Roster(read))
+        if (notPeople.isNotEmpty() && saving.get() == 0 && version.get() == v) for (id in notPeople) runCatching { removeEntries(id) }     // a save writes the templates LAST: never sweep while one runs
+        return result
     }
 
     private sealed class Read { class Person(val person: EnrolledPerson) : Read(); object Skipped : Read(); object Unreadable : Read() }
@@ -69,7 +69,7 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
     override suspend fun save(person: EnrolledPerson) {
         if (!ID.matches(person.id) || person.templates.isEmpty()) throw IOException("bad person")
         val base = "$PREFIX${person.id}"
-        drop()
+        drop(); saving.incrementAndGet()
         try {
             store.delete(base + TEMPLATES)      // an older version of this person is invisible from here until the new templates are written
             store.put(base + META, JSONObject().put("name", person.name).apply { person.relation?.takeIf { it.isNotBlank() }?.let { put("relation", it) } }.toString().toByteArray(Charsets.UTF_8))
@@ -79,7 +79,7 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
         } catch (e: Exception) {
             runCatching { removeEntries(person.id) }
             throw if (e is IOException) e else IOException("not stored", e)
-        } finally { drop() }
+        } finally { saving.decrementAndGet(); drop() }
     }
 
     override suspend fun remove(personId: String) { drop(); try { if (ID.matches(personId)) removeEntries(personId) } finally { drop() } }
@@ -102,7 +102,7 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
 
     private companion object {
         const val PREFIX = "faces/"; const val META = "/meta"; const val TEMPLATES = "/templates"; const val THUMB = "/thumb"
-        const val MAX_TEMPLATES = 16; const val MAX_DIM = 512; const val CACHE_MS = 5 * 60_000L
+        const val MAX_TEMPLATES = 16; const val MAX_DIM = 512; const val CACHE_MS = 5 * 60_000L; const val UNREADABLE_MS = 30_000L
         /** Ids are made by the app (a UUID); anything else is refused so an id can never carry a path. */
         val ID = Regex("[A-Za-z0-9-]{1,64}")
     }

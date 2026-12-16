@@ -31,11 +31,16 @@ interface SecureStore {
     suspend fun wipe()
 
     /** Like [get] but says WHY there is nothing: [StoreRead.Absent] (no such entry), [StoreRead.Corrupt] (the entry failed authentication or is malformed: its content is gone for good) or [StoreRead.Unreadable] (a failure that may pass, such as a Keystore error). The default cannot tell the last two from absence. */
-    /** How many entries exist whose NAME could not be read (a Keystore or disk failure, or damage): [names] silently leaves them out, so "no entries listed" is only "no entries" when this is 0. */
-    suspend fun unlistedCount(): Int = 0
+    /**
+     * One pass over the entries starting with [prefix], each header classified once: the readable [ListResult.names], how many failed TRANSIENTLY (the Keystore or the disk: they may read later, and their name is unknown, so they
+     * count for every prefix) and how many are CORRUPT (failed authentication or malformed: definitely no data; their name is unknown, so they never count against a prefix). [names] cannot tell these apart.
+     */
+    suspend fun listChecked(prefix: String): ListResult = ListResult(names(prefix), 0, 0)
 
     suspend fun getChecked(name: String): StoreRead = get(name)?.let { StoreRead.Data(it) } ?: StoreRead.Absent
 }
+
+class ListResult(val names: List<String>, val transientFailures: Int, val corruptCount: Int)
 
 sealed class StoreRead {
     class Data(val bytes: ByteArray) : StoreRead()
@@ -89,8 +94,17 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
 
     override suspend fun getChecked(name: String): StoreRead = withContext(Dispatchers.IO) { lock.withLock { readChecked(File(dir, fileName(name)), name) } }
 
-    override suspend fun unlistedCount(): Int = withContext(Dispatchers.IO) {
-        lock.withLock { (dir.listFiles { f -> f.isFile && !f.name.endsWith(TMP) } ?: emptyArray()).count { f -> header(f)?.let { fileName(it) == f.name } != true } }
+    override suspend fun listChecked(prefix: String): ListResult = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val names = ArrayList<String>(); var transient = 0; var corrupt = 0
+            for (f in dir.listFiles { f -> f.isFile && !f.name.endsWith(TMP) } ?: emptyArray()) {
+                try {
+                    val name = headerOrThrow(f)
+                    if (fileName(name) != f.name) corrupt++ else if (name.startsWith(prefix)) names += name
+                } catch (_: javax.crypto.AEADBadTagException) { corrupt++ } catch (_: java.io.EOFException) { corrupt++ } catch (_: FormatException) { corrupt++ } catch (_: Exception) { transient++ }
+            }
+            ListResult(names.sorted(), transient, corrupt)
+        }
     }
 
     override suspend fun delete(name: String) = withContext(Dispatchers.IO) { lock.withLock { File(dir, fileName(name)).delete(); Unit } }
@@ -131,6 +145,16 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
             String(decrypt(iv, ByteArray(len).also { i.readFully(it) }, HEADER_AAD), Charsets.UTF_8)
         }
     } catch (_: Exception) { null }
+
+    private class FormatException : Exception()
+
+    /** The sealed entry name of [f]; throws [FormatException] for a file that is not an entry and lets every other failure through for [listChecked] to classify. */
+    private fun headerOrThrow(f: File): String = DataInputStream(f.inputStream().buffered()).use { i ->
+        if (i.readUnsignedByte() != VERSION) throw FormatException()
+        val iv = ByteArray(IV_BYTES).also { i.readFully(it) }
+        val len = i.readUnsignedShort(); if (len > MAX_NAME_BYTES + TAG_BITS / 8) throw FormatException()
+        String(decrypt(iv, ByteArray(len).also { i.readFully(it) }, HEADER_AAD), Charsets.UTF_8)
+    }
 
     private fun read(f: File, name: String): ByteArray? = try {
         if (!f.isFile) null else DataInputStream(f.inputStream().buffered()).use { i ->

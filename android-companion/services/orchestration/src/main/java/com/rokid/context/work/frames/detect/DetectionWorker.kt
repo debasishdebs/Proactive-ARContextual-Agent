@@ -22,7 +22,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result {
         val app = applicationContext
         val scan = DetectionScan.state(app)
-        if (!scan.rosterKnown) return Result.success()     // the people could not be read just now (a Keystore failure): do nothing, the periodic run tries again
+        // an unreadable roster (scan.rosterKnown false) only holds back the names pass, the fingerprints and any wipe: every scan below still runs
         // v1.20 policy: the face index exists only while naming is in force; whatever is left (switch off, last person removed) goes
         runCatching { FaceIndexes.wipeIfNotNaming(app) }
         val vehicleOn = scan.vehicleOn; val ocrOn = scan.ocrOn; val faceOn = scan.faceOn

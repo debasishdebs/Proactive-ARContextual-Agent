@@ -17,6 +17,7 @@ import com.rokid.context.orchestration.forget.OnDeviceModels
 import com.rokid.context.work.mydetails.InMemoryKeys
 import com.rokid.context.work.mydetails.InMemorySecureStore
 import com.rokid.context.work.mydetails.KeystoreSecureStore
+import com.rokid.context.work.mydetails.RosterRead
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -328,7 +329,7 @@ class FaceIndexPassTest {
         @Volatile var fail = false
         override suspend fun names(prefix: String): List<String> = if (fail && prefix.startsWith("faces/")) throw java.io.IOException("keystore") else inner.names(prefix)
         override suspend fun getChecked(name: String) = if (fail) com.rokid.context.work.mydetails.StoreRead.Unreadable else inner.getChecked(name)
-        override suspend fun unlistedCount() = if (fail) 1 else 0
+        override suspend fun listChecked(prefix: String) = if (fail) com.rokid.context.work.mydetails.ListResult(emptyList(), 1, 0) else inner.listChecked(prefix)
     }
 
     @Test fun anUnreadableRosterIsNeverNobodyNeverCachedAndNeverWipesTheIndex() = runBlocking {
@@ -357,5 +358,60 @@ class FaceIndexPassTest {
         val one = InMemorySecureStore(); com.rokid.context.work.mydetails.SecureFaceVault(one).save(asha); FaceVaults.install(com.rokid.context.work.mydetails.SecureFaceVault(one))
         assertEquals(NamingState.ON, FaceIndexes.namingState(ctx)); assertTrue(i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())); i.flush()
         FaceNames.setSwitch(ctx, false); i.flush(); assertEquals(0, store.names(FaceIndex.PREFIX).size)
+    }
+
+    private fun naming() = run { FaceNames.setSwitch(ctx, true); OnDeviceModels.setEnabled(ctx, true); FaceIndexes.modelsReady = { true } }
+
+    @Test fun aStrayCorruptFileDoesNotKeepARealLastPersonRemovalFromWiping() = runBlocking {
+        naming(); File(ctx.filesDir, KeystoreSecureStore.DIR).mkdirs()
+        val store = KeystoreSecureStore(ctx, InMemoryKeys()); val vault = com.rokid.context.work.mydetails.SecureFaceVault(store); FaceVaults.install(vault)
+        File(ctx.filesDir, KeystoreSecureStore.DIR).apply { File(this, "00stray").writeBytes(ByteArray(80) { 7 }); File(this, "11stray").writeBytes(byteArrayOf(1, 2, 3)) }   // damaged files of any namespace
+        vault.save(asha)
+        val index = FaceIndex(store, naming = { FaceIndexes.namingState(ctx) }); FaceIndexes.installForTests(index); FaceIndexes.modelsReady = { true }
+        ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean("index_present", true).commit()
+        assertTrue(index.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())); index.flush()
+        assertTrue(FaceNames.removePerson(ctx, vault, asha))
+        assertEquals(RosterRead.Empty, vault.peopleChecked()); assertNull("the last person is gone: the index went", index.get("f1"))
+    }
+
+    @Test fun aHalfSavedPersonDoesNotBlockEmptyAndIsSweptLazily() = runBlocking {
+        val store = InMemorySecureStore(); store.put("faces/half/meta", """{"name":"Asha"}""".toByteArray())
+        val vault = com.rokid.context.work.mydetails.SecureFaceVault(store)
+        assertEquals(RosterRead.Empty, vault.peopleChecked()); assertEquals(emptyList<String>(), store.names("faces/"))
+    }
+
+    @Test fun aTransientFailureInTheSinglePassIsUnknownNeverEmpty() = runBlocking {
+        val inner = InMemorySecureStore(); com.rokid.context.work.mydetails.SecureFaceVault(inner).save(asha)
+        var up = true
+        val keys = object : com.rokid.context.work.mydetails.KeyProvider { val k = InMemoryKeys(); override fun key(): javax.crypto.SecretKey = if (up) k.key() else throw java.security.KeyStoreException("locked") }
+        val real = KeystoreSecureStore(ctx, keys); File(ctx.filesDir, KeystoreSecureStore.DIR).deleteRecursively()
+        com.rokid.context.work.mydetails.SecureFaceVault(real).save(asha)
+        up = false
+        val list = real.listChecked("faces/"); assertTrue(list.transientFailures > 0 && list.names.isEmpty())
+        assertEquals(RosterRead.Unreadable, com.rokid.context.work.mydetails.SecureFaceVault(real).peopleChecked())
+        up = true; assertTrue(com.rokid.context.work.mydetails.SecureFaceVault(real).peopleChecked() is RosterRead.Roster)
+    }
+
+    private class Counting(val inner: InMemorySecureStore) : com.rokid.context.work.mydetails.SecureStore by inner {
+        @Volatile var reads = 0; @Volatile var fail = false
+        override suspend fun listChecked(prefix: String): com.rokid.context.work.mydetails.ListResult { reads++; return if (fail) com.rokid.context.work.mydetails.ListResult(emptyList(), 1, 0) else inner.listChecked(prefix) }
+        override suspend fun getChecked(name: String): com.rokid.context.work.mydetails.StoreRead { reads++; return inner.getChecked(name) }
+    }
+
+    @Test fun anUnreadableRosterIsReadOncePer30SecondsAndNotOncePerPhoto() = runBlocking {
+        naming(); val inner = InMemorySecureStore(); com.rokid.context.work.mydetails.SecureFaceVault(inner).save(asha)
+        val counting = Counting(inner); counting.fail = true; FaceVaults.install(com.rokid.context.work.mydetails.SecureFaceVault(counting))
+        val i = FaceIndex(InMemorySecureStore(), naming = { FaceIndexes.namingState(ctx) })
+        repeat(50) { assertFalse(i.put("p$it", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())); i.flush() }
+        assertEquals("one scan for 50 photos", 1, counting.reads)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(31))
+        counting.fail = false; assertTrue("after 30 s the next read finds the people", i.put("p0", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()))
+        val after = counting.reads; repeat(50) { i.put("q$it", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()) }
+        assertEquals("a clean roster is cached for minutes", after, counting.reads)
+    }
+
+    @Test fun anUnknownRosterDoesNotChangeTheScanSignatures() {
+        val a = ScanState(true, true, true, emptyList(), 7); val b = ScanState(true, true, true, emptyList(), 7, rosterKnown = false)
+        assertEquals(a.signature, b.signature); assertEquals(a.namesSignature, b.namesSignature)
     }
 }
