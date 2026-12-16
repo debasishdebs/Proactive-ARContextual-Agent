@@ -50,63 +50,75 @@ class DetectionRunner(
     private val namingOn: () -> Boolean = { true },
     /** The in-place box upgrade of an older name note (a test seam; production writes through [DetectionTagWriter.addBoxInPlace]). */
     private val addBox: suspend (frameId: String, source: String, boxToken: String, generation: Long) -> DetectionTagWriter.Upgrade = { fid, src, tok, gen -> DetectionTagWriter.addBoxInPlace(context, fid, src, tok, gen) },
+    /** v1.20: where the milliseconds of decoding and of the tag writes are counted (the pipeline and the names pass hold the same instance for their stages). */
+    private val times: StageTimes = StageTimes(),
+    /** v1.20: keeps the faces of a photo in the face index; [generation] was captured before the photo was read. */
+    private val onFaces: suspend (frameId: String, w: Int, h: Int, faces: List<com.rokid.context.ai.detect.FaceResult>, generation: Long) -> Unit = { _, _, _, _, _ -> },
+    /** v1.20: replaces "decode, then run the [pipeline]" (the names pass reads the fingerprints of a photo that is already indexed and decodes nothing); null = no result for this frame. */
+    private val analyse: (suspend (frame: FrameEntity) -> PhotoAnalysis?)? = null,
 ) {
     /** [MORE]: the per-run limit was reached and frames remain (run again); [DONE]: nothing is left to analyse (or a Delete all restarted the table). */
     enum class Stop { DONE, MORE, NOT_ALLOWED, BUSY, MODELS_MISSING, FAILED }
-    class Result(val processed: Int, val tagged: Int, val stop: Stop)
+    /** [analysed] = photos a model actually ran on (not the ones passed as already done); [times] = this batch's milliseconds per stage. */
+    class Result(val processed: Int, val tagged: Int, val stop: Stop, val analysed: Int = 0, val times: StageTimes.Snapshot = StageTimes.Snapshot())
 
     suspend fun runOnce(limit: Int = 8): Result {
         var processed = 0; var tagged = 0; var analysed = 0
+        val t0 = times.snapshot()
+        fun result(stop: Stop) = Result(processed, tagged, stop, analysed, times.snapshot() - t0)
         val startGeneration = MemoryWipe.generation.get()
         if (cursor.signature() != signature) cursor.reset(signature)
         // a cursor whose row now holds another frame is stale (Delete all restarted the table, or the last row was deleted and its position reused): start over; frames already tagged are passed without running a model
         if (cursor.get() > 0 && cursor.lastId().isNotEmpty() && idAt(cursor.get()) != cursor.lastId()) cursor.reset(signature)
         while (analysed < limit) {
             val batch = frames(cursor.get(), BATCH)
-            if (batch.isEmpty()) return Result(processed, tagged, Stop.DONE)
+            if (batch.isEmpty()) return result(Stop.DONE)
             for ((row, f) in batch) {
                 // a Delete all while this run was working restarted the table: the cursor no longer means anything, start over next time
-                if (com.rokid.context.provenance.ProvenanceGate.forGraph(com.rokid.context.memory.MemoryGraph.get(context)).check(emptyList<String>(), startGeneration) is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied) { cursor.reset(signature); return Result(processed, tagged, Stop.DONE) }   // the gate's wipe check
-                if (analysed >= limit) return Result(processed, tagged, Stop.MORE)
-                if (!allowed()) return Result(processed, tagged, Stop.NOT_ALLOWED)
+                if (com.rokid.context.provenance.ProvenanceGate.forGraph(com.rokid.context.memory.MemoryGraph.get(context)).check(emptyList<String>(), startGeneration) is com.rokid.context.provenance.ProvenanceGate.Verdict.Denied) { cursor.reset(signature); return result(Stop.DONE) }   // the gate's wipe check
+                if (analysed >= limit) return result(Stop.MORE)
+                if (!allowed()) return result(Stop.NOT_ALLOWED)
                 if (done(f)) { cursor.set(row); cursor.setLast(row, f.id); processed++; continue }      // nothing to do: not an analysed frame
                 analysed++
                 val generation = MemoryWipe.generation.get()             // BEFORE the photo is read
                 try {
-                    val rgb = decode(f.path)
-                    if (rgb != null) {
-                        val a = pipeline.analyse(rgb.bytes, rgb.w, rgb.h)
+                    val a = if (analyse != null) analyse.invoke(f) else times.time(StageTimes.Stage.DECODE) { decode(f.path) }?.let { rgb ->
+                        pipeline.analyse(rgb.bytes, rgb.w, rgb.h).also { if (it.faceIndex.isNotEmpty()) onFaces(f.id, rgb.w, rgb.h, it.faceIndex, generation) }
+                    }
+                    if (a != null) {
                         val (owned, generic) = a.vehicles.partition { "verdict:verified" in it.tags.split(' ') || "verdict:probable" in it.tags.split(' ') }
-                        tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_DETECTOR, generic, generation, model = "yolox-tiny", modelVersion = "0.1.1rc0")
-                        tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_PLATE, owned, generation, model = "ppocr-v3+plate-rule")
-                        tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_OCR, a.text, generation, model = "ppocr-v3")
-                        tagged += DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_FACE, a.people, generation, model = "yunet")
+                        tagged += times.time(StageTimes.Stage.WRITE) {
+                            DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_DETECTOR, generic, generation, model = "yolox-tiny", modelVersion = "0.1.1rc0") +
+                                DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_PLATE, owned, generation, model = "ppocr-v3+plate-rule") +
+                                DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_OCR, a.text, generation, model = "ppocr-v3") +
+                                DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_FACE, a.people, generation, model = "yunet")
+                        }
                         for ((personId, named) in a.names.groupBy({ it.personId }, { it.tag })) {
                             if (!namingOn()) break
                             if (!personPresent(personId)) continue
                             if (!namingOn()) break   // switched off while personPresent() was suspended
                             val source = DetectionTagWriter.faceNameSource(personId)
-                            tagged += FaceNames.nameWrite { DetectionTagWriter.write(context, f.id, source, named, generation, model = "yunet+sface", gate = { personPresent(personId) && namingOn() }) }
+                            tagged += times.time(StageTimes.Stage.WRITE) { FaceNames.nameWrite { DetectionTagWriter.write(context, f.id, source, named, generation, model = "yunet+sface", gate = { personPresent(personId) && namingOn() }) } }
                             // a note written before boxes existed gets its box added IN PLACE (same row); a refused store keeps the frame for the next run
                             val box = named.firstNotNullOfOrNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("box:") } }
-                            if (box != null && namingOn() && addBox(f.id, source, box, generation) == DetectionTagWriter.Upgrade.FAILED) return Result(processed, tagged, Stop.BUSY)
+                            if (box != null && namingOn() && addBox(f.id, source, box, generation) == DetectionTagWriter.Upgrade.FAILED) return result(Stop.BUSY)
                             // removed while this photo was being written: sweep the note (Forget of the person ran before it existed)
                             if (!personPresent(personId)) named.mapNotNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("person:") } }.distinct().forEach { FaceNames.sweep(context, it) }
                         }
                     }
                 } catch (e: DetectionRefused) {
-                    return Result(processed, tagged, when (e.reason) { DetectionRefused.Reason.BUSY -> Stop.BUSY; DetectionRefused.Reason.MODEL_MISSING -> Stop.MODELS_MISSING; else -> Stop.NOT_ALLOWED })
+                    return result(when (e.reason) { DetectionRefused.Reason.BUSY -> Stop.BUSY; DetectionRefused.Reason.MODEL_MISSING -> Stop.MODELS_MISSING; else -> Stop.NOT_ALLOWED })
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e
                 } catch (e: Throwable) {
                     // A failure counts against THIS frame, and a frame that keeps failing is given up after [MAX_FAILURES], only when the models are known to work. Nothing about the content is logged.
                     // After a success in this run the models are proven; a FIRST-frame failure is told apart by a synthetic self-test (it fails too = model-wide: nothing is counted and the queue waits for the model).
                     val modelsWork = processed > 0 || selfTest()
-                    if (!modelsWork || cursor.failed(f.id) < MAX_FAILURES) return Result(processed, tagged, Stop.FAILED)
+                    if (!modelsWork || cursor.failed(f.id) < MAX_FAILURES) return result(Stop.FAILED)
                 }
                 cursor.clearFailures(f.id); cursor.set(row); cursor.setLast(row, f.id); processed++
             }
         }
-        return Result(processed, tagged, if (frames(cursor.get(), 1).isEmpty()) Stop.DONE else Stop.MORE)   // the limit ended the loop: is anything really left?
+        return result(if (frames(cursor.get(), 1).isEmpty()) Stop.DONE else Stop.MORE)   // the limit ended the loop: is anything really left?
     }
 
     companion object { const val MAX_FAILURES = 3; private const val BATCH = 100 }

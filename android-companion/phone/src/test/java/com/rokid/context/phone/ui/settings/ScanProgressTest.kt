@@ -74,4 +74,14 @@ class ScanProgressTest {
         compose.onNodeWithTag("scan_text_text").assertTextContains("Text in photos: not downloaded", substring = true)
         compose.onNodeWithTag("scan_vehicles_bar").assertExists(); compose.onNodeWithTag("scan_text_bar").assertDoesNotExist()
     }
+
+    @Test fun theNamesPassHasItsOwnLineAndBarOnlyWhileNamingIsInForce() {
+        val on = DetectionProgress(1, 2, true, ready, ready, ready, names = com.rokid.context.work.frames.detect.NamesProgress(120, 4600))
+        assertEquals("Names: 120 of 4,600 photos with faces", ScanProgressModel.namesLine(on)); assertEquals(120f / 4600f, ScanProgressModel.namesFraction(on)!!, 1e-6f)
+        assertEquals("Names: 120 of 4,600 photos with faces (paused: on-device models are off)", ScanProgressModel.namesLine(DetectionProgress(1, 2, false, ready, ready, ready, names = on.names)))
+        assertNull(ScanProgressModel.namesLine(p())); assertNull(ScanProgressModel.namesFraction(p()))
+        assertEquals("Names: no photos yet", ScanProgressModel.namesLine(DetectionProgress(0, 0, true, ready, ready, ready, names = com.rokid.context.work.frames.detect.NamesProgress(0, 0))))
+        compose.setContent { PcTheme { NamesProgressRow(on, "names_row") } }
+        compose.onNodeWithTag("names_row_text").assertTextContains("Names: 120 of 4,600", substring = true); compose.onNodeWithTag("names_row_bar").assertExists()
+    }
 }

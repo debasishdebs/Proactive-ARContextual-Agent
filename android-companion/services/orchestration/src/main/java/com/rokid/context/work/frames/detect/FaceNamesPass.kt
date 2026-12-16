@@ -1,0 +1,43 @@
+package com.rokid.context.work.frames.detect
+
+import android.content.Context
+import com.rokid.context.ai.detect.DetectionTags
+import com.rokid.context.ai.detect.EnrolledPerson
+import com.rokid.context.ai.detect.FaceMatcher
+import com.rokid.context.ai.detect.FaceResult
+import com.rokid.context.ai.detect.FaceThresholds
+import com.rokid.context.ai.detect.NormBox
+import com.rokid.context.memory.db.FrameEntity
+import com.rokid.context.orchestration.MemoryWipe
+
+/**
+ * The names pass (v1.20): a second scan, with its own cursor and its own signature (the enrolled people), that only names people. It visits photos that carry a face tag, nothing else (no vehicle model, no text reading). A photo
+ * whose fingerprints are in the [FaceIndex] is matched without opening the photo or running any model; an older photo with a face tag but no index entry is decoded once, run through the face models only, and indexed. The
+ * names are written by the same [DetectionRunner] code as before (same fences, write-once per person, box token, naming gate and removal checks).
+ */
+object FaceNamesPass {
+    /** Whether the main pass found a face in this photo (its count tag exists): no tag, no names, and nothing is decoded to find out. */
+    suspend fun hasFaceTag(dao: com.rokid.context.memory.db.MemoryDao, frameId: String): Boolean = dao.existsFor(frameId, "rokid_tag_${DetectionTagWriter.SOURCE_FACE}_${frameId}_") > 0
+
+    /** The enrolled people the faces match, as name tags with their face box (0..1 of an image [w] x [h]). */
+    fun match(faces: List<FaceResult>, w: Int, h: Int, enrolled: List<EnrolledPerson>): List<NamedTag> =
+        FaceMatcher.match(faces, enrolled).mapNotNull { m -> DetectionTags.personNamed(m.person.name, m.tier, m.score, NormBox.of(m.box, w, h))?.let { NamedTag(m.person.id, it) } }
+
+    /** The runner's [DetectionRunner] `analyse` seam for the names pass: [faces] runs the face models on a decoded photo (with fingerprints). */
+    fun analyser(
+        index: FaceIndex, people: suspend () -> List<EnrolledPerson>, decode: (path: String) -> Rgb?, faces: suspend (Rgb) -> List<FaceResult>, times: StageTimes,
+    ): suspend (FrameEntity) -> PhotoAnalysis? = { f ->
+        val generation = MemoryWipe.generation.get()     // BEFORE the photo is read
+        val enrolled = people()
+        val stored = index.get(f.id)
+        if (stored != null) named(stored.faces.map { it.result() }, stored.imgW, stored.imgH, enrolled, times)
+        else times.time(StageTimes.Stage.DECODE) { decode(f.path) }?.let { rgb ->
+            val found = times.time(StageTimes.Stage.FACE) { faces(rgb) }.filter { it.embedding != null && it.box.w >= FaceThresholds.MIN_FACE_WIDTH_PX }
+            index.put(f.id, IndexedPhoto(rgb.w, rgb.h, found.map { IndexedFace(it.box.x, it.box.y, it.box.w, it.box.h, it.box.score, it.embedding!!) }), generation)
+            named(found, rgb.w, rgb.h, enrolled, times)
+        }
+    }
+
+    private suspend fun named(faces: List<FaceResult>, w: Int, h: Int, enrolled: List<EnrolledPerson>, times: StageTimes) =
+        PhotoAnalysis(emptyList(), emptyList(), names = times.time(StageTimes.Stage.MATCH) { match(faces, w, h, enrolled) })
+}

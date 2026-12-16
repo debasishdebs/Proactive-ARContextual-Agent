@@ -26,6 +26,13 @@ object ScanProgressModel {
         else -> "$label: ${n(minOf(p.analysed, p.total))} of ${n(p.total)} photos analysed" + (if (m.tags > 0) " · ${n(m.tags)} $found" else "") + (if (!p.enabled) " ($PAUSED)" else "")
     }
 
+    /** v1.20, "Names: 120 of 4,600 photos with faces": the names pass (people are matched in the photos that carry a face tag). */
+    fun namesLine(p: DetectionProgress): String? = p.names?.let { n ->
+        if (n.total <= 0) "Names: $NO_PHOTOS" else "Names: ${n(minOf(n.done, n.total))} of ${n(n.total)} photos with faces" + (if (!p.enabled) " ($PAUSED)" else "")
+    }
+
+    fun namesFraction(p: DetectionProgress): Float? = p.names?.takeIf { it.total > 0 }?.let { (it.done.toFloat() / it.total).coerceIn(0f, 1f) }
+
     /** 0..1 for the bar, or null when there is no bar (model missing, or no photos). */
     fun fraction(p: DetectionProgress, m: ModelLine): Float? = if (!m.ready || p.total <= 0) null else (p.analysed.toFloat() / p.total).coerceIn(0f, 1f)
 }
@@ -37,5 +44,15 @@ fun ScanProgressRow(label: String, progress: DetectionProgress?, line: ModelLine
     Column(Modifier.fillMaxWidth()) {
         NoticeText(ScanProgressModel.line(label, progress, line, found), tag = "${tag}_text")
         ScanProgressModel.fraction(progress, line)?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth().testTag("${tag}_bar")) }
+    }
+}
+
+/** The names pass's line and bar (nothing while naming is off or nobody is enrolled). */
+@Composable
+fun NamesProgressRow(progress: DetectionProgress?, tag: String) {
+    val line = progress?.let { ScanProgressModel.namesLine(it) } ?: return
+    Column(Modifier.fillMaxWidth()) {
+        NoticeText(line, tag = "${tag}_text")
+        ScanProgressModel.namesFraction(progress)?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth().testTag("${tag}_bar")) }
     }
 }

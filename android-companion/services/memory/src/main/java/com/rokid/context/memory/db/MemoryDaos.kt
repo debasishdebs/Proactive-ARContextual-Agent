@@ -54,6 +54,11 @@ interface MemoryDao {
     /** v1.12: appends a tag token to ONE memory in place (same id, text, provenance): only while it has no `box:` token yet, so it is idempotent. Returns the rows changed (0 or 1). */
     @Query("UPDATE memory SET tags = :tags, searchText = :searchText WHERE id = :id AND instr(' ' || tags || ' ', ' box:') = 0") suspend fun addBoxTag(id: String, tags: String, searchText: String): Int
 
+    /** v1.20: how many photos carry a face tag (`rokid_tag_face_<frame>_...`, the count tag; the named-person tags use another source and are not counted): the names pass's "N of M photos with faces". */
+    @Query("SELECT COUNT(DISTINCT frameId) FROM memory WHERE id LIKE 'rokid\\_tag\\_face\\_%' ESCAPE '\\'") suspend fun countFaceTagged(): Int
+    /** The same, only for photos at or before insertion position [row] (the names pass's cursor). */
+    @Query("SELECT COUNT(DISTINCT m.frameId) FROM memory m JOIN frame f ON f.id = m.frameId WHERE m.id LIKE 'rokid\\_tag\\_face\\_%' ESCAPE '\\' AND f.rowid <= :row") suspend fun countFaceTaggedUpToRow(row: Long): Int
+
     /** How many memories of one type exist (the tags found by a detector: `OCR_TEXT`, `VEHICLE`, `PERSON`). */
     @Query("SELECT COUNT(*) FROM memory WHERE type = :type") suspend fun countOfType(type: String): Int
 

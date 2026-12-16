@@ -24,42 +24,85 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val scan = DetectionScan.state(app)
         val vehicleOn = scan.vehicleOn; val ocrOn = scan.ocrOn; val faceOn = scan.faceOn
         if (!OnDeviceModels.enabled(app) || (!vehicleOn && !ocrOn && !faceOn)) return Result.success()
-        // naming needs the switch, the recogniser file AND at least one enrolled person; the people are read once per run (the scan signature changes when they change)
-        val vault = FaceVaults.get()
-        val naming = scan.naming
+        // v1.20: the main scan no longer depends on the people. With "Recognise people by name" on and the recogniser present it also stores each face's fingerprint in the face index (faceIndexOn); the names pass below does the naming.
+        val indexOn = scan.faceIndexOn
+        val index = FaceIndexes.get(app)
         val ownedNow = OwnedVehiclesStore(app).all()
+        val times = StageTimes()
         val pipeline = DetectionPipeline(
             detect = { rgb, w, h -> if (vehicleOn) DetectionEngines.vehicle(app).detect(rgb, w, h) else emptyList() },
             ocr = { rgb, w, h -> if (ocrOn) DetectionEngines.ocr(app).read(rgb, w, h) else emptyList() },
             owned = { ownedNow },     // read once per run: a change of plates changes the scan signature and restarts the scan
             faces = { rgb, w, h -> if (faceOn) DetectionEngines.face(app).faces(rgb, w, h).map { it.box } else emptyList() },
-            people = { vault.people() }, nameFaces = { FaceNames.enabled(app) && naming },     // asked for every photo: turning the switch off stops naming at once
-            faceTemplates = { rgb, w, h -> DetectionEngines.face(app).faces(rgb, w, h, withEmbeddings = true) },
+            faceTemplates = if (indexOn && faceOn) { rgb, w, h -> DetectionEngines.face(app).faces(rgb, w, h, withEmbeddings = true) } else null,
+            times = times,
         )
         val db = MemoryGraph.get(app).db
         val frames: suspend (Long, Int) -> List<Pair<Long, com.rokid.context.memory.db.FrameEntity>> = { after, n ->
             val rows = db.frameDao().afterRow(after, n); val byId = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }
             rows.mapNotNull { r -> byId[r.id]?.let { r.rid to it } }
         }
-        val signature = scan.signature     // the models present, the registered plates and the enrolled people: a change restarts the scan so earlier photos are visited again
-        val runner = DetectionRunner(app, frames, ::decode, pipeline, { OnDeviceModels.enabled(app) && mayRun(app) }, PrefsCursor(app), signature,
-            done = { f -> val id = f.id; val m = db.memoryDao(); System.currentTimeMillis() - f.ts >= RECENT_MS && (!vehicleOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_DETECTOR}_${id}_") > 0) && (!ocrOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_OCR}_${id}_") > 0) && (!faceOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_FACE}_${id}_") > 0) && !naming },   // naming leaves no row for a photo without a match, so a scan for the current people is never skipped
+        val allowed = { OnDeviceModels.enabled(app) && mayRun(app) }
+        val prefs = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
+        DetectionScan.adoptLegacyCursor(prefs, scan.signature)
+        val signature = scan.signature     // the models present and the registered plates: a change restarts the scan so earlier photos are visited again (the people have their own pass)
+        val runner = DetectionRunner(app, frames, ::decode, pipeline, allowed, PrefsCursor(app, ""), signature,
+            done = { f -> val id = f.id; val m = db.memoryDao(); System.currentTimeMillis() - f.ts >= RECENT_MS && (!vehicleOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_DETECTOR}_${id}_") > 0) && (!ocrOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_OCR}_${id}_") > 0) && (!faceOn || m.existsFor(id, "rokid_tag_${DetectionTagWriter.SOURCE_FACE}_${id}_") > 0) },
             idAt = { row -> db.frameDao().idAt(row) },
-            personPresent = { id -> !FaceNames.isRemoving(id) && vault.people().any { it.id == id } },
-            namingOn = { FaceNames.enabled(app) },
+            times = times,
+            onFaces = { id, w, h, found, generation -> if (indexOn) index.put(id, IndexedPhoto(w, h, found.mapNotNull { r -> r.embedding?.let { IndexedFace(r.box.x, r.box.y, r.box.w, r.box.h, r.box.score, it) } }), generation) },
             selfTest = { runCatching { pipeline.analyse(ByteArray(64 * 64 * 3), 64, 64); true }.getOrDefault(false) })
         // the periodic request and its chained successor must never analyse the same library twice at once
         if (!running.compareAndSet(false, true)) return Result.success()
         try {
-            val o = DetectionDrain(runner::runOnce, android.os.SystemClock::elapsedRealtime, stopped = { isStopped }).drain()
-            val n = o.processed; val saved = o.tagged; val state = o.last.name
-            PcLog.i(TAG, "detection run processed=$n tagged=$saved stop=$state")     // counts and an enum name only: the log-content rule
-            return when (DetectionDrain.next(o)) {
+            val started = android.os.SystemClock.elapsedRealtime()
+            val o = DetectionDrain({ n -> try { runner.runOnce(n) } finally { index.flush() } }, android.os.SystemClock::elapsedRealtime, stopped = { isStopped }).drain()
+            val n = o.processed; val saved = o.tagged; val analysed = o.analysed; val state = o.last.name; val stageMs = o.times.logText()
+            PcLog.i(TAG, "detection run processed=$n tagged=$saved analysed=$analysed stop=$state $stageMs")     // counts, milliseconds and an enum name only: the log-content rule
+            var next = DetectionDrain.next(o)
+            // the names pass follows the main scan (never ahead of it) while naming is in force; it has the rest of the time budget
+            if (scan.naming && FaceNames.enabled(app) && (o.last == DetectionRunner.Stop.DONE || o.last == DetectionRunner.Stop.MORE)) {
+                val left = (DetectionDrain.BUDGET_MS - (android.os.SystemClock.elapsedRealtime() - started)).coerceAtLeast(MIN_NAMES_MS)
+                val n = namesPass(app, scan, signature, frames, db, index, allowed, left)
+                if (n != null && DetectionDrain.next(n) == DetectionDrain.Next.CHAIN) next = DetectionDrain.Next.CHAIN
+                else if (n != null && next == DetectionDrain.Next.FINISHED && DetectionDrain.next(n) == DetectionDrain.Next.RETRY) next = DetectionDrain.Next.RETRY
+            }
+            return when (next) {
                 DetectionDrain.Next.CHAIN -> { enqueueChain(app); Result.success() }
                 DetectionDrain.Next.RETRY -> Result.retry()
                 DetectionDrain.Next.FINISHED -> Result.success()
             }
         } finally { running.set(false) }
+    }
+
+    /**
+     * The names pass (v1.20): its own cursor (keys `names_*` of the same prefs) and signature (the people), photos with a face tag only, never ahead of the main scan's cursor (a photo the main scan has not reached has no face tag
+     * yet). Fingerprints in the face index are matched with no photo and no model; the rest are decoded once with the face models only. Returns null when there is nothing to do.
+     */
+    private suspend fun namesPass(
+        app: Context, scan: ScanState, mainSignature: String, frames: suspend (Long, Int) -> List<Pair<Long, com.rokid.context.memory.db.FrameEntity>>,
+        db: com.rokid.context.memory.db.ContextDatabase, index: FaceIndex, allowed: () -> Boolean, budgetMs: Long,
+    ): DetectionDrain.Outcome? {
+        val vault = FaceVaults.get()
+        val prefs = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
+        val times = StageTimes()
+        index.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() }     // photos forgotten while the index was not listening
+        val capped: suspend (Long, Int) -> List<Pair<Long, com.rokid.context.memory.db.FrameEntity>> = { after, n ->
+            val cap = if (prefs.getString("signature", "") == mainSignature) prefs.getLong("lastRow", 0L) else 0L
+            if (after >= cap) emptyList() else frames(after, n).filter { it.first <= cap }
+        }
+        val dummy = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() })     // never asked: the analyser below replaces the pipeline
+        val runner = DetectionRunner(app, capped, ::decode, dummy, { allowed() && FaceNames.enabled(app) }, PrefsCursor(app, NAMES), scan.namesSignature,
+            done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+            idAt = { row -> db.frameDao().idAt(row) },
+            personPresent = { id -> !FaceNames.isRemoving(id) && vault.people().any { it.id == id } },
+            namingOn = { FaceNames.enabled(app) },
+            times = times,
+            analyse = FaceNamesPass.analyser(index, { vault.people() }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times))
+        val o = DetectionDrain({ n -> try { runner.runOnce(n) } finally { index.flush() } }, android.os.SystemClock::elapsedRealtime, budgetMs = budgetMs, batch = NAMES_BATCH, stopped = { isStopped }).drain()
+        val n = o.processed; val saved = o.tagged; val analysed = o.analysed; val state = o.last.name; val stageMs = o.times.logText()
+        PcLog.i(TAG, "names run processed=$n tagged=$saved analysed=$analysed stop=$state $stageMs")
+        return o
     }
 
     /** The same rules as the caption queue: no background model work while the phone is hot (MODERATE and above), in battery saver, or at or below the user's battery limit while unplugged. */
@@ -86,16 +129,18 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         return Rgb(out, w, h)
     }
 
-    private class PrefsCursor(app: Context) : DetectionCursor {
+    /** A cursor in the shared progress prefs: [prefix] "" is the main scan, [NAMES] the names pass (its keys all start with it, so resetting one never touches the other). */
+    private class PrefsCursor(app: Context, private val prefix: String) : DetectionCursor {
         private val p = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
-        override fun get() = p.getLong("lastRow", 0L)
-        override fun lastId() = p.getString("lastId", "") ?: ""
-        override fun setLast(row: Long, id: String) { p.edit().putLong("lastRow", row).putString("lastId", id).apply() }
-        override fun clearFailures(frameId: String) { if (p.contains("fail_$frameId")) p.edit().remove("fail_$frameId").apply() }
-        override fun set(row: Long) { p.edit().putLong("lastRow", row).apply() }
-        override fun signature() = p.getString("signature", "") ?: ""
-        override fun reset(signature: String) { p.edit().clear().putString("signature", signature).apply() }
-        override fun failed(frameId: String): Int { val n = p.getInt("fail_$frameId", 0) + 1; p.edit().putInt("fail_$frameId", n).apply(); return n }
+        private fun mine(key: String) = if (prefix.isEmpty()) !key.startsWith(NAMES) else key.startsWith(prefix)
+        override fun get() = p.getLong(prefix + "lastRow", 0L)
+        override fun lastId() = p.getString(prefix + "lastId", "") ?: ""
+        override fun setLast(row: Long, id: String) { p.edit().putLong(prefix + "lastRow", row).putString(prefix + "lastId", id).apply() }
+        override fun clearFailures(frameId: String) { if (p.contains("${prefix}fail_$frameId")) p.edit().remove("${prefix}fail_$frameId").apply() }
+        override fun set(row: Long) { p.edit().putLong(prefix + "lastRow", row).apply() }
+        override fun signature() = p.getString(prefix + "signature", "") ?: ""
+        override fun reset(signature: String) { val e = p.edit(); p.all.keys.filter { mine(it) }.forEach { e.remove(it) }; e.putString(prefix + "signature", signature).apply() }
+        override fun failed(frameId: String): Int { val n = p.getInt("${prefix}fail_$frameId", 0) + 1; p.edit().putInt("${prefix}fail_$frameId", n).apply(); return n }
     }
 
     companion object {
@@ -104,6 +149,12 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         const val CHAIN_NAME = "detection_chain"
         /** The shared cursor's prefs (`lastRow`, `signature`): excluded from backup; the progress screens read it. */
         const val PROGRESS_PREFS = "detection_progress"
+        /** The names pass's keys in the same prefs (same backup exclusion): `names_lastRow`, `names_lastId`, `names_signature`. */
+        const val NAMES = "names_"
+        const val NAMES_ROW = NAMES + "lastRow"
+        const val NAMES_SIGNATURE = NAMES + "signature"
+        private const val NAMES_BATCH = 50
+        private const val MIN_NAMES_MS = 60_000L
         private val running = java.util.concurrent.atomic.AtomicBoolean(false)
 
         /** The continuation of a drain that ran out of time with photos left (replaces the finished request, like the photo index), or, with [successor] false, a first start that keeps one already queued. */

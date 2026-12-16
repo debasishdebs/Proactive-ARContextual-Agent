@@ -213,6 +213,8 @@ object MemoryWipe {
             WIPED_PREFS.forEach { if (!clearWipedPrefs(context.applicationContext.getSharedPreferences(it, Context.MODE_PRIVATE), it)) leftovers++ }
             // v1.4.1: enrolled people (face templates and thumbnails are biometric data) go with everything else; the switch "Recognise people by name" is a setting and stays.
             try { com.rokid.context.work.frames.detect.FaceVaults.get().wipe() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { leftovers++; PcLog.w("MemoryWipe", "face vault not wiped: ${SafeLog.describe(e)}") }
+            // v1.20: the face fingerprint index (biometric templates of the photos' faces) goes too: its memory copy and every stored bucket.
+            try { com.rokid.context.work.frames.detect.FaceIndexes.get(context).let { it.wipe(); if (it.stored() > 0) leftovers++ } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { leftovers++; PcLog.w("MemoryWipe", "face index not wiped: ${SafeLog.describe(e)}") }
             // Codex P2-5: the two log-only re-embedding status flags (waiting for a charger, needs repair) go with the memory they describe.
             try { com.rokid.context.memory.PrefsReembedWait(context.applicationContext).also { it.set(false); it.setNeedsRepair(false) }; MemoryGraph.get(context).spaces.also { it.setReembedWaiting(false); it.setReembedNeedsRepair(false) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { PcLog.w("MemoryWipe", "re-embed status not cleared: ${SafeLog.describe(e)}") }
             // Place Guide: the fetched places and their recency go; seeded areas stay and pause zones are never touched (they are not in places.db).

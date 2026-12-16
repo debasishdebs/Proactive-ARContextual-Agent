@@ -17,6 +17,7 @@ import com.rokid.context.memory.db.SearchNormalizer
 import com.rokid.context.orchestration.MemoryWipe
 import com.rokid.context.orchestration.PipelineRecords
 import com.rokid.context.orchestration.forget.OnDeviceModels
+import com.rokid.context.work.mydetails.InMemorySecureStore
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -148,20 +149,13 @@ class FaceNamesTest {
         assertTrue("the switch is a setting and stays", FaceNames.switchOn(ctx))
     }
 
-    /** The runner writes a name per person; a person removed meanwhile never keeps a note. */
-    @Test fun theRunnerWritesNamesPerPersonAndSkipsAPersonRemovedMeanwhile() = runBlocking {
+    /** The names pass writes a name per person; a person removed meanwhile never keeps a note. */
+    @Test fun theNamesPassWritesNamesPerPersonAndSkipsAPersonRemovedMeanwhile() = runBlocking {
+        writeCount()
         val face = FaceResult(FaceBox(0f, 0f, 80f, 80f, 0.9f, FloatArray(10)), floatArrayOf(1f, 0f)); val face2 = FaceResult(FaceBox(100f, 0f, 80f, 80f, 0.9f, FloatArray(10)), floatArrayOf(0f, 1f))
-        val pipeline = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList<OcrLine>() }, { emptyList() }, people = { listOf(asha, ravi) }, nameFaces = { true }, faceTemplates = { _, _, _ -> listOf(face, face2) })
-        var cursor = 0L; var sig = ""; var last = ""
-        val cur = object : DetectionCursor {
-            override fun get() = cursor; override fun set(row: Long) { cursor = row }; override fun signature() = sig; override fun reset(signature: String) { sig = signature; cursor = 0 }
-            override fun failed(frameId: String) = 1; override fun clearFailures(frameId: String) {}; override fun lastId() = last; override fun setLast(row: Long, id: String) { cursor = row; last = id }
-        }
-        val runner = DetectionRunner(ctx, { after, n -> val rows = db.frameDao().afterRow(after, n); val by = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }; rows.mapNotNull { r -> by[r.id]?.let { r.rid to it } } },
-            { Rgb(ByteArray(10 * 10 * 3), 10, 10) }, pipeline, { true }, cur, "s", personPresent = { it == "p1" })
-        runner.runOnce()
+        namesRunner({ listOf(face, face2) }, Cur(), people = listOf(asha, ravi), personPresent = { it == "p1" }, decode = { Rgb(ByteArray(10 * 10 * 3), 10, 10) }).runOnce()
         assertEquals(1, found("person:asha").size); assertEquals("Ravi was removed: no note", 0, found("person:ravi").size)
-        assertEquals("the count tag is still written", 1, db.memoryDao().tagged("PERSON", "count:2", Long.MAX_VALUE, "￿", 5).size)
+        assertEquals("the count tag is untouched", 1, db.memoryDao().tagged("PERSON", "count:2", Long.MAX_VALUE, "￿", 5).size)
     }
 
     // ---- v1.12: the face box, a person's photos, the upgrade of old tags ----
@@ -289,11 +283,20 @@ class FaceNamesTest {
         assertEquals(DetectionTagWriter.Upgrade.NOTHING, DetectionTagWriter.addBoxInPlace(ctx, "f1", src1, "box:oops", MemoryWipe.generation.get()))
     }
 
-    private fun runner(pipeline: DetectionPipeline, cur: DetectionCursor, namingOn: () -> Boolean = { true }, addBox: (suspend (String, String, String, Long) -> DetectionTagWriter.Upgrade)? = null): DetectionRunner {
-        val frames: suspend (Long, Int) -> List<Pair<Long, FrameEntity>> = { after, n -> val rows = db.frameDao().afterRow(after, n); val by = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }; rows.mapNotNull { r -> by[r.id]?.let { r.rid to it } } }
-        return if (addBox == null) DetectionRunner(ctx, frames, { Rgb(ByteArray(80 * 40 * 3), 80, 40) }, pipeline, { true }, cur, "s", namingOn = namingOn)
-        else DetectionRunner(ctx, frames, { Rgb(ByteArray(80 * 40 * 3), 80, 40) }, pipeline, { true }, cur, "s", namingOn = namingOn, addBox = addBox)
+    private fun frames(): suspend (Long, Int) -> List<Pair<Long, FrameEntity>> = { after, n -> val rows = db.frameDao().afterRow(after, n); val by = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }; rows.mapNotNull { r -> by[r.id]?.let { r.rid to it } } }
+
+    /** The names pass as the worker builds it: photos without a face tag are passed, the rest go through [FaceNamesPass.analyser]. */
+    private fun namesRunner(
+        faces: suspend (Rgb) -> List<FaceResult>, cur: DetectionCursor, people: List<EnrolledPerson> = listOf(asha), index: FaceIndex = FaceIndex(InMemorySecureStore()), namingOn: () -> Boolean = { true },
+        personPresent: suspend (String) -> Boolean = { true }, addBox: (suspend (String, String, String, Long) -> DetectionTagWriter.Upgrade)? = null, decode: (String) -> Rgb? = { Rgb(ByteArray(80 * 40 * 3), 80, 40) }, times: StageTimes = StageTimes(),
+    ): DetectionRunner {
+        val dummy = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() })
+        val done: suspend (FrameEntity) -> Boolean = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) }
+        val analyse = FaceNamesPass.analyser(index, { people }, decode, faces, times)
+        return if (addBox == null) DetectionRunner(ctx, frames(), decode, dummy, { true }, cur, "s", done = done, namingOn = namingOn, personPresent = personPresent, times = times, analyse = analyse)
+        else DetectionRunner(ctx, frames(), decode, dummy, { true }, cur, "s", done = done, namingOn = namingOn, personPresent = personPresent, addBox = addBox, times = times, analyse = analyse)
     }
+    private fun runner(faces: suspend (Rgb) -> List<FaceResult>, cur: DetectionCursor, namingOn: () -> Boolean = { true }, addBox: (suspend (String, String, String, Long) -> DetectionTagWriter.Upgrade)? = null) = namesRunner(faces, cur, namingOn = namingOn, addBox = addBox)
     private class Cur : DetectionCursor {
         var cursor = 0L; var sig = ""; var last = ""
         override fun get() = cursor; override fun set(row: Long) { cursor = row }; override fun signature() = sig; override fun reset(signature: String) { sig = signature; cursor = 0 }
@@ -302,9 +305,9 @@ class FaceNamesTest {
     private val face = FaceResult(FaceBox(8f, 10f, 40f, 30f, 0.9f, FloatArray(10)), floatArrayOf(1f, 0f))
 
     @Test fun aFailedUpgradeDoesNotAdvanceTheCursorAndTheFrameIsTriedAgain() = runBlocking {
-        writeOn("f1", asha, withBox = false)
+        writeOn("f1", asha, withBox = false); writeCount()
         val cur = Cur(); var fail = true; var calls = 0
-        val p = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList<OcrLine>() }, { emptyList() }, people = { listOf(asha) }, nameFaces = { true }, faceTemplates = { _, _, _ -> listOf(face) })
+        val p: suspend (Rgb) -> List<FaceResult> = { listOf(face) }
         val r = runner(p, cur, addBox = { f, s, t, g -> calls++; if (fail) DetectionTagWriter.Upgrade.FAILED else DetectionTagWriter.addBoxInPlace(ctx, f, s, t, g) }).runOnce()
         assertEquals(DetectionRunner.Stop.BUSY, r.stop); assertEquals(0L, cur.cursor); assertEquals(0, r.processed)
         fail = false
@@ -313,18 +316,17 @@ class FaceNamesTest {
     }
 
     @Test fun turningNamingOffMidRunStopsNamesAtOnce() = runBlocking {
-        addFrame("f2", 2_000); addFrame("f3", 3_000)
+        addFrame("f2", 2_000); addFrame("f3", 3_000); writeCount()
+        for (f in listOf("f2", "f3")) DetectionTagWriter.write(ctx, f, DetectionTagWriter.SOURCE_FACE, listOfNotNull(DetectionTags.people(1)), MemoryWipe.generation.get(), model = "yunet")
         var on = true; var calls = 0
-        val p = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList<OcrLine>() }, { emptyList() }, people = { listOf(asha) }, nameFaces = { on }, faceTemplates = { _, _, _ -> calls++; if (calls == 2) on = false; listOf(face) })
+        val p: suspend (Rgb) -> List<FaceResult> = { calls++; if (calls == 2) on = false; listOf(face) }
         runner(p, Cur(), namingOn = { on }).runOnce()
         assertEquals("only the photo analysed while naming was on is named", listOf("f1"), db.memoryDao().all().filter { it.tags.contains("person:asha") }.mapNotNull { it.frameId })
     }
 
     @Test fun turningNamingOffWhileThePersonCheckIsSuspendedWritesNothing() = runBlocking {
-        var on = true
-        val p = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList<OcrLine>() }, { emptyList() }, people = { listOf(asha) }, nameFaces = { true }, faceTemplates = { _, _, _ -> listOf(face) })
-        val frames: suspend (Long, Int) -> List<Pair<Long, FrameEntity>> = { after, n -> val rows = db.frameDao().afterRow(after, n); val by = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }; rows.mapNotNull { r -> by[r.id]?.let { r.rid to it } } }
-        DetectionRunner(ctx, frames, { Rgb(ByteArray(80 * 40 * 3), 80, 40) }, pipeline = p, allowed = { true }, cursor = Cur(), signature = "s", namingOn = { on }, personPresent = { on = false; true }).runOnce()
+        var on = true; writeCount()
+        namesRunner({ listOf(face) }, Cur(), namingOn = { on }, personPresent = { on = false; true }).runOnce()
         assertEquals(0, db.memoryDao().all().count { it.tags.contains("person:asha") })
     }
 
@@ -337,15 +339,9 @@ class FaceNamesTest {
     @Test fun theRunnerUpgradesAnOldNoteThroughTheScan() = runBlocking {
         writeOn("f1", asha, withBox = false)
         val oldId = found("person:asha").single().id
+        writeCount()
         val face = FaceResult(FaceBox(8f, 10f, 40f, 40f, 0.9f, FloatArray(10)), floatArrayOf(1f, 0f))
-        val pipeline = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList<OcrLine>() }, { emptyList() }, people = { listOf(asha) }, nameFaces = { true }, faceTemplates = { _, _, _ -> listOf(face) })
-        var cursor = 0L; var sig = ""; var last = ""
-        val cur = object : DetectionCursor {
-            override fun get() = cursor; override fun set(row: Long) { cursor = row }; override fun signature() = sig; override fun reset(signature: String) { sig = signature; cursor = 0 }
-            override fun failed(frameId: String) = 1; override fun clearFailures(frameId: String) {}; override fun lastId() = last; override fun setLast(row: Long, id: String) { cursor = row; last = id }
-        }
-        DetectionRunner(ctx, { after, n -> val rows = db.frameDao().afterRow(after, n); val by = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }; rows.mapNotNull { r -> by[r.id]?.let { r.rid to it } } },
-            { Rgb(ByteArray(80 * 40 * 3), 80, 40) }, pipeline, { true }, cur, "s").runOnce()
+        namesRunner({ listOf(face) }, Cur()).runOnce()
         val b = com.rokid.context.ai.detect.NormBox.parse(found("person:asha").single().tags)!!
         assertEquals(0.1f, b.x, 1e-4f); assertEquals(0.25f, b.y, 1e-4f); assertEquals(0.5f, b.w, 1e-4f); assertEquals("clamped at the bottom edge", 0.75f, b.h, 1e-4f)
         assertEquals("the same row, upgraded in place", oldId, found("person:asha").single().id)

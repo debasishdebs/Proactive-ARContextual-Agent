@@ -13,18 +13,18 @@ class DetectionDrain(
     private val stopped: () -> Boolean = { false },
 ) {
     /** [last] is the stop reason of the final batch; [timeUp] says the loop ended because the budget was used (or the worker was stopped) while frames remained. */
-    class Outcome(val processed: Int, val tagged: Int, val batches: Int, val last: DetectionRunner.Stop, val timeUp: Boolean)
+    class Outcome(val processed: Int, val tagged: Int, val batches: Int, val last: DetectionRunner.Stop, val timeUp: Boolean, val analysed: Int = 0, val times: StageTimes.Snapshot = StageTimes.Snapshot())
 
     /** What the worker does next. */
     enum class Next { FINISHED, CHAIN, RETRY }
 
     suspend fun drain(): Outcome {
-        val start = now(); var processed = 0; var tagged = 0; var batches = 0
+        val start = now(); var processed = 0; var tagged = 0; var batches = 0; var analysed = 0; var times = StageTimes.Snapshot()
         var r: DetectionRunner.Result
         while (true) {
-            r = runOnce(batch); batches++; processed += r.processed; tagged += r.tagged
-            if (r.stop != DetectionRunner.Stop.MORE) return Outcome(processed, tagged, batches, r.stop, timeUp = false)
-            if (stopped() || now() - start >= budgetMs) return Outcome(processed, tagged, batches, r.stop, timeUp = true)
+            r = runOnce(batch); batches++; processed += r.processed; tagged += r.tagged; analysed += r.analysed; times += r.times
+            if (r.stop != DetectionRunner.Stop.MORE) return Outcome(processed, tagged, batches, r.stop, timeUp = false, analysed, times)
+            if (stopped() || now() - start >= budgetMs) return Outcome(processed, tagged, batches, r.stop, timeUp = true, analysed, times)
         }
     }
 

@@ -78,6 +78,8 @@ class LogContentScanTest {
         "strayLineagePurged", "repairedDays", "missingSeconds", "momentsStored", "scenesBuilt", "unscenedMoments",
         // Admission refusals (KeyframeGraph tag PcAdmit) and the photo catch-up line (PlacePhotoWorker, tag PcPlacePhotos): fixed reason tokens, battery levels rounded to tens, a "P/G" pair of the user's battery limits, a thermal status name and booleans; never an id or a position.
         "pickedCount", "forWhat", "phoneTens", "glassesTens", "limitText", "thermalName", "needFetch", "needEmbed", "spaceState",
+        // Detection runs (DetectionWorker, v1.20): the photos a model ran on, and the per-stage milliseconds text ("decodeMs=12 vehMs=3 ...": numbers only, built by StageTimes.Snapshot.logText()).
+        "analysed", "stageMs",
         "reps.values.sumOf { it.size }", "counts.closed.joinToString(\",\").ifEmpty { \"-\" }", "runCatching { l.isWearingCheckOn() }",
     )
     private val SAFE_PATTERNS = listOf(

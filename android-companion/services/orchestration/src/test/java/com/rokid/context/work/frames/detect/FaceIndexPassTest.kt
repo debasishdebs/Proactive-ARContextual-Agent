@@ -1,0 +1,227 @@
+package com.rokid.context.work.frames.detect
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.rokid.context.ai.detect.DetectionTags
+import com.rokid.context.ai.detect.EnrolledPerson
+import com.rokid.context.ai.detect.FaceBox
+import com.rokid.context.ai.detect.FaceResult
+import com.rokid.context.memory.MemoryGraph
+import com.rokid.context.memory.db.DatabaseFactory
+import com.rokid.context.memory.db.FrameEntity
+import com.rokid.context.memory.forget.ForgetListeners
+import com.rokid.context.orchestration.MemoryWipe
+import com.rokid.context.orchestration.PipelineRecords
+import com.rokid.context.orchestration.forget.OnDeviceModels
+import com.rokid.context.work.mydetails.InMemoryKeys
+import com.rokid.context.work.mydetails.InMemorySecureStore
+import com.rokid.context.work.mydetails.KeystoreSecureStore
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import java.io.File
+
+/** v1.20: the face fingerprint index (encrypted, chunked, forgettable) and the names pass that matches people against it without opening photos. */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34])
+class FaceIndexPassTest {
+    private val ctx = ApplicationProvider.getApplicationContext<Context>()
+    private val db get() = MemoryGraph.get(ctx).db
+    private val asha = EnrolledPerson("p1", "Asha", listOf(floatArrayOf(1f, 0f)), null)
+    private val ravi = EnrolledPerson("p2", "Ravi", listOf(floatArrayOf(0f, 1f)), null)
+    private val ashaFace = FaceResult(FaceBox(8f, 10f, 40f, 30f, 0.9f, FloatArray(10)), floatArrayOf(1f, 0f))
+    private val raviFace = FaceResult(FaceBox(8f, 10f, 40f, 30f, 0.9f, FloatArray(10)), floatArrayOf(0f, 1f))
+
+    @Before fun setUp() {
+        MemoryGraph.resetForTests(DatabaseFactory.inMemory(ctx)); FaceVaults.resetForTests(); FaceIndexes.installForTests(null); ForgetListeners.clearForTests()
+        ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().clear().commit(); ctx.getSharedPreferences(OnDeviceModels.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        File(ctx.filesDir, KeystoreSecureStore.DIR).deleteRecursively()
+        runBlocking { for ((i, id) in listOf("f1", "f2", "f3").withIndex()) addFrame(id, 1_000L * (i + 1)) }
+    }
+    @After fun tearDown() { db.close(); MemoryGraph.resetForTests(null); FaceVaults.resetForTests(); FaceIndexes.installForTests(null); ForgetListeners.clearForTests() }
+
+    private suspend fun addFrame(id: String, ts: Long) = PipelineRecords.appendFrame(ctx, FrameEntity(id, ts, File(ctx.cacheDir, "$id.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }.absolutePath, "rokid_glasses", "frame"))
+    private suspend fun faceTag(frame: String) = DetectionTagWriter.write(ctx, frame, DetectionTagWriter.SOURCE_FACE, listOfNotNull(DetectionTags.people(1)), MemoryWipe.generation.get(), model = "yunet")
+    private suspend fun found(token: String) = db.memoryDao().tagged("PERSON", token, Long.MAX_VALUE, "￿", 50)
+    private fun photo(vararg e: FloatArray) = IndexedPhoto(80, 40, e.map { IndexedFace(8f, 10f, 40f, 30f, 0.9f, it) })
+
+    private class Cur : DetectionCursor {
+        var cursor = 0L; var sig = ""; var last = ""
+        override fun get() = cursor; override fun set(row: Long) { cursor = row }; override fun signature() = sig; override fun reset(signature: String) { sig = signature; cursor = 0 }
+        override fun failed(frameId: String) = 1; override fun clearFailures(frameId: String) {}; override fun lastId() = last; override fun setLast(row: Long, id: String) { cursor = row; last = id }
+    }
+
+    private fun frames(): suspend (Long, Int) -> List<Pair<Long, FrameEntity>> = { after, n -> val rows = db.frameDao().afterRow(after, n); val by = db.frameDao().byIds(rows.map { it.id }).associateBy { it.id }; rows.mapNotNull { r -> by[r.id]?.let { r.rid to it } } }
+
+    /** The names pass as the worker builds it, with a pipeline that fails the test if anything but the face step is asked. */
+    private fun namesRunner(index: FaceIndex, people: List<EnrolledPerson>, cur: Cur, decodes: MutableList<String>, engine: suspend (Rgb) -> List<FaceResult>, namingOn: () -> Boolean = { true }, times: StageTimes = StageTimes()): DetectionRunner {
+        val strict = DetectionPipeline({ _, _, _ -> throw AssertionError("vehicle detector must not run") }, { _, _, _ -> throw AssertionError("OCR must not run") }, { emptyList() })
+        val decode: (String) -> Rgb? = { decodes += it; Rgb(ByteArray(80 * 40 * 3), 80, 40) }
+        return DetectionRunner(ctx, frames(), decode, strict, { true }, cur, FaceNames.signature(people), done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+            namingOn = namingOn, times = times, analyse = FaceNamesPass.analyser(index, { people }, decode, engine, times))
+    }
+
+    // ---- the index ----
+    @Test fun aPhotoRoundTripsThroughTheEncryptedStoreAndNothingReadableIsOnDisk() = runBlocking {
+        val store = KeystoreSecureStore(ctx, InMemoryKeys())
+        val i = FaceIndex(store); assertTrue(i.put("f1", photo(floatArrayOf(0.25f, -0.5f)), MemoryWipe.generation.get())); i.flush()
+        val back = FaceIndex(store).get("f1")!!
+        assertEquals(80, back.imgW); assertEquals(40, back.imgH); assertEquals(1, back.faces.size); assertEquals(0.25f, back.faces[0].embedding[0], 0f); assertEquals(30f, back.faces[0].h, 0f)
+        val bytes = File(ctx.filesDir, KeystoreSecureStore.DIR).listFiles()!!.map { it.readBytes() }
+        assertTrue(bytes.isNotEmpty() && bytes.none { String(it, Charsets.ISO_8859_1).contains("f1") })
+    }
+
+    @Test fun manyPhotosShareFewBlobsAndOnlyChangedBlobsAreWritten() = runBlocking {
+        val store = InMemorySecureStore(); val i = FaceIndex(store)
+        repeat(200) { i.put("photo$it", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()) }; i.flush()
+        val blobs = store.names(FaceIndex.PREFIX); assertTrue("at most ${FaceIndex.BUCKETS} blobs, got ${blobs.size}", blobs.size in 1..FaceIndex.BUCKETS)
+        store.putsBeforeFailure = 0     // any further write would throw
+        i.flush()                       // nothing changed: nothing is written
+        assertEquals(200, i.ids().size)
+    }
+
+    @Test fun aCorruptOrTamperedBlobReadsAsEmptyAndNothingThrows() = runBlocking {
+        val store = InMemorySecureStore(); val i = FaceIndex(store)
+        i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()); i.flush()
+        for (name in store.names(FaceIndex.PREFIX)) store.put(name, byteArrayOf(1, 2, 3, 4, 5))
+        val fresh = FaceIndex(store)
+        assertNull(fresh.get("f1")); assertEquals(emptyList<String>(), fresh.ids())
+        assertTrue("indexed again afterwards", fresh.put("f1", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()))
+    }
+
+    @Test fun anAbsurdBlobIsRefused() = runBlocking {
+        val store = InMemorySecureStore()
+        val o = java.io.ByteArrayOutputStream(); java.io.DataOutputStream(o).apply { writeByte(1); writeInt(1_000_000_000) }
+        store.put("${FaceIndex.PREFIX}0", o.toByteArray())
+        assertEquals(emptyList<String>(), FaceIndex(store).ids())
+    }
+
+    @Test fun deleteAllDuringAnAnalysisRefusesTheLateEntry() = runBlocking {
+        val i = FaceIndex(InMemorySecureStore(), FaceIndexes.fence(ctx)); val before = MemoryWipe.generation.get()
+        MemoryWipe.generation.incrementAndGet()
+        assertFalse(i.put("f1", photo(floatArrayOf(1f, 0f)), before)); assertNull(i.get("f1"))
+    }
+
+    @Test fun forgettingAPhotoDropsItsFingerprintsAtOnce() = runBlocking {
+        val store = InMemorySecureStore(); val i = FaceIndex(store); ForgetListeners.register(i.listener())
+        i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()); i.put("f2", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()); i.flush()
+        ForgetListeners.framesForgotten(listOf("f1"))
+        val fresh = FaceIndex(store); assertNull(fresh.get("f1")); assertNotNull(fresh.get("f2"))
+    }
+
+    @Test fun deleteAllWipesTheWholeIndexFromMemoryAndStore() = runBlocking {
+        val store = InMemorySecureStore(); val i = FaceIndex(store); FaceIndexes.installForTests(i)
+        i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()); i.flush()
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(ctx)
+        MemoryWipe.deleteAll(ctx)
+        assertNull(i.get("f1")); assertEquals(0, i.stored()); assertEquals(emptyList<String>(), FaceIndex(store).ids())
+    }
+
+    @Test fun entriesOfPhotosThatNoLongerExistArePruned() = runBlocking {
+        val i = FaceIndex(InMemorySecureStore()); val g = MemoryWipe.generation.get()
+        i.put("f1", photo(floatArrayOf(1f, 0f)), g); i.put("gone", photo(floatArrayOf(1f, 0f)), g)
+        i.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() }
+        assertEquals(listOf("f1"), i.ids())
+    }
+
+    // ---- the main pass fills the index ----
+    @Test fun theMainPassKeepsTheFingerprintsOfANewPhotoAndNeedsNoNames() = runBlocking {
+        val index = FaceIndex(InMemorySecureStore())
+        val pipeline = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() }, faceTemplates = { _, _, _ -> listOf(ashaFace) })
+        DetectionRunner(ctx, frames(), { Rgb(ByteArray(80 * 40 * 3), 80, 40) }, pipeline, { true }, Cur(), "s",
+            onFaces = { id, w, h, f, g -> index.put(id, IndexedPhoto(w, h, f.map { IndexedFace(it.box.x, it.box.y, it.box.w, it.box.h, it.box.score, it.embedding!!) }), g) }).runOnce()
+        assertEquals(listOf("f1", "f2", "f3"), index.ids().sorted())
+        assertEquals("the count tag is written by the main pass", 3, db.memoryDao().tagged("PERSON", "count:1", Long.MAX_VALUE, "￿", 10).size)
+        assertEquals("no name is written by the main pass", 0, found("person:asha").size)
+    }
+
+    // ---- the names pass ----
+    @Test fun addingAPersonVisitsOnlyFaceTaggedPhotosAndNeverRunsTheVehicleDetectorOrOcr() = runBlocking {
+        faceTag("f1"); faceTag("f3")
+        val decodes = mutableListOf<String>(); var engineCalls = 0
+        val r = namesRunner(FaceIndex(InMemorySecureStore()), listOf(asha), Cur(), decodes, { engineCalls++; listOf(ashaFace) }).runOnce()
+        assertEquals(2, engineCalls); assertEquals("the untagged photo is never decoded", 2, decodes.size); assertEquals(3, r.processed); assertEquals(2, r.analysed)
+        assertEquals(listOf("f1", "f3"), found("person:asha").mapNotNull { it.frameId }.sorted())
+    }
+
+    @Test fun aSecondChangeOfPeopleWithACompleteIndexDecodesNothingAndRunsNoEngine() = runBlocking {
+        faceTag("f1"); faceTag("f2")
+        val index = FaceIndex(InMemorySecureStore()); val decodes = mutableListOf<String>(); var engineCalls = 0
+        val engine: suspend (Rgb) -> List<FaceResult> = { engineCalls++; listOf(ashaFace, raviFace.let { FaceResult(FaceBox(60f, 10f, 40f, 30f, 0.9f, FloatArray(10)), it.embedding) }) }
+        namesRunner(index, listOf(asha), Cur(), decodes, engine).runOnce()
+        assertEquals(2, engineCalls); assertEquals(2, decodes.size); assertEquals(0, found("person:ravi").size)
+        // Ravi is added: a new pass (new cursor) over the same photos
+        val r = namesRunner(index, listOf(asha, ravi), Cur(), decodes, engine).runOnce()
+        assertEquals("no engine call", 2, engineCalls); assertEquals("no decode", 2, decodes.size); assertEquals(3, r.processed)
+        assertEquals(listOf("f1", "f2"), found("person:ravi").mapNotNull { it.frameId }.sorted())
+        assertEquals("Asha's notes were not written twice", 2, found("person:asha").size)
+    }
+
+    @Test fun anIndexedPhotoIsNamedFromTheStoredBoxWithTheSameTagAsAFreshOne() = runBlocking {
+        faceTag("f1"); val index = FaceIndex(InMemorySecureStore()); index.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())
+        val decodes = mutableListOf<String>()
+        namesRunner(index, listOf(asha), Cur(), decodes, { throw AssertionError("no engine") }).runOnce()
+        assertTrue(decodes.isEmpty())
+        val b = com.rokid.context.ai.detect.NormBox.parse(found("person:asha").single().tags)!!
+        assertEquals(0.1f, b.x, 1e-4f); assertEquals(0.25f, b.y, 1e-4f); assertEquals(0.5f, b.w, 1e-4f); assertEquals(0.75f, b.h, 1e-4f)
+    }
+
+    @Test fun withNamingOffTheNamesPassWritesNothing() = runBlocking {
+        faceTag("f1"); val decodes = mutableListOf<String>()
+        namesRunner(FaceIndex(InMemorySecureStore()), listOf(asha), Cur(), decodes, { listOf(ashaFace) }, namingOn = { false }).runOnce()
+        assertEquals(0, found("person:asha").size)
+    }
+
+    @Test fun anOlderPhotoWithAFaceTagIsIndexedByTheNamesPassForNextTime() = runBlocking {
+        faceTag("f2"); val index = FaceIndex(InMemorySecureStore())
+        namesRunner(index, listOf(asha), Cur(), mutableListOf(), { listOf(ashaFace, FaceResult(FaceBox(0f, 0f, 20f, 20f, 0.9f, FloatArray(10)), floatArrayOf(1f, 0f))) }).runOnce()
+        val e = index.get("f2")!!
+        assertEquals("the small face is not indexed", 1, e.faces.size); assertEquals(80, e.imgW)
+    }
+
+    @Test fun thePeopleAreNotPartOfTheMainSignatureButDriveTheNamesSignature() {
+        val a = ScanState(true, true, true, emptyList(), 7); val b = ScanState(true, true, true, listOf(asha), 7); val c = ScanState(true, true, true, listOf(asha, ravi), 7)
+        assertEquals(a.signature, b.signature); assertEquals(b.signature, c.signature)
+        assertTrue(a.namesSignature != b.namesSignature && b.namesSignature != c.namesSignature)
+        assertFalse(b.signature.contains("n")); assertEquals("v1o1f1r7", b.signature)
+        assertTrue("a model arriving still restarts the main scan", ScanState(true, true, false, emptyList(), 7).signature != a.signature)
+    }
+
+    @Test fun aScanStoredBeforeThePeopleLeftTheSignatureKeepsItsPlace() {
+        val p = ctx.getSharedPreferences("sig_test", Context.MODE_PRIVATE); p.edit().clear().putString("signature", "v1o1f1n-123456b1r7").putLong("lastRow", 9L).commit()
+        DetectionScan.adoptLegacyCursor(p, "v1o1f1r7")
+        assertEquals("v1o1f1r7", p.getString("signature", "")); assertEquals(9L, p.getLong("lastRow", 0))
+        p.edit().putString("signature", "v1o1f1n0r8").commit(); DetectionScan.adoptLegacyCursor(p, "v1o1f1r7")
+        assertEquals("a changed registry is a real change", "v1o1f1n0r8", p.getString("signature", ""))
+    }
+
+    // ---- timing ----
+    @Test fun theNamesPassCountsMillisecondsPerStageWithAFakeClockAndTheLogTextHasNumbersOnly() = runBlocking {
+        faceTag("f1"); var now = 0L; val times = StageTimes { now }
+        val decodes = mutableListOf<String>()
+        val runner = DetectionRunner(ctx, frames(), { decodes += it; now += 13; Rgb(ByteArray(80 * 40 * 3), 80, 40) }, DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() }), { true }, Cur(), "s",
+            done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) }, times = times,
+            analyse = FaceNamesPass.analyser(FaceIndex(InMemorySecureStore()), { listOf(asha) }, { decodes += it; now += 13; Rgb(ByteArray(80 * 40 * 3), 80, 40) }, { now += 29; listOf(ashaFace) }, times))
+        val r = runner.runOnce()
+        assertEquals(13L, r.times[StageTimes.Stage.DECODE]); assertEquals(29L, r.times[StageTimes.Stage.FACE]); assertEquals(0L, r.times[StageTimes.Stage.VEHICLE]); assertEquals(1, r.analysed)
+        assertTrue(Regex("""^(\w+Ms=\d+ ?)+$""").matches(r.times.logText()))
+        assertEquals("decodeMs=13 vehMs=0 plateMs=0 ocrMs=0 faceMs=29 matchMs=0 writeMs=0", r.times.logText())
+    }
+
+    @Test fun theDrainSumsAnalysedPhotosAndStageTimesAcrossBatches() = runBlocking {
+        val a = DetectionRunner.Result(8, 2, DetectionRunner.Stop.MORE, 5, StageTimes.Snapshot().let { s -> var n = 0L; val t = StageTimes { n }; t.time(StageTimes.Stage.OCR) { n += 40 }; t.snapshot() })
+        val b = DetectionRunner.Result(3, 1, DetectionRunner.Stop.DONE, 2, a.times)
+        val seq = listOf(a, b).iterator()
+        val o = DetectionDrain({ seq.next() }, { 0L }).drain()
+        assertEquals(7, o.analysed); assertEquals(80L, o.times[StageTimes.Stage.OCR]); assertEquals(11, o.processed)
+    }
+}

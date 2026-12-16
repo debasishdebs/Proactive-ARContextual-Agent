@@ -236,6 +236,7 @@ fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> 
                 NoticeText(PeopleModel.ONLINE_NOTE, tag = "people_online_note")
                 if (!state.masterOn) NoticeText(PeopleModel.NEEDS_MASTER, tag = "people_needs_master")
                 ScanProgressRow("Faces", scan, scan?.faces ?: ModelLine(false, 0), tag = "people_scan", found = "photos with people")
+                com.rokid.context.phone.ui.settings.NamesProgressRow(scan, tag = "people_names")
             }
         }
         item {

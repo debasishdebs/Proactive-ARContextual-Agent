@@ -102,7 +102,7 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
     suspend fun wipe() = lock.withLock { store.wipe() }
 
     /** "Wipe my details": the pack's entries only. Enrolled faces (`faces/`) are kept: they have their own Remove in Settings > People, which also deletes the notes that name them. */
-    suspend fun wipeDetails() = lock.withLock { store.names("").filter { !it.startsWith("faces/") }.forEach { store.delete(it) } }
+    suspend fun wipeDetails() = lock.withLock { store.names("").filter { !it.startsWith("faces/") && !it.startsWith("faceindex/") }.forEach { store.delete(it) } }
 
     private suspend fun gen(): Int = store.get(CURRENT)?.let { String(it).toIntOrNull() } ?: 0
 
