@@ -98,7 +98,7 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
     override suspend fun listChecked(prefix: String): ListResult = withContext(Dispatchers.IO) {
         lock.withLock {
             val names = ArrayList<String>(); var transient = 0; var corrupt = 0
-            for (f in dir.listFiles { f -> f.isFile && !f.name.endsWith(TMP) } ?: emptyArray()) {
+            for (f in listFilesOrThrow()) {
                 try {
                     val name = headerOrThrow(f)
                     if (fileName(name) != f.name) corrupt++ else if (name.startsWith(prefix)) names += name
@@ -108,11 +108,17 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
         }
     }
 
+    /** The entry files. A folder that does not exist has none; a folder that exists but cannot be listed (an I/O error: [File.listFiles] returns null) is a FAILURE, never an empty listing. */
+    private fun listFilesOrThrow(): Array<File> {
+        if (!dir.exists()) return emptyArray()
+        return dir.listFiles { f -> f.isFile && !f.name.endsWith(TMP) } ?: throw IOException("cannot list")
+    }
+
     override suspend fun delete(name: String) = withContext(Dispatchers.IO) { lock.withLock { val f = File(dir, fileName(name)); if (f.exists() && !f.delete() && f.exists()) throw IOException("not deleted"); Unit } }
 
     override suspend fun names(prefix: String): List<String> = withContext(Dispatchers.IO) {
         lock.withLock {
-            val files = dir.listFiles { f -> f.isFile && !f.name.endsWith(TMP) } ?: return@withLock emptyList()
+            val files = listFilesOrThrow()
             files.mapNotNull { f -> header(f)?.takeIf { fileName(it) == f.name && it.startsWith(prefix) } }.sorted()
         }
     }
