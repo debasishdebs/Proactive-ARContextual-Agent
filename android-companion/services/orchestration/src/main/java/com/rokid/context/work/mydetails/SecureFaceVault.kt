@@ -43,6 +43,8 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
         if (listed.transientFailures > 0) return remember(RosterRead.Unreadable)
         val ids = listed.names.filter { it.endsWith(META) }.map { it.removePrefix(PREFIX).removeSuffix(META) }.filter { ID.matches(it) }
         val read = ArrayList<EnrolledPerson>(); val notPeople = ArrayList<String>()
+        // entries left without a meta (a removal that stopped part way: the meta goes first) are no person and hold biometric data: swept like a corrupt person
+        listed.names.filter { it.endsWith(TEMPLATES) || it.endsWith(THUMB) }.map { it.removePrefix(PREFIX).substringBefore('/') }.filter { ID.matches(it) && it !in ids }.distinct().forEach { notPeople += it }
         for (id in ids) when (val r = try { readChecked(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Read.Unreadable }) {
             is Read.Person -> read += r.person
             Read.Skipped -> notPeople += id
@@ -114,9 +116,10 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
 
     override suspend fun remove(personId: String) { drop(); try { if (ID.matches(personId)) removeEntries(personId) } finally { drop() } }
 
-    override suspend fun wipe() { drop(); try { store.names(PREFIX).forEach { store.delete(it) } } finally { drop() } }
+    override suspend fun wipe() { drop(); try { store.names(PREFIX).sortedBy { if (it.endsWith(META)) 0 else 1 }.forEach { store.delete(it) } } finally { drop() } }     // meta first: a person is gone from the roster before any template goes
 
-    private suspend fun removeEntries(id: String) { for (s in listOf(TEMPLATES, META, THUMB)) store.delete("$PREFIX$id$s") }
+    /** The meta goes FIRST (the roster lists by meta, and [setTemplates] re-checks it after its write), then the templates and the thumbnail. */
+    private suspend fun removeEntries(id: String) { for (s in listOf(META, TEMPLATES, THUMB)) store.delete("$PREFIX$id$s") }
 
     private fun encode(templates: List<FloatArray>): ByteArray = ByteArrayOutputStream().also { o ->
         DataOutputStream(o).apply { writeInt(templates.size); writeInt(templates[0].size); templates.forEach { t -> require(t.size == templates[0].size); t.forEach { writeFloat(it) } } }

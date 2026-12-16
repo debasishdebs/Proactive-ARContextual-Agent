@@ -202,4 +202,40 @@ class FaceReferenceTest {
         assertEquals(FaceNames.ReferenceOutcome.DONE, FaceNames.changeReference(ctx, vault, asha, asha.templates + away))
         assertEquals("nothing is deleted before the store succeeded", 2, left); assertTrue(blocked); assertEquals(0, found("person:asha").size); assertFalse(FaceNames.isRemoving("p1"))
     }
+
+    @Test fun aRemoveThatStopsPartWayLeavesNoTemplatesBehindAndNoBlockedRoster() = runBlocking {
+        val inner = InMemorySecureStore(); val vault = SecureFaceVault(inner); vault.save(asha)
+        inner.delete("faces/p1/meta")                       // the removal's first step ran, the process died
+        assertEquals(0, vault.people().size)
+        assertEquals("the orphaned templates are swept", emptyList<String>(), inner.names("faces/"))
+    }
+
+    @Test fun aWriteBetweenTheRemovalsDeletesCannotLeaveAnOrphanedTemplatesEntry() = runBlocking {
+        val inner = InMemorySecureStore(); lateinit var vault: SecureFaceVault; var armed = false
+        val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun delete(name: String) { inner.delete(name); if (armed && name.endsWith("/templates")) { armed = false; vault.setTemplates("p1", asha.templates + away) } }
+        }
+        vault = SecureFaceVault(store); vault.save(asha); armed = true
+        vault.remove("p1")
+        assertEquals(emptyList<String>(), inner.names("faces/"))
+    }
+
+    @Test fun aNamesPassThatStartsWhilePersonIsMarkedDoesNotAdvancePastThePhotosAndNamesThemAfterwards() = runBlocking {
+        val index = indexedPhotos(); val vault = InMemoryFaceVault().also { it.save(asha) }
+        val cur = Cur()
+        val strict = DetectionPipeline({ _, _, _ -> throw AssertionError() }, { _, _, _ -> throw AssertionError() }, { emptyList() })
+        val times = StageTimes(); val people = listOf(asha)
+        fun runner() = DetectionRunner(ctx, frames(), { null }, strict, { true }, cur, FaceNames.signature(people), done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+            personPresent = { id -> !FaceNames.isRemoving(id) && people.any { it.id == id } }, namingOn = { true }, times = times,
+            analyse = FaceNamesPass.analyser(index, { people }, { null }, { throw AssertionError() }, times))
+        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        val slow = object : FaceVault by vault { override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean { val ok = vault.setTemplates(personId, templates); entered.complete(Unit); release.await(); return ok } }
+        val change = launch(Dispatchers.Default) { FaceNames.changeReference(ctx, slow, asha, asha.templates + away) }
+        entered.await()                                      // stored, sweep not started: the person is still marked
+        val r = runner().runOnce()
+        assertEquals(DetectionRunner.Stop.NOT_ALLOWED, r.stop); assertEquals("the cursor did not move", 0L, cur.cursor); assertEquals(0, found("person:asha").size)
+        release.complete(Unit); change.join()
+        runner().runOnce()
+        assertEquals(listOf("f1", "f2"), framesOf("person:asha"))
+    }
 }
