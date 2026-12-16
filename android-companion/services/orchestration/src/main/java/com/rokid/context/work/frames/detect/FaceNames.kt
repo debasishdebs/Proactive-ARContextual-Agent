@@ -52,6 +52,7 @@ object FaceNames {
     /** Per person, how many times their templates changed in this process: a match made with an earlier epoch is stale (see [DetectionRunner]). In memory only: a restart ends every run that could hold an old match. */
     private val epochs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     fun epoch(personId: String): Long = epochs[personId] ?: 0L
+    internal fun epochSnapshot(): Map<String, Long> = HashMap(epochs)
     private fun bumpEpoch(personId: String) { epochs.merge(personId, 1L, Long::plus) }
 
     /** Held by every named-note write (its gate and its commit) and awaited by a removal after the mark: a write that passed its gate before the mark has committed before the sweep starts. */
@@ -119,7 +120,7 @@ object FaceNames {
      * names pass from the first photo (the notes it may have made meanwhile are swept too, so it must visit every photo again) and clears the marker. The marker is dropped for a person who is DEFINITELY gone (an empty or readable
      * roster without them); an unreadable roster concludes nothing and keeps it.
      */
-    suspend fun clearOldNotes(context: Context, vault: FaceVault, personId: String): ClearOutcome = withContext(NonCancellable) {
+    suspend fun clearOldNotes(context: Context, vault: FaceVault, personId: String, stop: () -> Boolean = { false }): ClearOutcome = withContext(NonCancellable) {
         val person = when (val r = vault.roster()) {
             RosterRead.Unreadable -> return@withContext ClearOutcome.NOT_CHECKED
             RosterRead.Empty -> null
@@ -128,14 +129,14 @@ object FaceNames {
         mark(personId)
         try {
             nameWrites.withLock { }
-            if (!sweep(context, token(person.name))) return@withContext ClearOutcome.PARTLY
+            if (!sweep(context, token(person.name), stop)) return@withContext ClearOutcome.PARTLY
             runCatching { context.applicationContext.getSharedPreferences(DetectionWorker.PROGRESS_PREFS, Context.MODE_PRIVATE).edit().remove(DetectionWorker.NAMES_SIGNATURE).commit() }
             setPending(context, personId, false); ClearOutcome.CLEARED
         } finally { unmark(personId) }
     }
 
     /** Runs [clearOldNotes] for every person who still owes a sweep (the worker, before the names pass). */
-    suspend fun retryPendingSweeps(context: Context, vault: FaceVault) { for (id in sweepPending(context)) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); clearOldNotes(context, vault, id) } }
+    suspend fun retryPendingSweeps(context: Context, vault: FaceVault, stop: () -> Boolean = { false }) { for (id in sweepPending(context)) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); if (stop()) return; clearOldNotes(context, vault, id, stop) } }
 
     /**
      * The newest [limit] photos on which [person] was identified, one per photo with the face box stored on the note (null for a note from before boxes): the PERSON notes carrying `person:<slug>`, newest first.
@@ -161,10 +162,11 @@ object FaceNames {
     }
 
     /** Deletes every PERSON memory carrying [token] (live ones: forgotten rows are already gone). True when none is left. */
-    suspend fun sweep(context: Context, token: String): Boolean {
+    suspend fun sweep(context: Context, token: String, stop: () -> Boolean = { false }, page: Int = PAGE): Boolean {
         val dao = MemoryGraph.get(context).db.memoryDao()
-        repeat(MAX_ROUNDS) {
-            val ids = dao.tagged(DetectionTags.PERSON, token, Long.MAX_VALUE, "￿", PAGE).map { it.id }
+        repeat(MAX_ROUNDS) { round ->
+            if (round > 0 && stop()) return false     // an explicit step budget between Forget rounds (a Forget itself cannot be interrupted): the caller keeps its marker
+            val ids = dao.tagged(DetectionTags.PERSON, token, Long.MAX_VALUE, "￿", page).map { it.id }
             if (ids.isEmpty()) return true
             if (!ForgetActions.forgetFactsOutcome(context, ids).committed) return false
         }

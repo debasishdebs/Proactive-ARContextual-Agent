@@ -101,8 +101,10 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val vault = FaceVaults.get()
         val started = android.os.SystemClock.elapsedRealtime(); val deadline = started + budgetMs     // the deadline comes FIRST: housekeeping below spends from this budget
         // a reference change whose old notes could not all be deleted is finished first (it also restarts this pass); both jobs share a bounded part of the budget
-        kotlinx.coroutines.withTimeoutOrNull(DetectionDrain.housekeepingShareMs(budgetMs)) {
-            runCatching { FaceNames.retryPendingSweeps(app, vault) }
+        val share = DetectionDrain.housekeepingShareMs(budgetMs)
+        val housekeepingOver = { android.os.SystemClock.elapsedRealtime() - started >= share }
+        runCatching { FaceNames.retryPendingSweeps(app, vault, housekeepingOver) }     // an explicit step budget between Forget rounds: a sweep inside NonCancellable cannot be cut by a timeout
+        if (!housekeepingOver()) kotlinx.coroutines.withTimeoutOrNull(share - (android.os.SystemClock.elapsedRealtime() - started)) {
             runCatching { index.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() } }     // photos forgotten while the index was not listening
         }
         val prefs = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
