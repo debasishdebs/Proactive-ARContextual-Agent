@@ -513,4 +513,17 @@ class FaceReferenceTest {
         assertEquals("one round ran, the rest is left", 2, found("person:asha").size)
         assertTrue(FaceNames.sweep(ctx, FaceNames.token("Asha"))); assertEquals(0, found("person:asha").size)
     }
+
+    @Test fun anEnrolmentThatIsUnreadableRightNowIsNeverTreatedAsGoneByTheSweepRetry() = runBlocking {
+        val inner = InMemorySecureStore(); val seed = SecureFaceVault(inner); seed.save(asha); seed.save(ravi)
+        val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun listChecked(prefix: String) = com.rokid.context.work.mydetails.ListResult(inner.names(prefix).filter { it != "faces/p1/meta" }, 1, 0)
+        }
+        var now = 0L; val vault = SecureFaceVault(store, clock = { now })
+        repeat(5) { now += 15 * 60_000; vault.peopleChecked() }
+        val r = vault.peopleChecked(); assertTrue(r is com.rokid.context.work.mydetails.RosterRead.Roster && r.unknown == setOf("p1"))
+        owe("p1")
+        assertEquals(FaceNames.ClearOutcome.NOT_CHECKED, FaceNames.clearOldNotes(ctx, vault, "p1"))
+        assertEquals("the marker stays", setOf("p1"), FaceNames.sweepPending(ctx))
+    }
 }

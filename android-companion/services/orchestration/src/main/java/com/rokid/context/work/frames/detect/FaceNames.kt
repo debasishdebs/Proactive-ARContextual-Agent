@@ -124,7 +124,7 @@ object FaceNames {
         val person = when (val r = vault.roster()) {
             RosterRead.Unreadable -> return@withContext ClearOutcome.NOT_CHECKED
             RosterRead.Empty -> null
-            is RosterRead.Roster -> r.people.firstOrNull { it.id == personId }
+            is RosterRead.Roster -> if (personId in r.unknown) return@withContext ClearOutcome.NOT_CHECKED else r.people.firstOrNull { it.id == personId }     // an enrolment that is there but unreadable right now is not 'gone'
         } ?: return@withContext ClearOutcome.CLEARED.also { setPending(context, personId, false) }
         mark(personId)
         try {
