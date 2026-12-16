@@ -199,4 +199,12 @@ class EvidenceCardsTest {
         assertTrue(card.contains(" · ids "))
         assertTrue("the content before the ids is clipped", card.substringBefore(" · ids ").length <= EvidenceCards.MAX_CARD_CHARS)
     }
+
+    @Test fun theWindowIsInsideTheKeywordQueryNotAFilterAfterTheNewestSixty() = runBlocking<Unit> {
+        frame("old", 5_000); mem("co", "old", "a room"); person("no", "old", asha)
+        for (i in 1..70) { frame("n$i", 100_000L + i); mem("c$i", "n$i", "scene $i", at = 100_000L + i); person("p$i", "n$i", asha) }
+        val w = com.rokid.context.orchestration.retrieval.TimeWindow(0, 10_000, "x", "y")
+        assertEquals(setOf("old"), cards().build("where was Asha", emptyList(), window = w).memories.mapNotNull { it.frameId }.toSet())
+        assertEquals("without a window the newest 60 win", 30, cards().build("where was Asha", emptyList()).cards.size)
+    }
 }

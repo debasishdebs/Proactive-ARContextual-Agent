@@ -41,7 +41,7 @@ class EvidenceCards(
         val q = AskText.collapse(question)
         val entities = QuestionEntities.extract(q, names, relations)
         val people = names.all()
-        val keyword = keywordHits(entities, people, notAfterMs)
+        val keyword = keywordHits(entities, people, notAfterMs, window)
         val groups = LinkedHashMap<String, Group>()
         keyword.forEach { (frameKey, n) -> groups[frameKey] = Group(frameKey, frameKey, n, groups.size) }
         for (m in recalled) {
@@ -69,11 +69,11 @@ class EvidenceCards(
     }
 
     /** Frame id to the number of channels that matched it. */
-    private suspend fun keywordHits(e: Entities, people: List<NamedPerson>, notAfterMs: Long?): Map<String, Int> {
+    private suspend fun keywordHits(e: Entities, people: List<NamedPerson>, notAfterMs: Long?, window: com.rokid.context.orchestration.retrieval.TimeWindow?): Map<String, Int> {
         val dao = memory.db.memoryDao()
         val before = notAfterMs?.plus(1) ?: Long.MAX_VALUE
         val found = ArrayList<MemoryEntity>()
-        suspend fun tagged(type: String, token: String) { found += dao.tagged(type, token, before, "￿", PER_TOKEN) }
+        suspend fun tagged(type: String, token: String) { found += if (window == null) dao.tagged(type, token, before, "￿", PER_TOKEN) else dao.taggedInWindow(type, token, before, window.fromMs, window.toMs, PER_TOKEN) }     // the window is IN the query: the limit counts only photos of the asked time
         try {
             for (id in e.personIds) people.firstOrNull { it.id == id }?.let { tagged(DetectionTags.PERSON, DetectionTags.token("person", it.name)) }
             for (w in e.words) {
@@ -82,14 +82,14 @@ class EvidenceCards(
                 if (w.length >= 6 && w.any { it.isDigit() } && w.any { it.isLetter() }) tagged(DetectionTags.VEHICLE, DetectionTags.token("plate", w))
             }
             SearchNormalizer.toAnyMatchQuery(e.words.joinToString(" "))?.let { match ->
-                val hits = dao.search(match, PER_TOKEN).filter { it.type == DetectionTags.OCR_TEXT || it.type == DetectionTags.VEHICLE }
+                val hits = dao.search(match, if (window == null) PER_TOKEN else PER_TOKEN * 5).filter { it.type == DetectionTags.OCR_TEXT || it.type == DetectionTags.VEHICLE }
                 found += com.rokid.context.provenance.ProvenanceGate.forGraph(memory).liveFilter(hits) { listOf(it.id) }.filter { (notAfterMs == null || it.createdAt <= notAfterMs) }
             }
         } catch (c: CancellationException) { throw c } catch (ex: Exception) { PcLog.i(TAG, "keyword channel failed (${ex.javaClass.simpleName})") }
         val counts = LinkedHashMap<String, Int>()
         found.distinctBy { it.id }.forEach { m -> m.frameId?.let { counts.merge(it, 1, Int::plus) } }
         try {
-            for (w in e.words.filter { it.length >= 3 }) for (f in memory.db.frameDao().byPlaceWord(w, PER_TOKEN)) if (notAfterMs == null || f.ts <= notAfterMs) counts.merge(f.id, 1, Int::plus)
+            for (w in e.words.filter { it.length >= 3 }) for (f in (if (window == null) memory.db.frameDao().byPlaceWord(w, PER_TOKEN) else memory.db.frameDao().byPlaceWordInWindow(w, window.fromMs, window.toMs, PER_TOKEN))) if (notAfterMs == null || f.ts <= notAfterMs) counts.merge(f.id, 1, Int::plus)
         } catch (c: CancellationException) { throw c } catch (ex: Exception) { PcLog.i(TAG, "place channel failed (${ex.javaClass.simpleName})") }
         return counts
     }
