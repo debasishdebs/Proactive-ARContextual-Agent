@@ -21,15 +21,6 @@ class MomentBoxesTest {
         assertEquals("Possibly Ravi", b.label); assertEquals(BoxKind.POSSIBLE, b.kind)
     }
 
-    @Test fun vehiclesAreLabelledByKindAndVerdict() {
-        val boxes = MomentBoxes.of(listOf(
-            note("v1", "VEHICLE", "A car is in the photo", "src:detector cls:car conf:0.90 verdict:unverified box:0.1,0.1,0.5,0.5"),
-            note("v2", "VEHICLE", "x", "src:detector cls:car conf:0.90 verdict:verified plate:23bh4235a box:0.2,0.2,0.3,0.3"),
-            note("v3", "VEHICLE", "x", "src:detector cls:truck conf:0.90 verdict:probable plate:23bh4235a box:0.2,0.2,0.3,0.3"),
-        ))
-        assertEquals(listOf("Car", "Your car", "Possibly your truck"), boxes.map { it.label }); assertTrue(boxes.all { it.kind == BoxKind.VEHICLE })
-    }
-
     @Test fun unnamedFacesAndNotesWithoutAValidBoxDrawNothing() {
         assertTrue(MomentBoxes.of(listOf(
             note("c", "PERSON", "2 people are in the photo", "src:face count:2"),
@@ -37,6 +28,7 @@ class MomentBoxesTest {
             note("bad", "PERSON", "Asha is in the photo", "src:face person:asha tier:confident box:0.1,abc,0.2,0.2"),
             note("range", "PERSON", "Asha is in the photo", "src:face person:asha tier:confident box:1.5,0.1,0.2,0.2"),
             note("zero", "PERSON", "Asha is in the photo", "src:face person:asha tier:confident box:0.1,0.1,0,0.2"),
+            note("veh", "VEHICLE", "A car is in the photo", "src:detector cls:car conf:0.90 verdict:unverified"),
             note("ocr", "OCR_TEXT", "Text in the photo: B204", "src:ocr text:b204 box:0.1,0.1,0.2,0.2"),
             note("noname", "PERSON", "Someone", "src:face tier:confident box:0.1,0.1,0.2,0.2"),
         )).isEmpty())

@@ -7,7 +7,10 @@ import com.rokid.context.core.ui.components.BoxKind
 import com.rokid.context.core.ui.components.LabelledBox
 import com.rokid.context.memory.db.MemoryEntity
 
-/** The boxes of one photo, read from its detection notes' `box:` tags. A note without a valid box (an unnamed face, an older note, a garbled tag) adds none: nothing is invented. */
+/**
+ * The boxes of one photo, read from its detection notes' `box:` tags. Only named faces carry a stored box today: vehicles and unnamed faces (a count only) have none, so they draw nothing.
+ * A note without a valid box (an older note, a garbled tag) adds none: nothing is invented.
+ */
 object MomentBoxes {
     private const val SUFFIX = " is in the photo"
 
@@ -23,15 +26,6 @@ object MomentBoxes {
                 if (tokens.none { it.startsWith("person:") }) return@mapNotNull null
                 val possible = "tier:possible" in tokens
                 LabelledBox(f, n.text.removeSuffix(SUFFIX), if (possible) BoxKind.POSSIBLE else BoxKind.CONFIDENT)
-            }
-            DetectionTags.VEHICLE -> {
-                val cls = tokens.firstOrNull { it.startsWith("cls:") }?.removePrefix("cls:").orEmpty()
-                val label = when {
-                    "verdict:verified" in tokens -> "Your $cls"
-                    "verdict:probable" in tokens -> "Possibly your $cls"
-                    else -> cls
-                }
-                LabelledBox(f, label.trim().replaceFirstChar { it.uppercase() }, BoxKind.VEHICLE)
             }
             else -> null
         }

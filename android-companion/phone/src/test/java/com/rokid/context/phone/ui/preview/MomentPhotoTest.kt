@@ -15,6 +15,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -79,5 +81,23 @@ class MomentPhotoTest {
         compose.onNodeWithContentDescription("Close full screen").performClick()
         compose.onAllNodesWithTag("fullscreen_photo").assertCountEquals(0)
         compose.onNodeWithTag("fullscreen_open").assertExists()
+    }
+
+    @Test fun theViewerFollowsTheNotesWhileItStaysOpen() {
+        val path = photo()
+        val live = kotlinx.coroutines.flow.MutableStateFlow(listOf(boxes[0]))
+        val host = PreviewHost(com.rokid.context.phone.ui.memory.MemoryDetailUiState(), framePath = { path }, frameBoxes = { live })
+        compose.setContent { PcTheme { PreviewSection.ImageSection(listOf("f1"), "f1").Content(host) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText("Asha").assertExists()
+        // the note is corrected, and another face is written
+        live.value = listOf(boxes[0].copy(label = "Ravi"), boxes[1])
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().size == 2 }
+        compose.onNodeWithText("Ravi").assertExists(); compose.onAllNodesWithText("Asha").assertCountEquals(0)
+        // the full-screen layer reads the same boxes
+        compose.onNodeWithTag("fullscreen_open").performClick()
+        live.value = emptyList()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().isEmpty() }
+        compose.onAllNodesWithText("Ravi").assertCountEquals(0)
     }
 }

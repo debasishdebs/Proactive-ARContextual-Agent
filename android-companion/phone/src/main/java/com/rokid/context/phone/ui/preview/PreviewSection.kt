@@ -86,8 +86,8 @@ data class PreviewHost(
     val proposal: @Composable (String) -> Unit = {},
     /** Labels a photo for the photo 256-vs-768 test (query, frame id, small); null unless a debug build with Developer mode. */
     val addToPhotoTest: ((String, String, Boolean) -> Unit)? = null,
-    /** The detection boxes of one photo (named faces, vehicles), read once when the photo is shown; none when the host cannot. */
-    val frameBoxes: suspend (String) -> List<com.rokid.context.core.ui.components.LabelledBox> = { emptyList() },
+    /** The detection boxes of one photo (named faces), observed: an edited, forgotten or newly written note re-emits at once, so a removed name never keeps drawing. None when the host cannot. */
+    val frameBoxes: (String) -> kotlinx.coroutines.flow.Flow<List<com.rokid.context.core.ui.components.LabelledBox>> = { kotlinx.coroutines.flow.flowOf(emptyList()) },
 )
 
 /** A cited memory or photo. [ref] is what a tap previews (null: expired, inert); [frameId] is the thumbnail's photo. */
@@ -179,7 +179,7 @@ private fun ImageContent(s: PreviewSection.ImageSection, host: PreviewHost) {
             val shown by produceState<Shown>(Shown.Loading, id) {
                 host.framePathFlow(id).collect { path -> value = path?.let { Shown.Ok(it) } ?: Shown.Expired } // a removed row drops the decoded photo at once
             }
-            val boxes by produceState(emptyList<com.rokid.context.core.ui.components.LabelledBox>(), id) { value = host.frameBoxes(id) }
+            val boxes by produceState(emptyList<com.rokid.context.core.ui.components.LabelledBox>(), id) { host.frameBoxes(id).collect { value = it } }
             when (val x = shown) {
                 is Shown.Ok -> MomentPhoto(x.path, boxes, showBoxes, { showBoxes = it }, Modifier.fillMaxWidth().height(260.dp))
                 Shown.Expired -> Text(MemoryDetailModel.PHOTO_EXPIRED, style = MaterialTheme.typography.labelLarge, color = PcColors.InkSoft, modifier = Modifier.padding(top = 8.dp).testTag("photo_expired"))

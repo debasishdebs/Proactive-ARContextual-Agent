@@ -31,7 +31,10 @@ import com.rokid.context.phone.ui.memory.productionMemoryForget
 import com.rokid.context.phone.ui.shell.PhoneDeps
 import com.rokid.context.phone.ui.shell.Routes
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -112,7 +115,7 @@ fun PreviewRoute(raw: String, deps: PhoneDeps, nav: NavController) {
         open = { nav.navigate(previewMoment(listOf(it)).route) }, rate = { up -> ref?.let { r -> scope.launch { deps.rateAsk(r.id, up) } } },
         askAgain = { ref?.let { r -> scope.launch { deps.askAgain(r.id); vm.reload() } } },
         morePhotos = { q -> nav.navigate(Routes.photos(q)) }, proposal = { id -> ProposalCard(id, Modifier.padding(16.dp), onEnable = { nav.navigate(Routes.SETTINGS_ACTIONS) }) },
-        frameBoxes = { id -> MomentBoxes.of(deps.memory.db.memoryDao().forFrames(listOf(id), BOX_NOTES_PER_PHOTO)) },
+        frameBoxes = { id -> deps.memory.db.tableChanges("memory").onStart { emit(Unit) }.map { MomentBoxes.of(deps.memory.db.memoryDao().forFrames(listOf(id), BOX_NOTES_PER_PHOTO)) }.distinctUntilChanged() },
         addToPhotoTest = labels?.let { l -> { q, id, small -> l.add(q, id, small) } },
         showTime = { day, at -> nav.navigate(Routes.day(day, at)) }, forgetPhoto = dvm::askForgetPhoto,
         trust = dvm::trust, edit = dvm::startEdit, onDraftChange = dvm::updateDraft, saveEdit = dvm::saveEdit, cancelEdit = dvm::cancelEdit,
