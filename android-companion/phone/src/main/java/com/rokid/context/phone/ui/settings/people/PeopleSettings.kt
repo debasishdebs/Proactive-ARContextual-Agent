@@ -143,8 +143,8 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
     override fun setRelation(personId: String, relation: String) {
         scope.launch {
             val vault = FaceVaults.get()
-            val person = vault.people().firstOrNull { it.id == personId } ?: return@launch reload()
-            val ok = runCatching { vault.save(person.withRelation(RelationLookup.clean(relation))) }.isSuccess
+            if (vault.people().none { it.id == personId }) return@launch reload()
+            val ok = runCatching { vault.setRelation(personId, RelationLookup.clean(relation)) }.getOrDefault(false)     // meta only: the person is never half there
             reload(if (ok) null else PeopleMessage.FAILED)
         }
     }

@@ -152,7 +152,7 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
     private fun headerOrThrow(f: File): String = DataInputStream(f.inputStream().buffered()).use { i ->
         if (i.readUnsignedByte() != VERSION) throw FormatException()
         val iv = ByteArray(IV_BYTES).also { i.readFully(it) }
-        val len = i.readUnsignedShort(); if (len > MAX_NAME_BYTES + TAG_BITS / 8) throw FormatException()
+        val len = i.readUnsignedShort(); if (len > MAX_NAME_BYTES + TAG_BITS / 8 || len < TAG_BITS / 8) throw FormatException()   // shorter than a GCM tag: damaged (the Keystore would call it a generic block-size error)
         String(decrypt(iv, ByteArray(len).also { i.readFully(it) }, HEADER_AAD), Charsets.UTF_8)
     }
 
@@ -176,10 +176,12 @@ class KeystoreSecureStore(context: Context, private val keys: KeyProvider = Andr
                 if (i.readUnsignedByte() != VERSION) return StoreRead.Corrupt
                 val ivH = ByteArray(IV_BYTES).also { i.readFully(it) }
                 val h = ByteArray(i.readUnsignedShort()).also { i.readFully(it) }
+                if (h.size < TAG_BITS / 8) return StoreRead.Corrupt
                 val nm = name.toByteArray(Charsets.UTF_8)
                 if (!decrypt(ivH, h, HEADER_AAD).contentEquals(nm)) return StoreRead.Corrupt
                 val ivB = ByteArray(IV_BYTES).also { i.readFully(it) }
-                StoreRead.Data(decrypt(ivB, i.readBytes(), nm))
+                val body = i.readBytes(); if (body.size < TAG_BITS / 8) return StoreRead.Corrupt
+                StoreRead.Data(decrypt(ivB, body, nm))
             }
         } catch (_: javax.crypto.AEADBadTagException) { StoreRead.Corrupt } catch (_: java.io.EOFException) { StoreRead.Corrupt } catch (_: Exception) { StoreRead.Unreadable }
     }

@@ -17,6 +17,12 @@ interface FaceVault {
     suspend fun save(person: EnrolledPerson)
     suspend fun remove(personId: String)
     suspend fun wipe()
+
+    /** Changes only the person's relation (null or blank clears it); false when the person is not there or it could not be stored. The default re-saves the person; the encrypted vault rewrites its small meta entry alone, so a person never disappears for a moment. */
+    suspend fun setRelation(personId: String, relation: String?): Boolean {
+        val p = people().firstOrNull { it.id == personId } ?: return false
+        return runCatching { save(p.withRelation(relation)) }.isSuccess
+    }
 }
 
 /** A vault that keeps people in memory only: the tests' vault and the app's stand-in until the encrypted store is wired. */

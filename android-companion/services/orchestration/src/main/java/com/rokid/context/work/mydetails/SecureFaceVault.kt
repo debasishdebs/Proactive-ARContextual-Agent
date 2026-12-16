@@ -48,6 +48,10 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
             Read.Skipped -> notPeople += id
             Read.Unreadable -> return remember(RosterRead.Unreadable)
         }
+        // a save or a removal that overlapped this read can leave a person half there for a moment: never conclude "nobody" (or sweep) from such a read
+        val overlapped = saving.get() > 0 || version.get() != v
+        if (read.isEmpty() && overlapped) return RosterRead.Unreadable
+        if (notPeople.isNotEmpty() && overlapped) return RosterRead.Unreadable
         val result = remember(if (read.isEmpty()) RosterRead.Empty else RosterRead.Roster(read))
         if (notPeople.isNotEmpty() && saving.get() == 0 && version.get() == v) for (id in notPeople) runCatching { removeEntries(id) }     // a save writes the templates LAST: never sweep while one runs
         return result
@@ -80,6 +84,17 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
             runCatching { removeEntries(person.id) }
             throw if (e is IOException) e else IOException("not stored", e)
         } finally { saving.decrementAndGet(); drop() }
+    }
+
+    /** Changes only the relation, by rewriting `meta` alone: the templates and the thumbnail are never touched, so the person never disappears while it is edited. */
+    override suspend fun setRelation(personId: String, relation: String?): Boolean {
+        if (!ID.matches(personId)) return false
+        val name = "$PREFIX$personId$META"
+        val meta = (store.getChecked(name) as? StoreRead.Data)?.let { runCatching { JSONObject(String(it.bytes, Charsets.UTF_8)) }.getOrNull() } ?: return false
+        if (relation.isNullOrBlank()) meta.remove("relation") else meta.put("relation", relation)
+        drop()
+        try { store.put(name, meta.toString().toByteArray(Charsets.UTF_8)) } catch (e: Exception) { return false } finally { drop() }
+        return true
     }
 
     override suspend fun remove(personId: String) { drop(); try { if (ID.matches(personId)) removeEntries(personId) } finally { drop() } }

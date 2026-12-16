@@ -414,4 +414,47 @@ class FaceIndexPassTest {
         val a = ScanState(true, true, true, emptyList(), 7); val b = ScanState(true, true, true, emptyList(), 7, rosterKnown = false)
         assertEquals(a.signature, b.signature); assertEquals(a.namesSignature, b.namesSignature)
     }
+
+    @Test fun aRelationEditThroughTheMetaOnlyPathNeverTouchesTemplatesOrThumbnail() = runBlocking {
+        val store = InMemorySecureStore(); val vault = com.rokid.context.work.mydetails.SecureFaceVault(store); vault.save(EnrolledPerson("p1", "Asha", listOf(floatArrayOf(1f, 0f)), byteArrayOf(9, 9)))
+        val tpl = store.get("faces/p1/templates")!!; val thumb = store.get("faces/p1/thumb")!!
+        val puts = mutableListOf<String>()
+        val watching = object : com.rokid.context.work.mydetails.SecureStore by store { override suspend fun put(name: String, bytes: ByteArray) { puts += name; store.put(name, bytes) }; override suspend fun delete(name: String) { puts += "del:" + name; store.delete(name) } }
+        val v2 = com.rokid.context.work.mydetails.SecureFaceVault(watching)
+        assertTrue(v2.setRelation("p1", "sister")); assertEquals(listOf("faces/p1/meta"), puts)
+        assertEquals("sister", v2.people().single().relation); assertTrue(tpl.contentEquals(store.get("faces/p1/templates")!!)); assertTrue(thumb.contentEquals(store.get("faces/p1/thumb")!!))
+        assertTrue(v2.setRelation("p1", null)); assertNull(v2.people().single().relation); assertFalse(v2.setRelation("nobody", "x"))
+    }
+
+    @Test fun aSaveInFlightIsNeverReadAsNobodyAndTheIndexSurvives() = runBlocking {
+        naming(); val inner = InMemorySecureStore(); lateinit var vault: com.rokid.context.work.mydetails.SecureFaceVault
+        val idx = FaceIndex(InMemorySecureStore(), naming = { FaceIndexes.namingState(ctx) }); var seen: RosterRead? = null
+        val hook = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun put(name: String, bytes: ByteArray) { if (name.endsWith("/meta")) { seen = vault.peopleChecked(); idx.flush() }; inner.put(name, bytes) }
+        }
+        vault = com.rokid.context.work.mydetails.SecureFaceVault(hook); inner.put("seed", byteArrayOf(1)); FaceVaults.install(vault)
+        vault.save(asha)    // the first save, so the vault holds a person
+        assertTrue(idx.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()))
+        seen = null; vault.save(asha.withRelation("sister"))     // a re-save: the templates are deleted first, then meta is written (the hook reads here)
+        assertEquals("a half-saved person during a save is unknown, never nobody", RosterRead.Unreadable, seen)
+        idx.flush(); assertNotNull("the fingerprints stayed", FaceIndex(InMemorySecureStore()).let { idx.get("f1") })
+    }
+
+    @Test fun shortOrTruncatedFilesAreCorruptNotTransientAndALastPersonRemovalStillWipes() = runBlocking {
+        naming(); val dir = File(ctx.filesDir, KeystoreSecureStore.DIR); dir.mkdirs()
+        val store = KeystoreSecureStore(ctx, InMemoryKeys()); val vault = com.rokid.context.work.mydetails.SecureFaceVault(store); FaceVaults.install(vault)
+        File(dir, "aa-short-header").writeBytes(byteArrayOf(1) + ByteArray(12) + byteArrayOf(0, 5) + ByteArray(5))
+        val l = store.listChecked("faces/"); assertEquals(0, l.transientFailures); assertEquals(1, l.corruptCount)
+        vault.save(asha)
+        val f = dir.listFiles()!!.filter { it.name != "aa-short-header" }.first()     // cut a real entry inside its body, below one GCM tag
+        val bytes = f.readBytes(); val hl = ((bytes[13].toInt() and 0xff) shl 8) or (bytes[14].toInt() and 0xff)
+        f.writeBytes(bytes.copyOf(1 + 12 + 2 + hl + 12 + 3))
+        assertEquals(0, store.listChecked("faces/").transientFailures)
+        val names = dir.listFiles()!!.size; assertTrue(names >= 2)
+        // a clean second store: a real removal of the last person
+        val index = FaceIndex(store, naming = { FaceIndexes.namingState(ctx) }); FaceIndexes.installForTests(index); FaceIndexes.modelsReady = { true }
+        ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean("index_present", true).commit()
+        vault.save(ravi); assertTrue(index.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()))
+        assertTrue(FaceNames.removePerson(ctx, vault, ravi)); assertEquals(RosterRead.Empty, vault.peopleChecked()); assertNull(index.get("f1"))
+    }
 }
