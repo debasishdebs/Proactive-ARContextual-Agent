@@ -68,8 +68,8 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             var gateClosed = DetectionDrain.recheck(o); var progress = o.processed > 0; var namesRefused = false
             // the names pass follows the main scan (never ahead of it) while naming is in force; it has the rest of the time budget
             if (scan.naming && FaceNames.enabled(app) && (o.last == DetectionRunner.Stop.DONE || o.last == DetectionRunner.Stop.MORE)) {
-                val left = (DetectionDrain.BUDGET_MS - (android.os.SystemClock.elapsedRealtime() - started)).coerceAtLeast(MIN_NAMES_MS)
-                val n = namesPass(app, scan, signature, frames, db, index, allowed, left)
+                val left = DetectionDrain.BUDGET_MS - (android.os.SystemClock.elapsedRealtime() - started)     // never started with the budget spent: WorkManager would stop it mid-batch
+                val n = if (left > 0) namesPass(app, scan, signature, frames, db, index, allowed, left) else null
                 gateClosed = gateClosed || DetectionDrain.recheck(n); progress = progress || (n?.processed ?: 0) > 0; namesRefused = DetectionDrain.recheck(n)
                 if (n != null && DetectionDrain.next(n) == DetectionDrain.Next.CHAIN) next = DetectionDrain.Next.CHAIN
                 else if (n != null && next == DetectionDrain.Next.FINISHED && DetectionDrain.next(n) == DetectionDrain.Next.RETRY) next = DetectionDrain.Next.RETRY
@@ -107,13 +107,14 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             if (after >= cap) emptyList() else frames(after, n).filter { it.first <= cap }
         }
         val dummy = DetectionPipeline({ _, _, _ -> emptyList() }, { _, _, _ -> emptyList() }, { emptyList() })     // never asked: the analyser below replaces the pipeline
+        val deadline = android.os.SystemClock.elapsedRealtime() + budgetMs
         val runner = DetectionRunner(app, capped, ::decode, dummy, { allowed() && FaceNames.enabled(app) }, PrefsCursor(app, NAMES), scan.namesSignature,
             done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
             idAt = { row -> db.frameDao().idAt(row) },
-            personPresent = { id -> !FaceNames.isRemoving(id) && vault.people().any { it.id == id } },
+            personPresent = { id -> FaceNamesPass.present(vault, id) },
             namingOn = { FaceNames.enabled(app) },
-            times = times,
-            analyse = FaceNamesPass.analyser(index, { vault.people() }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times, active = { FaceNames.enabled(app) }))
+            times = times, timeUp = { android.os.SystemClock.elapsedRealtime() >= deadline },
+            analyse = FaceNamesPass.analyser(index, { FaceNamesPass.peopleOrRefuse(vault) }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times, active = { FaceNames.enabled(app) }))
         val o = DetectionDrain({ n -> try { runner.runOnce(n) } finally { index.flush() } }, android.os.SystemClock::elapsedRealtime, budgetMs = budgetMs, batch = NAMES_BATCH, stopped = { isStopped }).drain()
         val n = o.processed; val saved = o.tagged; val analysed = o.analysed; val state = o.last.name; val stageMs = o.times.logText()
         PcLog.i(TAG, "names run processed=$n tagged=$saved analysed=$analysed stop=$state $stageMs")
@@ -167,8 +168,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         const val NAMES = "names_"
         const val NAMES_ROW = NAMES + "lastRow"
         const val NAMES_SIGNATURE = NAMES + "signature"
-        private const val NAMES_BATCH = 50
-        private const val MIN_NAMES_MS = 60_000L
+        private const val NAMES_BATCH = 10
         private val running = java.util.concurrent.atomic.AtomicBoolean(false)
 
         /** The continuation of a drain that ran out of time with photos left (replaces the finished request, like the photo index), or, with [successor] false, a first start that keeps one already queued. */

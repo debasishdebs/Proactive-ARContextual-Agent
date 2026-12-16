@@ -377,4 +377,39 @@ class FaceReferenceTest {
         try { vault.remove("p1"); org.junit.Assert.fail("the failure must be reported") } catch (_: java.io.IOException) {}
         assertEquals(listOf("faces/p1/thumb"), inner.names("faces/"))
     }
+
+    // ---- an unreadable roster is "unknown", never "nobody" ----
+    @Test fun anUnreadableRosterMidRunKeepsTheNotesAndTheCursorAndStopsBusy() = runBlocking {
+        val index = indexedPhotos(); val inner = InMemorySecureStore(); val good = SecureFaceVault(inner); good.save(asha)
+        var broken = false
+        val vault = SecureFaceVault(object : com.rokid.context.work.mydetails.SecureStore by inner { override suspend fun listChecked(prefix: String): com.rokid.context.work.mydetails.ListResult = if (broken) throw java.io.IOException("keystore") else inner.listChecked(prefix) })
+        val cur = Cur(); val times = StageTimes()
+        val strict = DetectionPipeline({ _, _, _ -> throw AssertionError() }, { _, _, _ -> throw AssertionError() }, { emptyList() })
+        fun runner(sig: String) = DetectionRunner(ctx, frames(), { null }, strict, { true }, cur, sig, done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+            personPresent = { id -> FaceNamesPass.present(vault, id) }, namingOn = { true }, times = times,
+            analyse = FaceNamesPass.analyser(index, { FaceNamesPass.peopleOrRefuse(vault) }, { null }, { throw AssertionError() }, times))
+        assertEquals(DetectionRunner.Stop.DONE, runner("s").runOnce().stop); assertEquals(listOf("f1", "f2"), framesOf("person:asha"))
+        val rowAfter = cur.cursor
+        cur.reset("s2"); vault.save(asha); broken = true     // the save drops the roster cache: the next read goes to the store
+        val r = runner("s2").runOnce()
+        assertEquals(DetectionRunner.Stop.BUSY, r.stop); assertEquals("the cursor did not move", 0L, cur.cursor)
+        assertEquals("no note was swept", listOf("f1", "f2"), framesOf("person:asha")); assertTrue(rowAfter > 0)
+    }
+
+    @Test fun aDefiniteEmptyRosterMeansNobodyAndAReadableOneListsThem() = runBlocking {
+        assertEquals(0, FaceNamesPass.peopleOrRefuse(SecureFaceVault(InMemorySecureStore())).size)
+        val v = SecureFaceVault(InMemorySecureStore()); v.save(asha)
+        assertTrue(FaceNamesPass.present(v, "p1")); assertFalse(FaceNamesPass.present(v, "p9"))
+    }
+
+    // ---- the names pass honours the worker's budget per photo ----
+    @Test fun aSpentBudgetStopsTheRunBeforeTheNextPhoto() = runBlocking {
+        val index = indexedPhotos(); val cur = Cur(); val times = StageTimes(); val people = listOf(asha)
+        val strict = DetectionPipeline({ _, _, _ -> throw AssertionError() }, { _, _, _ -> throw AssertionError() }, { emptyList() })
+        var photos = 0
+        val r = DetectionRunner(ctx, frames(), { null }, strict, { true }, cur, "s", done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+            personPresent = { true }, namingOn = { true }, times = times, timeUp = { photos++ >= 1 },
+            analyse = FaceNamesPass.analyser(index, { people }, { null }, { throw AssertionError() }, times)).runOnce()
+        assertEquals(DetectionRunner.Stop.MORE, r.stop); assertEquals("one photo, then the budget was spent", 1, r.analysed)
+    }
 }
