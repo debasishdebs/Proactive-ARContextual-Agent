@@ -44,6 +44,9 @@ class DetectionDrain(
             else -> null
         }
 
+        /** The most of the names pass's budget that sweep retries and index pruning may use before photo analysis starts. */
+        fun housekeepingShareMs(budgetMs: Long): Long = (budgetMs / 4).coerceAtLeast(0L)
+
         /** The first step of the re-check backoff, in minutes. */
         const val RECHECK_DELAY_MIN = 3L
         private val BACKOFF_MIN = listOf(RECHECK_DELAY_MIN, 6L, 12L, 15L)

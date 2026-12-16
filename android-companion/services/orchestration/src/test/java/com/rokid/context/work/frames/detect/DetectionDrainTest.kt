@@ -90,4 +90,8 @@ class DetectionDrainTest {
         assertEquals("progress resets", 0, DetectionDrain.nextStillClosed(3, progress = true, wanted = true)); assertEquals("no re-check wanted resets", 0, DetectionDrain.nextStillClosed(3, progress = false, wanted = false))
         assertEquals(3L, DetectionDrain.recheckDelayMin(heat, 0))
     }
+
+    @Test fun housekeepingGetsOnlyAQuarterOfTheNamesBudget() {
+        assertEquals(120_000L, DetectionDrain.housekeepingShareMs(DetectionDrain.BUDGET_MS)); assertEquals(0L, DetectionDrain.housekeepingShareMs(-5))
+    }
 }
