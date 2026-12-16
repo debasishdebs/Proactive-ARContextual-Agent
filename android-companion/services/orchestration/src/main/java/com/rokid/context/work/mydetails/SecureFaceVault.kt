@@ -43,6 +43,8 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
         if (listed.transientFailures > 0) return remember(RosterRead.Unreadable)
         val ids = listed.names.filter { it.endsWith(META) }.map { it.removePrefix(PREFIX).removeSuffix(META) }.filter { ID.matches(it) }
         val read = ArrayList<EnrolledPerson>(); val notPeople = ArrayList<String>()
+        // entries left without a meta (a removal that stopped part way: the meta goes first) are no person and hold biometric data: swept like a corrupt person
+        listed.names.filter { it.endsWith(TEMPLATES) || it.endsWith(THUMB) }.map { it.removePrefix(PREFIX).substringBefore('/') }.filter { ID.matches(it) && it !in ids }.distinct().forEach { notPeople += it }
         for (id in ids) when (val r = try { readChecked(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Read.Unreadable }) {
             is Read.Person -> read += r.person
             Read.Skipped -> notPeople += id
@@ -97,11 +99,27 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
         return true
     }
 
+    /** Changes only the templates, by rewriting that one entry (an atomic replace): the meta and the thumbnail are never touched, the person never disappears, and a failed write leaves the old templates. */
+    override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean {
+        if (!ID.matches(personId) || templates.isEmpty() || templates.size > MAX_TEMPLATES || templates.any { it.size != templates[0].size }) return false
+        if (store.getChecked("$PREFIX$personId$META") !is StoreRead.Data) return false
+        drop(); saving.incrementAndGet()
+        try {
+            store.put("$PREFIX$personId$TEMPLATES", encode(templates))
+            if (store.getChecked("$PREFIX$personId$META") !is StoreRead.Data) {     // a remove or Delete all ran between the check and the write: no orphaned template may stay
+                runCatching { store.delete("$PREFIX$personId$TEMPLATES") }
+                return false
+            }
+        } catch (e: Exception) { return false } finally { saving.decrementAndGet(); drop() }
+        return true
+    }
+
     override suspend fun remove(personId: String) { drop(); try { if (ID.matches(personId)) removeEntries(personId) } finally { drop() } }
 
-    override suspend fun wipe() { drop(); try { store.names(PREFIX).forEach { store.delete(it) } } finally { drop() } }
+    override suspend fun wipe() { drop(); try { store.names(PREFIX).sortedBy { if (it.endsWith(META)) 0 else 1 }.forEach { store.delete(it) } } finally { drop() } }     // meta first: a person is gone from the roster before any template goes
 
-    private suspend fun removeEntries(id: String) { for (s in listOf(TEMPLATES, META, THUMB)) store.delete("$PREFIX$id$s") }
+    /** The meta goes FIRST (the roster lists by meta, and [setTemplates] re-checks it after its write), then the templates and the thumbnail. */
+    private suspend fun removeEntries(id: String) { for (s in listOf(META, TEMPLATES, THUMB)) store.delete("$PREFIX$id$s") }
 
     private fun encode(templates: List<FloatArray>): ByteArray = ByteArrayOutputStream().also { o ->
         DataOutputStream(o).apply { writeInt(templates.size); writeInt(templates[0].size); templates.forEach { t -> require(t.size == templates[0].size); t.forEach { writeFloat(it) } } }
@@ -117,7 +135,7 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
 
     private companion object {
         const val PREFIX = "faces/"; const val META = "/meta"; const val TEMPLATES = "/templates"; const val THUMB = "/thumb"
-        const val MAX_TEMPLATES = 16; const val MAX_DIM = 512; const val CACHE_MS = 5 * 60_000L; const val UNREADABLE_MS = 30_000L
+        const val MAX_TEMPLATES = com.rokid.context.ai.detect.FaceEnrolment.MAX_TEMPLATES; const val MAX_DIM = 512; const val CACHE_MS = 5 * 60_000L; const val UNREADABLE_MS = 30_000L
         /** Ids are made by the app (a UUID); anything else is refused so an id can never carry a path. */
         val ID = Regex("[A-Za-z0-9-]{1,64}")
     }

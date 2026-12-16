@@ -64,13 +64,16 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val n = o.processed; val saved = o.tagged; val analysed = o.analysed; val state = o.last.name; val stageMs = o.times.logText()
             PcLog.i(TAG, "detection run processed=$n tagged=$saved analysed=$analysed stop=$state $stageMs")     // counts, milliseconds and an enum name only: the log-content rule
             var next = DetectionDrain.next(o)
+            var gateClosed = DetectionDrain.recheck(o)
             // the names pass follows the main scan (never ahead of it) while naming is in force; it has the rest of the time budget
             if (scan.naming && FaceNames.enabled(app) && (o.last == DetectionRunner.Stop.DONE || o.last == DetectionRunner.Stop.MORE)) {
                 val left = (DetectionDrain.BUDGET_MS - (android.os.SystemClock.elapsedRealtime() - started)).coerceAtLeast(MIN_NAMES_MS)
                 val n = namesPass(app, scan, signature, frames, db, index, allowed, left)
+                gateClosed = gateClosed || DetectionDrain.recheck(n)
                 if (n != null && DetectionDrain.next(n) == DetectionDrain.Next.CHAIN) next = DetectionDrain.Next.CHAIN
                 else if (n != null && next == DetectionDrain.Next.FINISHED && DetectionDrain.next(n) == DetectionDrain.Next.RETRY) next = DetectionDrain.Next.RETRY
             }
+            if (gateClosed && next == DetectionDrain.Next.FINISHED) enqueueRecheck(app, fromRecheck = RECHECK_NAME in tags)
             return when (next) {
                 DetectionDrain.Next.CHAIN -> { enqueueChain(app); Result.success() }
                 DetectionDrain.Next.RETRY -> Result.retry()
@@ -88,6 +91,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         db: com.rokid.context.memory.db.ContextDatabase, index: FaceIndex, allowed: () -> Boolean, budgetMs: Long,
     ): DetectionDrain.Outcome? {
         val vault = FaceVaults.get()
+        runCatching { FaceNames.retryPendingSweeps(app, vault) }     // a reference change whose old notes could not all be deleted: finish that first (it also restarts this pass)
         val prefs = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
         val times = StageTimes()
         index.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() }     // photos forgotten while the index was not listening
@@ -165,6 +169,15 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         fun enqueueChain(context: Context, successor: Boolean = true) {
             val req = androidx.work.OneTimeWorkRequestBuilder<DetectionWorker>().setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).build()
             WorkManager.getInstance(context).enqueueUniqueWork(CHAIN_NAME, if (successor) androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE else androidx.work.ExistingWorkPolicy.KEEP, req)
+        }
+
+        const val RECHECK_NAME = "detection_recheck"
+
+        /** One delayed re-check after a run ended on a closed gate ([DetectionDrain.RECHECK_DELAY_MIN] minutes). From a normal run a queued one is kept; the re-check itself replaces itself once it has run, so there is never more than one and never a tight loop. */
+        fun enqueueRecheck(context: Context, fromRecheck: Boolean = false) {
+            val req = androidx.work.OneTimeWorkRequestBuilder<DetectionWorker>().setInitialDelay(DetectionDrain.RECHECK_DELAY_MIN, TimeUnit.MINUTES)
+                .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).addTag(RECHECK_NAME).build()
+            WorkManager.getInstance(context).enqueueUniqueWork(RECHECK_NAME, if (fromRecheck) androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE else androidx.work.ExistingWorkPolicy.KEEP, req)
         }
 
         /** Frames younger than this are never passed by the "already tagged" shortcut: they are re-analysed (cheap, few) so the writer can still request their Moment rebuild. */

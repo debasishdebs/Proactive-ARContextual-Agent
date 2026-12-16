@@ -60,4 +60,9 @@ class DetectionDrainTest {
         }
         assertEquals(0, left); assertTrue("about 8 minutes per invocation, chained: $invocations", invocations in 60..100)
     }
+
+    @Test fun onlyAClosedGateAsksForADelayedRecheck() {
+        for (stop in DetectionRunner.Stop.values()) assertEquals(stop.name, stop == DetectionRunner.Stop.NOT_ALLOWED, DetectionDrain.recheck(drain(listOf(res(stop)))))
+        assertFalse("no names pass ran", DetectionDrain.recheck(null)); assertEquals(3L, DetectionDrain.RECHECK_DELAY_MIN)
+    }
 }

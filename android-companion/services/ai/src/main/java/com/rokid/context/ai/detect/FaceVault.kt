@@ -6,6 +6,7 @@ package com.rokid.context.ai.detect
  */
 class EnrolledPerson(val id: String, val name: String, val templates: List<FloatArray>, val thumbnail: ByteArray?, val relation: String? = null) {
     fun withRelation(relation: String?) = EnrolledPerson(id, name, templates, thumbnail, relation)
+    fun withTemplates(templates: List<FloatArray>) = EnrolledPerson(id, name, templates, thumbnail, relation)
     override fun toString() = "EnrolledPerson(templates=${templates.size})"
 }
 
@@ -22,6 +23,12 @@ interface FaceVault {
     suspend fun setRelation(personId: String, relation: String?): Boolean {
         val p = people().firstOrNull { it.id == personId } ?: return false
         return runCatching { save(p.withRelation(relation)) }.isSuccess
+    }
+
+    /** Replaces only the person's templates (v1.21, more reference photos); false when the person is not there or it could not be stored. The default re-saves the person; the encrypted vault rewrites its templates entry alone in one atomic write, so the person never disappears and a failed write keeps the old templates. */
+    suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean {
+        val p = people().firstOrNull { it.id == personId } ?: return false
+        return runCatching { save(p.withTemplates(templates)) }.isSuccess
     }
 }
 

@@ -50,6 +50,8 @@ class FaceEnrolment(
 
     companion object {
         const val MAX_PHOTOS = 8
+        /** Templates one person keeps (the vault refuses more): reference photos can be added until this many. */
+        const val MAX_TEMPLATES = 16
         const val MAX_NAME = 40
         /** A name is 1 to 40 characters with at least one letter or digit (the search token is made from it). */
         fun validName(name: String): Boolean = name.isNotBlank() && name.length <= MAX_NAME && DetectionTags.slug(name).isNotEmpty()
