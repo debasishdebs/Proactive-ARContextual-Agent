@@ -112,13 +112,16 @@ fun FrameThumb(path: String?, modifier: Modifier = Modifier, size: Dp = 56.dp, o
     }
 }
 
-/** Large frame on black (Memory detail, Frame viewer). [maxPx] bounds the decoded size. */
+/** Large frame on black (Memory detail, Frame viewer). [maxPx] bounds the decoded size. [boxes] are drawn over the photo as it is shown with [ContentScale.Fit] (ignored for any other scale). */
 @Composable
-fun FrameImage(path: String?, modifier: Modifier = Modifier, maxPx: Int = 1440, contentScale: ContentScale = ContentScale.Fit) {
+fun FrameImage(path: String?, modifier: Modifier = Modifier, maxPx: Int = 1440, contentScale: ContentScale = ContentScale.Fit, boxes: List<LabelledBox> = emptyList()) {
     val load = rememberFrame(path, maxPx)
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         when (load) {
-            is FrameLoad.Loaded -> Image(load.bitmap, contentDescription = "Photo", contentScale = contentScale, modifier = Modifier.fillMaxSize())
+            is FrameLoad.Loaded -> {
+                Image(load.bitmap, contentDescription = "Photo", contentScale = contentScale, modifier = Modifier.fillMaxSize())
+                if (boxes.isNotEmpty() && contentScale == ContentScale.Fit) FrameBoxLayer(boxes, load.bitmap.width, load.bitmap.height)
+            }
             FrameLoad.Loading -> Unit
             FrameLoad.Missing -> Text("Photo no longer on this phone", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodyMedium)
         }

@@ -18,6 +18,16 @@ class BoxOverlayTest {
         assertRect(25f, 25f + 12.5f, 75f, 25f + 37.5f, BoxOverlay.rect(box, 400, 200, 100f, 100f, FitMode.FIT))
     }
 
+    @Test fun fitPillarboxesATallPhotoInASquare() {
+        // 200x400 into 100x100: scale 0.25, the photo is 50x100 centred (25 px bars left and right)
+        assertRect(25f + 12.5f, 25f, 25f + 37.5f, 75f, BoxOverlay.rect(box, 200, 400, 100f, 100f, FitMode.FIT))
+    }
+
+    @Test fun fitClipsABoxPastThePhotoEdgeToTheView() {
+        // a box spilling past the photo's right edge is clipped to the view, never drawn into extra space
+        assertRect(75f, 25f, 100f, 75f, BoxOverlay.rect(BoxFraction(0.75f, 0f, 0.5f, 1f), 400, 200, 100f, 100f, FitMode.FIT))
+    }
+
     @Test fun cropFillsASquareFromAWidePhotoAndShiftsTheBoxByTheCutSides() {
         // scale 0.5: the photo is 200x100 centred in 100x100, 50 px cut off each side; the box (x 100..300, y 50..150 px of the photo) lands at x 100*0.5-50 .. 300*0.5-50
         assertRect(0f, 25f, 100f, 75f, BoxOverlay.rect(box, 400, 200, 100f, 100f, FitMode.CROP).also { })
