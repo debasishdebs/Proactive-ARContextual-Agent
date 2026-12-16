@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
 class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?, val relation: String? = null, /** How many reference photos (templates) the person has. */ val references: Int = 1)
 
 /** What the outcome of the last add or remove was (shown once, in words). */
-enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED, REFERENCES_FULL }
+enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED, REFERENCES_FULL, REFERENCES_PARTLY }
 
 /** What adding reference photos did: [added] photos gave a usable face and were kept, [skipped] did not (no face, too small, unreadable, or over the person's limit). */
 data class ReferenceReport(val name: String, val added: Int, val skipped: Int)
@@ -116,6 +116,7 @@ object PeopleModel {
         PeopleMessage.NO_PHOTOS -> "No photo was chosen."
         PeopleMessage.MODELS_UNAVAILABLE -> "The face models are not ready: turn on \"Use on-device models\" and download them first."
         PeopleMessage.FAILED -> "That did not work. Try again."
+        PeopleMessage.REFERENCES_PARTLY -> "Photos added, but some old notes could not be cleared. Try again."
         PeopleMessage.REFERENCES_FULL -> "This person already has ${FaceEnrolment.MAX_TEMPLATES} reference photos, the most that are kept."
     }
 }
@@ -201,8 +202,11 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
         val r = FaceEnrolment({ rgb, w, h -> engine.faces(rgb, w, h, withEmbeddings = true) }, { rgb, w, h -> engine.embedWhole(rgb, w, h) }).enrol(person.name, bytes)
         if (r.status != FaceEnrolment.Status.OK) return refusal(r.status) to null     // photos that gave no face change nothing; the ones that did are kept when there are any
         val added = r.person!!.templates.take(room)
-        if (!FaceNames.changeReference(app, vault, person, person.templates + added)) return PeopleMessage.FAILED to null
-        return null to ReferenceReport(person.name, added.size, photos.size - added.size)
+        return when (FaceNames.changeReference(app, vault, person, person.templates + added)) {
+            FaceNames.ReferenceOutcome.FAILED -> PeopleMessage.FAILED to null
+            FaceNames.ReferenceOutcome.UPDATED_PARTLY -> PeopleMessage.REFERENCES_PARTLY to null     // stored: the count on the card is already new
+            FaceNames.ReferenceOutcome.DONE -> null to ReferenceReport(person.name, added.size, photos.size - added.size)
+        }
     }
 
     private fun refusal(s: FaceEnrolment.Status) = when (s) {

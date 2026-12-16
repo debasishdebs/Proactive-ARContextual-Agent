@@ -101,8 +101,14 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
     override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean {
         if (!ID.matches(personId) || templates.isEmpty() || templates.size > MAX_TEMPLATES || templates.any { it.size != templates[0].size }) return false
         if (store.getChecked("$PREFIX$personId$META") !is StoreRead.Data) return false
-        drop()
-        try { store.put("$PREFIX$personId$TEMPLATES", encode(templates)) } catch (e: Exception) { return false } finally { drop() }
+        drop(); saving.incrementAndGet()
+        try {
+            store.put("$PREFIX$personId$TEMPLATES", encode(templates))
+            if (store.getChecked("$PREFIX$personId$META") !is StoreRead.Data) {     // a remove or Delete all ran between the check and the write: no orphaned template may stay
+                runCatching { store.delete("$PREFIX$personId$TEMPLATES") }
+                return false
+            }
+        } catch (e: Exception) { return false } finally { saving.decrementAndGet(); drop() }
         return true
     }
 

@@ -136,7 +136,7 @@ class FaceReferenceTest {
         assertEquals("one photo of Asha is a false positive", listOf("f1", "f2"), framesOf("person:asha")); assertEquals(listOf("f3"), framesOf("person:ravi"))
         val before = found("person:ravi").single().id
 
-        assertTrue(FaceNames.changeReference(ctx, vault, asha, asha.templates + away))
+        assertEquals(FaceNames.ReferenceOutcome.DONE, FaceNames.changeReference(ctx, vault, asha, asha.templates + away))
         assertEquals("Asha's notes are gone at once", 0, found("person:asha").size)
         assertEquals("Ravi's note is untouched", listOf(before), found("person:ravi").map { it.id })
         assertEquals(2, vault.people().first { it.id == "p1" }.templates.size); assertFalse(FaceNames.isRemoving("p1"))
@@ -150,38 +150,56 @@ class FaceReferenceTest {
         val vault = InMemoryFaceVault().also { it.save(asha) }
         DetectionTagWriter.write(ctx, "f1", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface")
         val id = found("person:asha").single().id
-        assertTrue(FaceNames.changeReference(ctx, vault, asha, asha.templates + away))
+        assertEquals(FaceNames.ReferenceOutcome.DONE, FaceNames.changeReference(ctx, vault, asha, asha.templates + away))
         assertEquals("the photo is not locked by a tombstone", 0, db.forgetDao().allTombstones().size)
         assertEquals("the very same note id is written again", 1, DetectionTagWriter.write(ctx, "f1", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface"))
         assertEquals(id, found("person:asha").single().id)
     }
 
-    @Test fun aFailedSweepKeepsTheOldTemplatesAndTheNotes() = runBlocking {
+    @Test fun aFailedSweepAfterTheStoreLeavesTheNewTemplatesAndTheNamesPassRestartsAndRewritesTheNotes() = runBlocking {
         val index = indexedPhotos(); val vault = InMemoryFaceVault().also { it.save(asha) }
-        namesPass(index, listOf(asha)); val notes = framesOf("person:asha")
+        namesPass(index, listOf(asha)); assertEquals(listOf("f1", "f2"), framesOf("person:asha"))
+        val sigBefore = FaceNames.signature(vault.people())
         DataOpGate.shared = DataOpGate(waitMs = 50)
         val held = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         val job = launch(Dispatchers.Default) { DataOpGate.shared.export { held.complete(Unit); release.await() } }
         held.await()
-        try { assertFalse("the Forget could not run: FAILED, retryable", FaceNames.changeReference(ctx, vault, asha, asha.templates + away)) } finally { release.complete(Unit); job.join() }
-        assertEquals(1, vault.people().single().templates.size); assertEquals(notes, framesOf("person:asha")); assertFalse(FaceNames.isRemoving("p1"))
+        try { assertEquals(FaceNames.ReferenceOutcome.UPDATED_PARTLY, FaceNames.changeReference(ctx, vault, asha, asha.templates + away)) } finally { release.complete(Unit); job.join() }
+        assertEquals(2, vault.people().single().templates.size); assertFalse(FaceNames.isRemoving("p1"))
+        assertTrue("the signature changed, so the names cursor resets", FaceNames.signature(vault.people()) != sigBefore)
+        assertEquals("notes the sweep did not reach stay", listOf("f1", "f2"), framesOf("person:asha"))
+        // a later sweep (a retry) and the restarted pass: the false one is gone, the true one is back
+        assertTrue(FaceNames.sweep(ctx, FaceNames.token("Asha")))
+        namesPass(index, vault.people())
+        assertEquals(listOf("f1"), framesOf("person:asha"))
     }
 
-    @Test fun aFailedStoreAfterTheSweepIsReportedAndLeavesTheOldTemplates() = runBlocking {
-        val inner = InMemoryFaceVault().also { it.save(asha) }
+    @Test fun aFailedStoreChangesNothingAndKeepsTheOldNotes() = runBlocking {
+        val index = indexedPhotos(); val inner = InMemoryFaceVault().also { it.save(asha) }
+        namesPass(index, listOf(asha)); val notes = framesOf("person:asha")
         val vault = object : FaceVault by inner { override suspend fun setTemplates(personId: String, templates: List<FloatArray>) = false }
-        assertFalse(FaceNames.changeReference(ctx, vault, asha, asha.templates + away))
-        assertEquals(1, inner.people().single().templates.size); assertFalse(FaceNames.isRemoving("p1"))
+        assertEquals(FaceNames.ReferenceOutcome.FAILED, FaceNames.changeReference(ctx, vault, asha, asha.templates + away))
+        assertEquals(1, inner.people().single().templates.size); assertEquals(notes, framesOf("person:asha")); assertFalse(FaceNames.isRemoving("p1"))
     }
 
-    @Test fun theNewTemplatesAreStoredOnlyAfterEveryNoteIsGoneAndWhileThePersonIsBlockedFromNewNotes() = runBlocking {
+    @Test fun aRemoveBetweenTheMetaCheckAndTheWriteLeavesNoOrphanedTemplates() = runBlocking {
+        val inner = InMemorySecureStore(); lateinit var vault: SecureFaceVault; var armed = false
+        val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun put(name: String, bytes: ByteArray) { if (armed && name.endsWith("/templates") && inner.names("faces/").any { it.endsWith("/meta") }) vault.remove("p1"); inner.put(name, bytes) }
+        }
+        vault = SecureFaceVault(store); vault.save(asha); armed = true
+        assertFalse(vault.setTemplates("p1", asha.templates + away))
+        assertEquals(emptyList<String>(), inner.names("faces/")); assertEquals(0, vault.people().size)
+    }
+
+    @Test fun theNewTemplatesAreStoredBeforeTheSweepAndThePersonStaysBlockedFromNewNotesUntilTheEnd() = runBlocking {
         val index = indexedPhotos(); val inner = InMemoryFaceVault().also { it.save(asha) }
         namesPass(index, listOf(asha))
         var left = -1; var blocked = false
         val vault = object : FaceVault by inner {
             override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean { left = found("person:asha").size; blocked = FaceNames.isRemoving(personId); return inner.setTemplates(personId, templates) }
         }
-        assertTrue(FaceNames.changeReference(ctx, vault, asha, asha.templates + away))
-        assertEquals(0, left); assertTrue(blocked)
+        assertEquals(FaceNames.ReferenceOutcome.DONE, FaceNames.changeReference(ctx, vault, asha, asha.templates + away))
+        assertEquals("nothing is deleted before the store succeeded", 2, left); assertTrue(blocked); assertEquals(0, found("person:asha").size); assertFalse(FaceNames.isRemoving("p1"))
     }
 }

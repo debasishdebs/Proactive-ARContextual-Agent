@@ -62,18 +62,22 @@ object FaceNames {
         } finally { removing -= person.id }
     }
 
+    /** How a reference change ended: [DONE]; [FAILED] (nothing changed: the old templates and notes are as they were, retry); [UPDATED_PARTLY] (the new templates are stored but some old notes could not be deleted). */
+    enum class ReferenceOutcome { DONE, FAILED, UPDATED_PARTLY }
+
     /**
-     * More reference photos for [person] (v1.21): [templates] are the person's templates AFTER the change (the old ones first, at most the vault's cap). The person is marked as being changed (no note can commit for them), their notes are
-     * deleted through the plain Forget path (no tombstone is made for a fact, so the same note ids can be written again), and ONLY when none is left are the new templates stored. The detection tag writer is write-once, so without the sweep
-     * the notes made with the old reference (false ones included) would never be looked at again; the changed template count restarts the names pass, which names them again from the face index. A failed sweep keeps the old templates
-     * (false: retry); a failed store after the sweep leaves old templates and no notes (false: retry). Notes of other people are untouched. Not cancellable.
+     * More reference photos for [person] (v1.21): [templates] are the person's templates AFTER the change (the old ones first, at most the vault's cap). The person is marked as being changed (no note can commit for them, until the
+     * very end), the new templates are stored FIRST (a failure changes nothing: [ReferenceOutcome.FAILED]), and then their named notes are deleted through the plain Forget path (no tombstone for a fact, so the same note ids can be written
+     * again). The detection tag writer is write-once, so without the sweep the notes made with the old reference (false ones included) would never be looked at again; the stored template count has already changed the names signature,
+     * so the names pass restarts and names them again from the face index, even when the sweep stopped part way ([ReferenceOutcome.UPDATED_PARTLY]: notes it did not reach stay, and are still valid because the new set contains the old).
+     * Notes of other people are untouched. Not cancellable.
      */
-    suspend fun changeReference(context: Context, vault: FaceVault, person: EnrolledPerson, templates: List<FloatArray>): Boolean = withContext(NonCancellable) {
+    suspend fun changeReference(context: Context, vault: FaceVault, person: EnrolledPerson, templates: List<FloatArray>): ReferenceOutcome = withContext(NonCancellable) {
         removing += person.id
         try {
             nameWrites.withLock { }
-            if (!sweep(context, token(person.name))) return@withContext false
-            vault.setTemplates(person.id, templates)
+            if (!vault.setTemplates(person.id, templates)) return@withContext ReferenceOutcome.FAILED
+            if (sweep(context, token(person.name))) ReferenceOutcome.DONE else ReferenceOutcome.UPDATED_PARTLY
         } finally { removing -= person.id }
     }
 
