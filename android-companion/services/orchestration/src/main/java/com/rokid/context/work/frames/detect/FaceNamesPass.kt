@@ -27,7 +27,7 @@ object FaceNamesPass {
 
     /** The roster for matching: a DEFINITE answer only. An unreadable roster is unknown, never "nobody": the run stops (BUSY) without advancing, so no photo is passed unnamed and no note is swept. */
     suspend fun peopleOrRefuse(vault: com.rokid.context.ai.detect.FaceVault): List<EnrolledPerson> = when (val r = vault.roster()) {
-        is com.rokid.context.work.mydetails.RosterRead.Roster -> r.people
+        is com.rokid.context.work.mydetails.RosterRead.Roster -> if (r.unknown.isNotEmpty()) throw DetectionRefused(DetectionRefused.Reason.BUSY) else r.people     // an enrolment that cannot be read right now may be in the photo: nothing is passed
         com.rokid.context.work.mydetails.RosterRead.Empty -> emptyList()
         com.rokid.context.work.mydetails.RosterRead.Unreadable -> throw DetectionRefused(DetectionRefused.Reason.BUSY)
     }
@@ -41,8 +41,9 @@ object FaceNamesPass {
     ): suspend (FrameEntity) -> PhotoAnalysis? = { f ->
         if (!active()) throw DetectionRefused(DetectionRefused.Reason.SWITCHED_OFF)     // naming went off: nothing is read, indexed or passed
         val generation = MemoryWipe.generation.get()     // BEFORE the photo is read
+        val before = FaceNames.epochSnapshot()     // BEFORE the roster is read: a change that lands in between makes this match stale (a person never changed counts as epoch 0)
         val enrolled = people()
-        val epochs = enrolled.associate { it.id to FaceNames.epoch(it.id) }     // BEFORE matching: the templates below are the ones of these epochs
+        val epochs = enrolled.associate { it.id to (before[it.id] ?: 0L) }
         val stored = index.get(f.id)
         if (stored != null) named(stored.faces.map { it.result() }, stored.imgW, stored.imgH, enrolled, times, epochs)
         else times.time(StageTimes.Stage.DECODE) { decode(f.path) }?.let { rgb ->

@@ -143,4 +143,23 @@ class MyDetailsStoreTest {
         s.stuck = { false }; st.retryCleanup()
         assertFalse(st.cleanupOwed()); assertTrue(mem.names().all { it == "current" || it.startsWith("g2/") })
     }
+
+    @Test fun theCleanupOfAnOldCopyRunsAfterARestartToo() = runBlocking {
+        val s = StuckStore(mem, { it.startsWith("g1/") }); val st = MyDetailsStore(ctx, s)
+        st.import(pack()); st.import(pack("2")); assertTrue(mem.names().any { it.startsWith("g1/") })
+        s.stuck = { false }
+        MyDetailsStore(ctx, s).retryCleanup()     // a new instance, as after a restart: it must not rely on remembering that a cleanup is owed
+        assertTrue(mem.names().all { it == "current" || it.startsWith("g2/") })
+    }
+
+    @Test fun anUnreadableCurrentPointerNeverDeletesTheLivePackAndRefusesAnImport() = runBlocking {
+        st0@ run { store.import(pack()); store.import(pack("2")) }
+        var flaky = false
+        val s = object : SecureStore by mem { override suspend fun getChecked(name: String): StoreRead = if (flaky && name == "current") StoreRead.Unreadable else mem.getChecked(name) }
+        val st = MyDetailsStore(ctx, s); flaky = true
+        val before = mem.names().sorted()
+        st.retryCleanup(); assertEquals("nothing was deleted", before, mem.names().sorted())
+        assertFalse("an import cannot tell the live pack: refused", st.import(pack("3"))); assertEquals(before, mem.names().sorted())
+        flaky = false; assertEquals(listOf(MyVehicle("Tata Nexon2", "car", "23BH4235A")), st.vehicles())
+    }
 }

@@ -46,7 +46,8 @@ class FaceIndex(
     private val naming: suspend () -> NamingState = { NamingState.ON },
     /** A durable "a wipe did not finish" flag (production: prefs): read once at start, written when it changes. */
     private val wipeFlagLoad: () -> Boolean = { false },
-    private val wipeFlagSave: (Boolean) -> Unit = {},
+    /** True when the flag was durably stored. */
+    private val wipeFlagSave: (Boolean) -> Boolean = { true },
 ) {
     private val lock = Mutex()
     private val loaded = HashMap<Int, MutableMap<String, IndexedPhoto>>()
@@ -55,7 +56,28 @@ class FaceIndex(
     private var pendingLoaded = false
     /** True from the start of a wipe until it is confirmed complete: nothing is read or stored meanwhile (a surviving bucket must never be served again), and every flush retries the wipe. */
     @Volatile private var wipeUnfinished = wipeFlagLoad()
-    private fun setWipeUnfinished(on: Boolean) { wipeUnfinished = on; runCatching { wipeFlagSave(on) } }
+    private var startChecked = false
+
+    /**
+     * Stored in two places (the prefs, and an entry in the encrypted store itself), so that one failing does not lose it; kept in memory regardless. At the first use the disk is also asked: buckets on disk while naming is
+     * definitely out of force mean a wipe never finished (a flag that could not be stored anywhere).
+     */
+    private suspend fun setWipeUnfinished(on: Boolean) {
+        wipeUnfinished = on
+        val prefsOk = runCatching { wipeFlagSave(on) }.getOrDefault(false)
+        val storeOk = try { if (on) store.put(WIPE_OWED, byteArrayOf(1)) else store.delete(WIPE_OWED); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+    }
+
+    private suspend fun checkStart() {
+        if (startChecked) return
+        val owedOnDisk = try { store.getChecked(WIPE_OWED) is StoreRead.Data } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+        if (owedOnDisk) wipeUnfinished = true
+        else if (!wipeUnfinished && naming() == NamingState.OFF) {
+            val left = try { store.names(PREFIX).any { it != PENDING && it != WIPE_OWED } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
+            if (left) wipeUnfinished = true
+        }
+        startChecked = true
+    }
     /** Whether a wipe is still owed (fingerprints may remain on disk). */
     fun wipeOwed(): Boolean = wipeUnfinished
 
@@ -86,11 +108,11 @@ class FaceIndex(
         try { if (pending.isEmpty()) store.delete(PENDING) else store.put(PENDING, pending.joinToString("\n").toByteArray(Charsets.UTF_8)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
     }
 
-    suspend fun get(frameId: String): IndexedPhoto? = lock.withLock { if (wipeUnfinished) return@withLock null; ensurePending(); if (frameId in pending) null else load(bucket(frameId))?.get(frameId) }
+    suspend fun get(frameId: String): IndexedPhoto? = lock.withLock { checkStart(); if (wipeUnfinished) return@withLock null; ensurePending(); if (frameId in pending) null else load(bucket(frameId))?.get(frameId) }
 
     /** Keeps [photo] for [frameId] in memory until [flush]. Refused (false) when the fence says the photo was forgotten, gone or Delete all ran since [generation] was captured, when a Forget of it is still pending, when its bucket cannot be read, or when there is nothing usable to keep. */
     suspend fun put(frameId: String, photo: IndexedPhoto, generation: Long): Boolean = lock.withLock {
-        if (wipeUnfinished) return@withLock false
+        checkStart(); if (wipeUnfinished) return@withLock false
         ensurePending()
         if (!pendingLoaded || frameId in pending || photo.faces.isEmpty() || photo.faces.size > MAX_FACES || photo.faces.any { it.embedding.isEmpty() || it.embedding.size > MAX_DIM } || naming() != NamingState.ON || !fence(frameId, generation)) return@withLock false
         val n = bucket(frameId); val b = load(n) ?: return@withLock false
@@ -99,6 +121,7 @@ class FaceIndex(
 
     /** Writes the buckets that changed (and retries any Forget that could not be applied). A bucket that cannot be stored stays dirty and is tried again next time. */
     suspend fun flush() = lock.withLock {
+        checkStart()
         if (wipeUnfinished) { wipeLocked(); return@withLock }     // a wipe that did not finish is retried before anything else
         when (naming()) {
             NamingState.OFF -> { wipeLocked(); return@withLock }     // naming went out of force since the puts: nothing is written, whatever is stored goes
@@ -150,13 +173,13 @@ class FaceIndex(
         loaded.clear(); dirty.clear()
         var failed = false
         suspend fun drop(name: String) { try { store.delete(name) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed = true } }
-        suspend fun buckets(): List<String>? = try { store.names(PREFIX).filter { it != PENDING } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+        suspend fun buckets(): List<String>? = try { store.names(PREFIX).filter { it != PENDING && it != WIPE_OWED } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
         for (n in 0 until BUCKETS) drop("$PREFIX$n")
         (buckets() ?: run { failed = true; emptyList() }).forEach { drop(it) }
         val remaining = buckets()
         if (!failed && remaining != null && remaining.isEmpty()) {
             drop(PENDING)
-            val pendingLeft = try { store.names(PREFIX).isNotEmpty() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
+            val pendingLeft = try { store.names(PREFIX).any { it != WIPE_OWED } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
             if (!failed && !pendingLeft) { pending.clear(); pendingLoaded = true; setWipeUnfinished(false); marker(false); return }
         }
         pendingLoaded = false     // the pending list on disk is still the truth: read it again
@@ -213,6 +236,7 @@ class FaceIndex(
     companion object {
         const val PREFIX = "faceindex/"
         private const val PENDING = "faceindex/pending"
+        private const val WIPE_OWED = "faceindex/wipeowed"
         const val BUCKETS = 64
         private const val VERSION = 1
         private const val MAX_PHOTOS = 200_000; private const val MAX_FACES = 64; private const val MAX_DIM = 512; private const val MAX_SIDE = 20_000; private const val MAX_ID = 200

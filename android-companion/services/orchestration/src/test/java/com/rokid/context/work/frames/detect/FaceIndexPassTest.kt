@@ -155,7 +155,7 @@ class FaceIndexPassTest {
     }
 
     @Test fun aWipeThatLeavesABucketStaysOwedKeepsThePendingForgetsAndNeverServesTheSurvivor() = runBlocking {
-        val store = InMemorySecureStore(); var flag = false; val i = FaceIndex(store, wipeFlagLoad = { flag }, wipeFlagSave = { flag = it })
+        val store = InMemorySecureStore(); var flag = false; val i = FaceIndex(store, wipeFlagLoad = { flag }, wipeFlagSave = { flag = it; true })
         val g = MemoryWipe.generation.get()
         i.put("f1", photo(floatArrayOf(1f, 0f)), g); i.flush()
         store.failDeletes = true; i.remove(listOf("f1"))        // a Forget in flight: the only bucket cannot be deleted, so f1 stays pending on disk
@@ -496,5 +496,25 @@ class FaceIndexPassTest {
         ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().putBoolean("index_present", true).commit()
         vault.save(ravi); assertTrue(index.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()))
         assertTrue(FaceNames.removePerson(ctx, vault, ravi)); assertEquals(RosterRead.Empty, vault.peopleChecked()); assertNull(index.get("f1"))
+    }
+
+    @Test fun aFlagThatCannotBeStoredAnywhereStillKeepsTheIndexClosedInMemoryAndALeftoverBucketIsCaughtAfterARestartWhileNamingIsOff() = runBlocking {
+        val store = InMemorySecureStore(); val g = MemoryWipe.generation.get()
+        val i = FaceIndex(store, wipeFlagSave = { false })
+        i.put("f1", photo(floatArrayOf(1f, 0f)), g); i.flush()
+        store.failDeletes = true; store.putsBeforeFailure = 0; i.wipe()
+        assertTrue("closed in memory", i.wipeOwed()); assertNull(i.get("f1"))
+        store.putsBeforeFailure = null; store.failDeletes = false
+        // a restart: the flag is stored nowhere, but naming is off and a bucket is still on disk
+        val fresh = FaceIndex(store, naming = { NamingState.OFF })
+        assertNull("not served", fresh.get("f1")); assertTrue(fresh.wipeOwed())
+        fresh.flush(); assertEquals(emptyList<String>(), store.names(FaceIndex.PREFIX)); assertFalse(fresh.wipeOwed())
+    }
+
+    @Test fun theFlagIsAlsoKeptInTheEncryptedStoreSoAFreshIndexSeesIt() = runBlocking {
+        val store = InMemorySecureStore(); val g = MemoryWipe.generation.get(); val i = FaceIndex(store, wipeFlagSave = { false })
+        i.put("f1", photo(floatArrayOf(1f, 0f)), g); i.flush()
+        store.failDeletes = true; i.wipe(); store.failDeletes = false
+        val fresh = FaceIndex(store); assertNull(fresh.get("f1")); assertTrue(fresh.wipeOwed()); fresh.flush(); assertFalse(fresh.wipeOwed()); assertEquals(emptyList<String>(), store.names(FaceIndex.PREFIX))
     }
 }

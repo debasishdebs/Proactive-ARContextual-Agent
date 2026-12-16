@@ -54,7 +54,8 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
      * Replaces everything with [pack]: the next generation is written in full, then switched on. False (and the old details kept) when anything could not be stored.
      */
     suspend fun import(pack: ParsedPack): Boolean = lock.withLock {
-        val old = gen(); val next = old + 1; val p = "g$next/"
+        val old = liveGen() ?: return@withLock false     // an unreadable pointer: the live pack is unknown, so nothing is replaced or retired
+        val next = old + 1; val p = "g$next/"
         try {
             put(p + VEHICLES, JSONArray().also { a -> pack.vehicles.forEach { a.put(JSONObject().put("label", it.label).put("kind", it.kind).put("plate", it.plate)) } })
             put(p + BLUETOOTH, JSONArray().also { a -> pack.bluetooth.forEach { a.put(JSONObject().put("name", it.name).put("address", it.address)) } })
@@ -132,10 +133,17 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
     /** True when the last import committed but its old copy could not be removed yet. */
     fun cleanupOwed(): Boolean = cleanupOwed
 
-    /** Retries the removal of an old copy a committed import left behind. Never throws (cancellation aside). */
+    /** Retries the removal of any old copy a committed import left behind (also after a restart). Never throws (cancellation aside). */
     suspend fun retryCleanup() = lock.withLock {
-        if (!cleanupOwed) return@withLock
-        try { dropOthers(gen()); cleanupOwed = false } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+        val live = liveGen() ?: return@withLock     // the pointer cannot be read right now: NOTHING is deleted (it would take the live pack with it); tried again later
+        try { dropOthers(live); cleanupOwed = false } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }     // always, not only when the flag is set: a restart forgets the flag
+    }
+
+    /** The live generation, 0 when there is definitely none yet, or null when the pointer is unreadable or corrupt (never treated as 0: that would make every real generation look retired). */
+    private suspend fun liveGen(): Int? = when (val r = store.getChecked(CURRENT)) {
+        is StoreRead.Data -> String(r.bytes).toIntOrNull()
+        StoreRead.Absent -> 0
+        StoreRead.Corrupt, StoreRead.Unreadable -> null
     }
 
     /** Everything that is not the live generation (an old one after a swap, or a half-written one after a crash). */

@@ -11,7 +11,8 @@ import java.io.IOException
 import kotlinx.coroutines.sync.withLock
 
 /** What a roster read found: the people ([Roster], possibly none left readable), DEFINITELY nobody ([Empty]), or a failure that may pass ([Unreadable]: nothing can be concluded). */
-sealed class RosterRead { class Roster(val people: List<EnrolledPerson>) : RosterRead(); object Empty : RosterRead(); object Unreadable : RosterRead() }
+sealed class RosterRead { /** [unknown]: ids that have template or thumbnail entries but whose meta could not be read (an enrolment that is there but cannot be listed right now): never swept, and a names pass must not run past photos while any exists. */
+    class Roster(val people: List<EnrolledPerson>, val unknown: Set<String> = emptySet()) : RosterRead(); object Empty : RosterRead(); object Unreadable : RosterRead() }
 
 /** The roster of any vault with its certainty (only the encrypted vault can be unreadable). */
 suspend fun FaceVault.roster(): RosterRead = if (this is SecureFaceVault) peopleChecked() else people().let { if (it.isEmpty()) RosterRead.Empty else RosterRead.Roster(it) }
@@ -58,8 +59,11 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
         } else headerFailChecks = 0
         val ids = listed.names.filter { it.endsWith(META) }.map { it.removePrefix(PREFIX).removeSuffix(META) }.filter { ID.matches(it) }
         val read = ArrayList<EnrolledPerson>(); val notPeople = ArrayList<String>()
-        // entries left without a meta (a removal that stopped part way: the meta goes first) are no person and hold biometric data: swept like a corrupt person
-        listed.names.filter { it.endsWith(TEMPLATES) || it.endsWith(THUMB) }.map { it.removePrefix(PREFIX).substringBefore('/') }.filter { ID.matches(it) && it !in ids }.distinct().forEach { notPeople += it }
+        // entries without a LISTED meta: after a removal that stopped part way (the meta goes first) they are no person and hold biometric data, so a CLEAN listing sweeps them; when some header could not be read the meta may simply be
+        // among the unreadable ones, so they are unknown, never swept
+        val metaless = listed.names.filter { it.endsWith(TEMPLATES) || it.endsWith(THUMB) }.map { it.removePrefix(PREFIX).substringBefore('/') }.filter { ID.matches(it) && it !in ids }.distinct()
+        val clean = listed.transientFailures == 0
+        if (clean) notPeople += metaless
         for (id in ids) when (val r = try { readChecked(id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Read.Unreadable }) {
             is Read.Person -> read += r.person
             Read.Skipped -> notPeople += id
@@ -70,8 +74,9 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
         val overlapped = saving.get() > 0 || version.get() != v
         if (read.isEmpty() && overlapped) return RosterRead.Unreadable
         if (notPeople.isNotEmpty() && overlapped) return RosterRead.Unreadable
-        val result = remember(if (read.isEmpty()) RosterRead.Empty else RosterRead.Roster(read))
-        if (notPeople.isNotEmpty() && saving.get() == 0 && version.get() == v) for (id in notPeople) runCatching { removeEntries(id) }     // a save writes the templates LAST: never sweep while one runs
+        if (!clean && metaless.isNotEmpty() && read.isEmpty()) return remember(RosterRead.Unreadable)
+        val result = remember(if (read.isEmpty()) RosterRead.Empty else RosterRead.Roster(read, if (clean) emptySet() else metaless.toSet()))
+        if (clean && notPeople.isNotEmpty() && saving.get() == 0 && version.get() == v) for (id in notPeople) runCatching { removeEntries(id) }     // a save writes the templates LAST: never sweep while one runs
         return result
     }
 

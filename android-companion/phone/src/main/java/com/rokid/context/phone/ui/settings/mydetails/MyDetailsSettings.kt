@@ -101,12 +101,16 @@ interface MyDetailsControl {
 class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore = MyDetailsStore(app.applicationContext)) : MyDetailsControl {
     private val flow = MutableStateFlow(MyDetailsUiState())
     override val state: StateFlow<MyDetailsUiState> = flow.asStateFlow()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** A safety net: an exception nothing caught never reaches the app's crash handler from this scope. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> flow.update { it.copy(busy = false, loading = false, message = MyDetailsModel.NOT_REMOVED, messageIsError = true) } })
+
+    /** The counts, or null when the store cannot be listed (a failure that may pass): the screen then keeps what it showed. Cancellation is never swallowed. */
+    private suspend fun countsOrNull(): DetailCounts? = try { details.counts() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
 
     /** Cancels the control's own scope: the route calls it when the screen leaves. */
     fun close() { scope.cancel() }
 
-    override fun refresh() { scope.launch { runCatching { details.retryCleanup() }; flow.update { it.copy(counts = details.counts(), loading = false) } } }
+    override fun refresh() { scope.launch { try { details.retryCleanup() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }; val c = countsOrNull(); flow.update { it.copy(counts = c ?: it.counts, loading = false) } } }
 
     override fun importPack(open: () -> InputStream?) {
         scope.launch {
@@ -117,10 +121,10 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
                 bytes.size > MyDetailsPack.MAX_ZIP_BYTES -> MyDetailsModel.refusal(Refusal.TOO_BIG) to true
                 else -> when (val r = MyDetailsPack.parse(bytes)) {
                     is PackResult.Refused -> MyDetailsModel.refusal(r.reason) to true
-                    is PackResult.Ok -> if (details.import(r.pack)) (MyDetailsModel.imported(details.counts()) + (if (details.cleanupOwed()) MyDetailsModel.OLD_COPY_KEPT else "")) to false else MyDetailsModel.NOT_STORED to true
+                    is PackResult.Ok -> if (details.import(r.pack)) (MyDetailsModel.imported(countsOrNull() ?: DetailCounts()) + (if (details.cleanupOwed()) MyDetailsModel.OLD_COPY_KEPT else "")) to false else MyDetailsModel.NOT_STORED to true
                 }
             }
-            flow.update { it.copy(busy = false, message = msg.first, messageIsError = msg.second, counts = details.counts(), loading = false) }
+            val c = countsOrNull(); flow.update { it.copy(busy = false, message = msg.first, messageIsError = msg.second, counts = c ?: it.counts, loading = false) }
         }
     }
 
@@ -131,9 +135,9 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
         return out.toByteArray()
     }
 
-    override fun remove(kind: DetailKind) { scope.launch { val ok = try { details.clear(kind); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }; flow.update { it.copy(message = if (ok) null else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = details.counts()) } } }
+    override fun remove(kind: DetailKind) { scope.launch { val ok = try { details.clear(kind); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }; val c = countsOrNull(); flow.update { it.copy(message = if (ok) null else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = c ?: it.counts) } } }
 
-    override fun wipe() { scope.launch { val ok = try { details.wipeDetails(); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }; flow.update { it.copy(message = if (ok) MyDetailsModel.WIPED else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = details.counts()) } } }
+    override fun wipe() { scope.launch { val ok = try { details.wipeDetails(); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }; val c = countsOrNull(); flow.update { it.copy(message = if (ok) MyDetailsModel.WIPED else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = c ?: it.counts) } } }
 
     init { refresh() }
 }

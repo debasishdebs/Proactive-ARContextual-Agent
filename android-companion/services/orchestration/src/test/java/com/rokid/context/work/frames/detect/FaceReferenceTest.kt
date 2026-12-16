@@ -475,4 +475,42 @@ class FaceReferenceTest {
         namesPass(index, vault.people())
         assertEquals("matched again with the new templates", listOf("f1"), framesOf("person:asha"))
     }
+
+    // ---- an unreadable header of an enrolled person is never taken for "not a person" ----
+    @Test fun anEnrolledPersonWhoseMetaHeaderStaysUnreadableIsNeverDeletedNorPassedAndTheRosterIsNotNobody() = runBlocking {
+        val inner = InMemorySecureStore(); val seed = SecureFaceVault(inner); seed.save(asha); seed.save(ravi)
+        var broken = true
+        val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun listChecked(prefix: String) = if (broken) com.rokid.context.work.mydetails.ListResult(inner.names(prefix).filter { it != "faces/p1/meta" }, 1, 0) else inner.listChecked(prefix)
+        }
+        var now = 0L; val vault = SecureFaceVault(store, clock = { now })
+        repeat(3) { now += 15 * 60_000; vault.peopleChecked() }
+        now += 15 * 60_000
+        val r = vault.peopleChecked()
+        assertTrue(r is com.rokid.context.work.mydetails.RosterRead.Roster && r.people.map { it.id } == listOf("p2") && r.unknown == setOf("p1"))
+        assertTrue("nothing of the unreadable enrolment was deleted", inner.names("faces/").containsAll(listOf("faces/p1/meta", "faces/p1/templates", "faces/p1/thumb")))
+        try { FaceNamesPass.peopleOrRefuse(vault); org.junit.Assert.fail("the names pass must not run past photos") } catch (e: com.rokid.context.ai.detect.DetectionRefused) { assertEquals(com.rokid.context.ai.detect.DetectionRefused.Reason.BUSY, e.reason) }
+        broken = false; now += 6 * 60_000
+        assertEquals(setOf("p1", "p2"), (vault.peopleChecked() as com.rokid.context.work.mydetails.RosterRead.Roster).people.map { it.id }.toSet())
+    }
+
+    @Test fun aMatchStartedBeforeAChangeThatLandsWhileTheRosterIsReadCarriesTheOldEpochAndIsRefused() = runBlocking {
+        val index = indexedPhotos(); val vault = InMemoryFaceVault().also { it.save(asha) }
+        val cur = Cur(); val times = StageTimes(); val old = listOf(asha)
+        val strict = DetectionPipeline({ _, _, _ -> throw AssertionError() }, { _, _, _ -> throw AssertionError() }, { emptyList() })
+        var changed = false
+        val people: suspend () -> List<EnrolledPerson> = { if (!changed) { changed = true; FaceNames.changeReference(ctx, vault, asha, asha.templates + away) }; old }     // the change lands between the epoch capture and the roster
+        val r = DetectionRunner(ctx, frames(), { null }, strict, { true }, cur, "s", done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
+            personPresent = { id -> !FaceNames.isRemoving(id) && vault.people().any { it.id == id } }, namingOn = { true }, times = times,
+            analyse = FaceNamesPass.analyser(index, people, { null }, { throw AssertionError() }, times)).runOnce()
+        assertEquals(DetectionRunner.Stop.NOT_ALLOWED, r.stop); assertEquals(0, found("person:asha").size)
+    }
+
+    @Test fun aSweepStopsBetweenRoundsOnItsStepBudgetAndLeavesTheRestForLater() = runBlocking {
+        for (f in listOf("f1", "f2", "f3")) DetectionTagWriter.write(ctx, f, DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface")
+        assertEquals(3, found("person:asha").size)
+        assertFalse(FaceNames.sweep(ctx, FaceNames.token("Asha"), stop = { true }, page = 1))
+        assertEquals("one round ran, the rest is left", 2, found("person:asha").size)
+        assertTrue(FaceNames.sweep(ctx, FaceNames.token("Asha"))); assertEquals(0, found("person:asha").size)
+    }
 }
