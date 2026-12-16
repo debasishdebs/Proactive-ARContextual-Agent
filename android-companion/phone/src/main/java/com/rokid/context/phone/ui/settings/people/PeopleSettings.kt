@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
 class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?, val relation: String? = null, /** How many reference photos (templates) the person has. */ val references: Int = 1, /** Old notes of this person still wait for a sweep after a reference change. */ val sweepPending: Boolean = false)
 
 /** What the outcome of the last add or remove was (shown once, in words). */
-enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED, REFERENCES_FULL, REFERENCES_PARTLY, NOTES_CLEARED }
+enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED, REFERENCES_FULL, REFERENCES_PARTLY, NOTES_CLEARED, NOT_CHECKED }
 
 /** What adding reference photos did: [added] photos gave a usable face and were kept, [skipped] did not (no face, too small, unreadable, or over the person's limit). */
 data class ReferenceReport(val name: String, val added: Int, val skipped: Int)
@@ -117,6 +117,7 @@ object PeopleModel {
         PeopleMessage.MODELS_UNAVAILABLE -> "The face models are not ready: turn on \"Use on-device models\" and download them first."
         PeopleMessage.FAILED -> "That did not work. Try again."
         PeopleMessage.REFERENCES_PARTLY -> "Photos added. Some older notes could not be cleared yet: they will be cleared on the next run, or tap Clear old notes."
+        PeopleMessage.NOT_CHECKED -> "Could not check right now. Try again in a moment."
         PeopleMessage.NOTES_CLEARED -> "Old notes cleared. Earlier photos are checked again over the next while."
         PeopleMessage.REFERENCES_FULL -> "This person already has ${FaceEnrolment.MAX_TEMPLATES} reference photos, the most that are kept."
     }
@@ -186,9 +187,9 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
     override fun clearOldNotes(personId: String) {
         flow.update { it.copy(busy = true, message = null, reference = null) }
         scope.launch {
-            val ok = try { FaceNames.clearOldNotes(app, FaceVaults.get(), personId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
-            if (ok) FaceNames.kickNames(app)
-            reload(if (ok) PeopleMessage.NOTES_CLEARED else PeopleMessage.REFERENCES_PARTLY)
+            val r = try { FaceNames.clearOldNotes(app, FaceVaults.get(), personId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { FaceNames.ClearOutcome.NOT_CHECKED }
+            if (r == FaceNames.ClearOutcome.CLEARED) FaceNames.kickNames(app)
+            reload(when (r) { FaceNames.ClearOutcome.CLEARED -> PeopleMessage.NOTES_CLEARED; FaceNames.ClearOutcome.PARTLY -> PeopleMessage.REFERENCES_PARTLY; FaceNames.ClearOutcome.NOT_CHECKED -> PeopleMessage.NOT_CHECKED })
         }
     }
 
