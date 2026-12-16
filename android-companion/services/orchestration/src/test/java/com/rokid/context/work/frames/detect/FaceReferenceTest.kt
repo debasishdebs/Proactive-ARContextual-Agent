@@ -333,4 +333,48 @@ class FaceReferenceTest {
         FaceNames.clearOldNotes(ctx, vault, "p1"); assertTrue(FaceNames.isRemoving("p1"))
         release.complete(Unit); change.join(); assertFalse(FaceNames.isRemoving("p1"))
     }
+
+    // ---- inconclusive reads never destroy templates ----
+    @Test fun anUnreadableMetaAfterTheWriteKeepsTheNewTemplatesAndReportsSuccess() = runBlocking {
+        val inner = InMemorySecureStore(); var armed = false
+        val flaky = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun getChecked(name: String): com.rokid.context.work.mydetails.StoreRead = if (armed && postPut && name.endsWith("/meta")) com.rokid.context.work.mydetails.StoreRead.Unreadable else inner.getChecked(name)
+            override suspend fun put(name: String, bytes: ByteArray) { inner.put(name, bytes); if (name.endsWith("/templates")) postPut = true }
+        }
+        val vault = SecureFaceVault(flaky); vault.save(asha); armed = true; postPut = false
+        assertTrue(vault.setTemplates("p1", asha.templates + away))
+        armed = false
+        assertEquals("the new templates stay", 2, vault.people().single().templates.size)
+    }
+    private var postPut = false
+
+    // ---- a relation edit cannot resurrect a removed person ----
+    @Test fun aRelationEditThatRacesARemoveLeavesNoNameOrRelationOnDisk() = runBlocking {
+        val inner = InMemorySecureStore(); lateinit var vault: SecureFaceVault; var armed = false
+        val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun put(name: String, bytes: ByteArray) { if (armed && name.endsWith("/meta")) { armed = false; vault.remove("p1") }; inner.put(name, bytes) }
+        }
+        vault = SecureFaceVault(store); vault.save(asha); armed = true
+        assertFalse(vault.setRelation("p1", "mom"))
+        assertEquals(emptyList<String>(), inner.names("faces/")); assertEquals(0, vault.people().size)
+    }
+
+    @Test fun aRelationEditWithUnreadableTemplatesKeepsEverything() = runBlocking {
+        val inner = InMemorySecureStore(); var flaky = false
+        val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun getChecked(name: String): com.rokid.context.work.mydetails.StoreRead = if (flaky && name.endsWith("/templates")) com.rokid.context.work.mydetails.StoreRead.Unreadable else inner.getChecked(name)
+        }
+        val vault = SecureFaceVault(store); vault.save(asha); flaky = true
+        assertTrue(vault.setRelation("p1", "mom")); flaky = false
+        assertEquals("mom", vault.people().single().relation)
+    }
+
+    @Test fun aRemoveThatCannotDeleteOneEntryStillDeletesTheRestAndSaysSo() = runBlocking {
+        val inner = InMemorySecureStore(); val store = object : com.rokid.context.work.mydetails.SecureStore by inner {
+            override suspend fun delete(name: String) { if (name.endsWith("/thumb")) throw java.io.IOException("locked"); inner.delete(name) }
+        }
+        val vault = SecureFaceVault(store); vault.save(asha)
+        try { vault.remove("p1"); org.junit.Assert.fail("the failure must be reported") } catch (_: java.io.IOException) {}
+        assertEquals(listOf("faces/p1/thumb"), inner.names("faces/"))
+    }
 }
