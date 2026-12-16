@@ -134,6 +134,31 @@ class FaceIndexPassTest {
         assertEquals(listOf("f1"), i.ids())
     }
 
+    // ---- a delete that fails is never reported as done ----
+    @Test fun aWipeThatCannotDeleteKeepsTheMarkerAndTheNextWipeFinishesIt() = runBlocking {
+        val store = InMemorySecureStore(); val marks = mutableListOf<Boolean>(); val i = FaceIndex(store, marker = { marks += it })
+        i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()); i.flush()
+        store.failDeletes = true; i.wipe()
+        assertTrue("the encrypted bucket is still there", store.names(FaceIndex.PREFIX).isNotEmpty()); assertEquals("the marker still says something is stored", true, marks.last())
+        store.failDeletes = false; i.wipe()
+        assertEquals(emptyList<String>(), store.names(FaceIndex.PREFIX)); assertEquals(false, marks.last())
+    }
+
+    @Test fun aForgetWhoseLastBucketCannotBeDeletedStaysPendingAndIsRetriedAtTheNextFlush() = runBlocking {
+        val store = InMemorySecureStore(); val i = FaceIndex(store)
+        i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()); i.flush()
+        store.failDeletes = true; i.remove(listOf("f1"))
+        assertEquals("refused meanwhile", null, i.get("f1")); assertTrue("the bucket with the fingerprints is still on disk", store.names(FaceIndex.PREFIX).any { it != "${FaceIndex.PREFIX}pending" })
+        assertTrue("the pending entry is kept", store.names(FaceIndex.PREFIX).contains("${FaceIndex.PREFIX}pending"))
+        store.failDeletes = false; i.flush()
+        assertEquals("only now is it gone", emptyList<String>(), store.names(FaceIndex.PREFIX))
+    }
+
+    @Test fun theRealStoreReportsADeleteThatDidNotHappen() = runBlocking {
+        val store = KeystoreSecureStore(ctx, InMemoryKeys())
+        store.put("x/a", byteArrayOf(1)); store.delete("x/a"); assertNull(store.get("x/a")); store.delete("x/a")     // absent: fine
+    }
+
     // ---- the main pass fills the index ----
     @Test fun theMainPassKeepsTheFingerprintsOfANewPhotoAndNeedsNoNames() = runBlocking {
         val index = FaceIndex(InMemorySecureStore())
