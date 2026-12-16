@@ -298,4 +298,39 @@ class FaceReferenceTest {
         try { FaceNames.changeReference(ctx, vault, asha, asha.templates + away) } finally { release.complete(Unit); job.join() }
         DataOpGate.shared = DataOpGate()
     }
+
+    private var held = CompletableDeferred<Unit>(); private var release = CompletableDeferred<Unit>(); private lateinit var holder: kotlinx.coroutines.Job
+
+    @Test fun aRetryThatRunsWhileTheStoreIsInFlightNeitherUnmarksTheChangeNorLosesTheOwedSweep() = runBlocking {
+        val inner = InMemoryFaceVault().also { it.save(asha) }
+        DetectionTagWriter.write(ctx, "f2", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface")
+        var markedAfterRetry = false; var pendingAfterRetry: Set<String>? = null
+        val vault = object : FaceVault by inner {
+            override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean {
+                FaceNames.clearOldNotes(ctx, inner, personId)            // the worker's retry fires inside the store window and finishes (it sweeps and clears the marker)
+                markedAfterRetry = FaceNames.isRemoving(personId); pendingAfterRetry = FaceNames.sweepPending(ctx)
+                DetectionTagWriter.write(ctx, "f1", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface")     // the names pass of the same worker wrote a note
+                DataOpGate.shared = DataOpGate(waitMs = 50)              // then the change's own sweep fails
+                held = CompletableDeferred(); release = CompletableDeferred()
+                holder = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Default) { DataOpGate.shared.export { held.complete(Unit); release.await() } }
+                held.await()
+                return inner.setTemplates(personId, templates)
+            }
+        }
+        val r = try { FaceNames.changeReference(ctx, vault, asha, asha.templates + away) } finally { release.complete(Unit); holder.join() }
+        assertTrue("the person stays marked until the change ends", markedAfterRetry); assertFalse(FaceNames.isRemoving("p1"))
+        assertEquals("the retry cleared the marker meanwhile", emptySet<String>(), pendingAfterRetry)
+        assertEquals(FaceNames.ReferenceOutcome.UPDATED_PARTLY, r)
+        assertEquals("the owed sweep is recorded again", setOf("p1"), FaceNames.sweepPending(ctx))
+        assertEquals(FaceNames.ClearOutcome.CLEARED, FaceNames.clearOldNotes(ctx, inner, "p1")); assertEquals(0, found("person:asha").size); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+    }
+
+    @Test fun twoMarksOnOnePersonNeedTwoUnmarks() = runBlocking {
+        val vault = InMemoryFaceVault().also { it.save(asha) }; val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        val slow = object : FaceVault by vault { override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean { entered.complete(Unit); release.await(); return vault.setTemplates(personId, templates) } }
+        val change = launch(Dispatchers.Default) { FaceNames.changeReference(ctx, slow, asha, asha.templates + away) }
+        entered.await()
+        FaceNames.clearOldNotes(ctx, vault, "p1"); assertTrue(FaceNames.isRemoving("p1"))
+        release.complete(Unit); change.join(); assertFalse(FaceNames.isRemoving("p1"))
+    }
 }
