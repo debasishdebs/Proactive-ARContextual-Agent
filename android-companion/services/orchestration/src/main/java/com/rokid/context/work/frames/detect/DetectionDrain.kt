@@ -29,10 +29,31 @@ class DetectionDrain(
     }
 
     companion object {
-        /** A closed gate (power, heat, a person being changed) ended the drain: the worker asks for ONE delayed re-check instead of waiting for the 15-minute periodic request. */
+        /** A closed gate (power, heat, a person being changed) ended the drain. */
         fun recheck(o: Outcome?): Boolean = o?.last == DetectionRunner.Stop.NOT_ALLOWED
-        /** How long the re-check waits: no tight loop, and at most one is queued (a delayed run schedules the next only while its own gate is still closed). */
+
+        /** Why a run was refused. Only [HEAT] (the phone cools in minutes) and [PERSON_CHANGING] (a sweep is running) get a short re-check; battery saver, the battery limit and the master switch wait for the 15-minute periodic request (battery first). */
+        enum class Refusal { HEAT, POWER_SAVER, BATTERY_LIMIT, OFF, PERSON_CHANGING }
+
+        /** The first closed gate, in the order the worker asks: master switch, heat, battery saver, the user's battery limit while unplugged ([limitPct] 0 = none). Null = the work may run. */
+        fun refusal(enabled: Boolean, heatOk: Boolean, powerSave: Boolean, batteryPct: Int, limitPct: Int, charging: Boolean): Refusal? = when {
+            !enabled -> Refusal.OFF
+            !heatOk -> Refusal.HEAT
+            powerSave -> Refusal.POWER_SAVER
+            limitPct > 0 && batteryPct in 0..limitPct && !charging -> Refusal.BATTERY_LIMIT
+            else -> null
+        }
+
+        /** The first step of the re-check backoff, in minutes. */
         const val RECHECK_DELAY_MIN = 3L
+        private val BACKOFF_MIN = listOf(RECHECK_DELAY_MIN, 6L, 12L, 15L)
+
+        /** Minutes before the next re-check: 3, 6, 12, then 15 while the gate stays closed ([stillClosed] counts earlier closed re-checks without progress); null = no re-check. */
+        fun recheckDelayMin(refusal: Refusal?, stillClosed: Int): Long? = if (refusal == Refusal.HEAT || refusal == Refusal.PERSON_CHANGING) BACKOFF_MIN[stillClosed.coerceIn(0, BACKOFF_MIN.size - 1)] else null
+
+        /** The count kept for the next run: back to 0 when the run made progress or no re-check is wanted, else one more closed re-check. */
+        fun nextStillClosed(previous: Int, progress: Boolean, wanted: Boolean): Int = if (progress || !wanted) 0 else previous + 1
+
         /** About 8 of WorkManager's 10 minutes. */
         const val BUDGET_MS = 8 * 60_000L
         const val BATCH = 8

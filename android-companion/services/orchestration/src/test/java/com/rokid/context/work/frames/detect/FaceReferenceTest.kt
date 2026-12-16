@@ -170,7 +170,7 @@ class FaceReferenceTest {
         assertEquals("notes the sweep did not reach stay", listOf("f1", "f2"), framesOf("person:asha"))
         assertEquals("the owed sweep is recorded", setOf("p1"), FaceNames.sweepPending(ctx))
         // the sweep-only retry (the card's button, or the worker before the names pass), then the restarted pass: the false one is gone, the true one is back
-        assertTrue(FaceNames.clearOldNotes(ctx, vault, "p1"))
+        assertEquals(FaceNames.ClearOutcome.CLEARED, FaceNames.clearOldNotes(ctx, vault, "p1"))
         assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx)); assertEquals(0, found("person:asha").size)
         assertEquals("the names cursor is restarted", "", ctx.getSharedPreferences(DetectionWorker.PROGRESS_PREFS, Context.MODE_PRIVATE).getString(DetectionWorker.NAMES_SIGNATURE, ""))
         namesPass(index, vault.people())
@@ -260,5 +260,42 @@ class FaceReferenceTest {
         assertEquals(setOf("p1"), FaceNames.sweepPending(ctx)); assertEquals(1, found("person:asha").size)
         FaceNames.retryPendingSweeps(ctx, vault)
         assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx)); assertEquals(0, found("person:asha").size)
+    }
+
+    @Test fun anUnreadableRosterKeepsTheMarkerAndConcludesNothing() = runBlocking {
+        val inner = InMemorySecureStore(); val good = SecureFaceVault(inner); good.save(asha)
+        val broken = SecureFaceVault(object : com.rokid.context.work.mydetails.SecureStore by inner { override suspend fun listChecked(prefix: String): com.rokid.context.work.mydetails.ListResult = throw java.io.IOException("keystore") })
+        owe("p1")
+        assertEquals(FaceNames.ClearOutcome.NOT_CHECKED, FaceNames.clearOldNotes(ctx, broken, "p1"))
+        assertEquals(setOf("p1"), FaceNames.sweepPending(ctx)); assertEquals("nothing was swept", 1, found("person:asha").size)
+        assertEquals(FaceNames.ClearOutcome.CLEARED, FaceNames.clearOldNotes(ctx, good, "p1")); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+    }
+
+    @Test fun aPersonWhoIsReallyGoneClearsTheirMarker() = runBlocking {
+        owe("p1")
+        assertEquals(FaceNames.ClearOutcome.CLEARED, FaceNames.clearOldNotes(ctx, SecureFaceVault(InMemorySecureStore()), "p1")); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+        owe("p1"); val other = SecureFaceVault(InMemorySecureStore()); other.save(ravi)
+        assertEquals("a readable roster without them", FaceNames.ClearOutcome.CLEARED, FaceNames.clearOldNotes(ctx, other, "p1")); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+    }
+
+    @Test fun theMarkerIsSetBeforeTheStoreAndAFailedStoreLeavesNone() = runBlocking {
+        val inner = InMemoryFaceVault().also { it.save(asha) }; var atStore: Set<String>? = null
+        val failing = object : FaceVault by inner { override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean { atStore = FaceNames.sweepPending(ctx); return false } }
+        assertEquals(FaceNames.ReferenceOutcome.FAILED, FaceNames.changeReference(ctx, failing, asha, asha.templates + away))
+        assertEquals(setOf("p1"), atStore); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+        owe("p1")
+        assertEquals(FaceNames.ReferenceOutcome.FAILED, FaceNames.changeReference(ctx, failing, asha, asha.templates + away)); assertEquals("an earlier owed sweep stays", setOf("p1"), FaceNames.sweepPending(ctx))
+    }
+
+    /** Records an owed sweep the way a partial change does: through a real change whose sweep cannot run. */
+    private suspend fun owe(id: String) {
+        val vault = InMemoryFaceVault().also { it.save(asha) }
+        DetectionTagWriter.write(ctx, "f2", DetectionTagWriter.faceNameSource(id), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface")
+        DataOpGate.shared = DataOpGate(waitMs = 50)
+        val held = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        val job = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Default) { DataOpGate.shared.export { held.complete(Unit); release.await() } }
+        held.await()
+        try { FaceNames.changeReference(ctx, vault, asha, asha.templates + away) } finally { release.complete(Unit); job.join() }
+        DataOpGate.shared = DataOpGate()
     }
 }

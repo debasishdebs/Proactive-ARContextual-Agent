@@ -6,6 +6,8 @@ import com.rokid.context.ai.detect.EnrolledPerson
 import com.rokid.context.ai.detect.FaceVault
 import com.rokid.context.ai.detect.InMemoryFaceVault
 import com.rokid.context.memory.MemoryGraph
+import com.rokid.context.work.mydetails.RosterRead
+import com.rokid.context.work.mydetails.roster
 import com.rokid.context.orchestration.forget.ForgetActions
 import com.rokid.context.orchestration.forget.OnDeviceModels
 import kotlinx.coroutines.NonCancellable
@@ -77,9 +79,10 @@ object FaceNames {
         removing += person.id
         try {
             nameWrites.withLock { }
-            if (!vault.setTemplates(person.id, templates)) return@withContext ReferenceOutcome.FAILED
+            val owed = person.id in sweepPending(context)
+            setPending(context, person.id, true)      // BEFORE the store: a process death between the two keeps the owed sweep
+            if (!vault.setTemplates(person.id, templates)) { if (!owed) setPending(context, person.id, false); return@withContext ReferenceOutcome.FAILED }     // nothing was stored: no marker of this change
             kickNames(context)
-            setPending(context, person.id, true)      // stored: the old notes are owed a sweep until one completes (a restart or a failure keeps the marker)
             if (sweep(context, token(person.name))) { setPending(context, person.id, false); ReferenceOutcome.DONE } else ReferenceOutcome.UPDATED_PARTLY
         } finally { removing -= person.id }
     }
@@ -96,18 +99,26 @@ object FaceNames {
         if (next != now) runCatching { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putStringSet(PENDING, next).commit() }
     }
 
+    /** How a sweep-only retry ended: [CLEARED] (none owed any more), [PARTLY] (some notes could not be deleted: retry), [NOT_CHECKED] (the roster could not be read right now: nothing was concluded, the marker stays). */
+    enum class ClearOutcome { CLEARED, PARTLY, NOT_CHECKED }
+
     /**
      * The sweep-only retry of a reference change that ended [ReferenceOutcome.UPDATED_PARTLY] (the card's "Clear old notes", and the names pass before it starts): deletes the person's remaining notes under the same mark, restarts the
-     * names pass from the first photo (the notes it may have made meanwhile are swept too, so it must visit every photo again) and clears the marker. True when the marker is clear afterwards (a person who is gone has nothing owed).
+     * names pass from the first photo (the notes it may have made meanwhile are swept too, so it must visit every photo again) and clears the marker. The marker is dropped for a person who is DEFINITELY gone (an empty or readable
+     * roster without them); an unreadable roster concludes nothing and keeps it.
      */
-    suspend fun clearOldNotes(context: Context, vault: FaceVault, personId: String): Boolean = withContext(NonCancellable) {
-        val person = vault.people().firstOrNull { it.id == personId } ?: return@withContext true.also { setPending(context, personId, false) }
+    suspend fun clearOldNotes(context: Context, vault: FaceVault, personId: String): ClearOutcome = withContext(NonCancellable) {
+        val person = when (val r = vault.roster()) {
+            RosterRead.Unreadable -> return@withContext ClearOutcome.NOT_CHECKED
+            RosterRead.Empty -> null
+            is RosterRead.Roster -> r.people.firstOrNull { it.id == personId }
+        } ?: return@withContext ClearOutcome.CLEARED.also { setPending(context, personId, false) }
         removing += personId
         try {
             nameWrites.withLock { }
-            if (!sweep(context, token(person.name))) return@withContext false
+            if (!sweep(context, token(person.name))) return@withContext ClearOutcome.PARTLY
             runCatching { context.applicationContext.getSharedPreferences(DetectionWorker.PROGRESS_PREFS, Context.MODE_PRIVATE).edit().remove(DetectionWorker.NAMES_SIGNATURE).commit() }
-            setPending(context, personId, false); true
+            setPending(context, personId, false); ClearOutcome.CLEARED
         } finally { removing -= personId }
     }
 
