@@ -97,6 +97,15 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
         return true
     }
 
+    /** Changes only the templates, by rewriting that one entry (an atomic replace): the meta and the thumbnail are never touched, the person never disappears, and a failed write leaves the old templates. */
+    override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean {
+        if (!ID.matches(personId) || templates.isEmpty() || templates.size > MAX_TEMPLATES || templates.any { it.size != templates[0].size }) return false
+        if (store.getChecked("$PREFIX$personId$META") !is StoreRead.Data) return false
+        drop()
+        try { store.put("$PREFIX$personId$TEMPLATES", encode(templates)) } catch (e: Exception) { return false } finally { drop() }
+        return true
+    }
+
     override suspend fun remove(personId: String) { drop(); try { if (ID.matches(personId)) removeEntries(personId) } finally { drop() } }
 
     override suspend fun wipe() { drop(); try { store.names(PREFIX).forEach { store.delete(it) } } finally { drop() } }
@@ -117,7 +126,7 @@ class SecureFaceVault(private val store: SecureStore) : FaceVault {
 
     private companion object {
         const val PREFIX = "faces/"; const val META = "/meta"; const val TEMPLATES = "/templates"; const val THUMB = "/thumb"
-        const val MAX_TEMPLATES = 16; const val MAX_DIM = 512; const val CACHE_MS = 5 * 60_000L; const val UNREADABLE_MS = 30_000L
+        const val MAX_TEMPLATES = com.rokid.context.ai.detect.FaceEnrolment.MAX_TEMPLATES; const val MAX_DIM = 512; const val CACHE_MS = 5 * 60_000L; const val UNREADABLE_MS = 30_000L
         /** Ids are made by the app (a UUID); anything else is refused so an id can never carry a path. */
         val ID = Regex("[A-Za-z0-9-]{1,64}")
     }

@@ -55,10 +55,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** One enrolled person as the screen shows it. The thumbnail is a small JPEG (or null). */
-class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?, val relation: String? = null)
+class PersonRow(val id: String, val name: String, val thumbnail: ByteArray?, val relation: String? = null, /** How many reference photos (templates) the person has. */ val references: Int = 1)
 
 /** What the outcome of the last add or remove was (shown once, in words). */
-enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED }
+enum class PeopleMessage { ADDED, REMOVED, NO_FACE, FACE_TOO_SMALL, TOO_MANY_PHOTOS, NAME_INVALID, NAME_TAKEN, NO_PHOTOS, MODELS_UNAVAILABLE, FAILED, REFERENCES_FULL }
+
+/** What adding reference photos did: [added] photos gave a usable face and were kept, [skipped] did not (no face, too small, unreadable, or over the person's limit). */
+data class ReferenceReport(val name: String, val added: Int, val skipped: Int)
 
 /** What one "Enrol from My details" run did. */
 data class DetailsReport(val enrolled: Int, val skipped: Int, val noFace: Int, val tooSmall: Int, val other: Int, val remaining: Int)
@@ -67,6 +70,8 @@ data class PeopleUiState(
     val switchOn: Boolean = false, val masterOn: Boolean = false, val people: List<PersonRow> = emptyList(), val busy: Boolean = false, val message: PeopleMessage? = null,
     /** v1.4.1: pack people from My details that are not enrolled yet, and whether the face models are on this phone (the button needs both, and the switch). */
     val pendingFromDetails: Int = 0, val modelsReady: Boolean = false, val report: DetailsReport? = null,
+    /** v1.21: the outcome of the last 'Add reference photos' (shown on the contact card, in words). */
+    val reference: ReferenceReport? = null,
 ) { val canEnrolFromDetails get() = pendingFromDetails > 0 && switchOn && masterOn && modelsReady }
 
 /** All the screen's words, pure so a JVM test pins them. Nothing here names anybody. */
@@ -96,6 +101,10 @@ object PeopleModel {
         if (r.remaining > 0) add("${r.remaining} more are left: tap the button again.")
     }.joinToString(" ")
 
+    /** Plain words for one 'Add reference photos' run. The name is the owner's own, shown on their screen only. */
+    fun referenceReport(r: ReferenceReport): String = "Added ${r.added} photo${if (r.added == 1) "" else "s"} for ${r.name}." +
+        (if (r.skipped > 0) " ${r.skipped} had no usable face (or were over the limit of ${FaceEnrolment.MAX_TEMPLATES}) and were left out." else "") + " Earlier photos are checked again over the next while."
+
     fun message(m: PeopleMessage): String = when (m) {
         PeopleMessage.ADDED -> "Added. Earlier photos are checked for them over the next while."
         PeopleMessage.REMOVED -> "Removed, with every note that named them."
@@ -107,6 +116,7 @@ object PeopleModel {
         PeopleMessage.NO_PHOTOS -> "No photo was chosen."
         PeopleMessage.MODELS_UNAVAILABLE -> "The face models are not ready: turn on \"Use on-device models\" and download them first."
         PeopleMessage.FAILED -> "That did not work. Try again."
+        PeopleMessage.REFERENCES_FULL -> "This person already has ${FaceEnrolment.MAX_TEMPLATES} reference photos, the most that are kept."
     }
 }
 
@@ -119,6 +129,8 @@ interface PeopleControl {
     /** Saves the owner's relation note for a person (blank clears it). */
     fun setRelation(personId: String, relation: String)
     fun add(name: String, photos: List<Uri>)
+    /** v1.21: adds 1 to 8 reference photos to an enrolled person (their total is capped); their old notes are re-matched against the new reference. */
+    fun addReferences(personId: String, photos: List<Uri>)
     fun dismissMessage()
     /** Enrols the pack's people from My details (one person at a time, off the main thread). */
     fun enrolFromDetails()
@@ -133,7 +145,7 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
     override fun refresh() { scope.launch { reload() } }
 
     private suspend fun reload(message: PeopleMessage? = null, keep: Boolean = false) {
-        val rows = FaceVaults.get().people().map { PersonRow(it.id, it.name, it.thumbnail, it.relation) }
+        val rows = FaceVaults.get().people().map { PersonRow(it.id, it.name, it.thumbnail, it.relation, it.templates.size) }
         val pending = runCatching { fromDetails().pending() }.getOrDefault(0)
         flow.update { it.copy(switchOn = FaceNames.switchOn(app), masterOn = OnDeviceModels.enabled(app), people = rows, busy = false, message = if (keep) it.message else message, pendingFromDetails = pending, modelsReady = DetectionEngines.faceNamesReady(app)) }
     }
@@ -166,6 +178,42 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
         }
     }
 
+    override fun addReferences(personId: String, photos: List<Uri>) {
+        flow.update { it.copy(busy = true, message = null, reference = null) }
+        scope.launch {
+            var report: ReferenceReport? = null
+            val msg = try { addReferencesTo(personId, photos).let { report = it.second; it.first } } catch (e: DetectionRefused) { PeopleMessage.MODELS_UNAVAILABLE } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { PeopleMessage.FAILED }
+            reload(msg)
+            flow.update { it.copy(reference = report) }
+        }
+    }
+
+    private suspend fun addReferencesTo(personId: String, photos: List<Uri>): Pair<PeopleMessage?, ReferenceReport?> {
+        if (photos.isEmpty()) return PeopleMessage.NO_PHOTOS to null
+        if (photos.size > FaceEnrolment.MAX_PHOTOS) return PeopleMessage.TOO_MANY_PHOTOS to null
+        val vault = FaceVaults.get()
+        val person = vault.people().firstOrNull { it.id == personId } ?: return PeopleMessage.FAILED to null
+        val room = FaceEnrolment.MAX_TEMPLATES - person.templates.size
+        if (room <= 0) return PeopleMessage.REFERENCES_FULL to null
+        if (!OnDeviceModels.enabled(app) || !DetectionEngines.faceNamesReady(app)) return PeopleMessage.MODELS_UNAVAILABLE to null
+        val bytes = photos.mapNotNull { u -> runCatching { app.contentResolver.openInputStream(u)?.use { it.readBytes() } }.getOrNull()?.takeIf { it.size <= MAX_PHOTO_BYTES } }
+        val engine = DetectionEngines.face(app)
+        val r = FaceEnrolment({ rgb, w, h -> engine.faces(rgb, w, h, withEmbeddings = true) }, { rgb, w, h -> engine.embedWhole(rgb, w, h) }).enrol(person.name, bytes)
+        if (r.status != FaceEnrolment.Status.OK) return refusal(r.status) to null     // photos that gave no face change nothing; the ones that did are kept when there are any
+        val added = r.person!!.templates.take(room)
+        if (!FaceNames.changeReference(app, vault, person, person.templates + added)) return PeopleMessage.FAILED to null
+        return null to ReferenceReport(person.name, added.size, photos.size - added.size)
+    }
+
+    private fun refusal(s: FaceEnrolment.Status) = when (s) {
+        FaceEnrolment.Status.NAME_INVALID -> PeopleMessage.NAME_INVALID
+        FaceEnrolment.Status.TOO_MANY_PHOTOS -> PeopleMessage.TOO_MANY_PHOTOS
+        FaceEnrolment.Status.NO_FACE -> PeopleMessage.NO_FACE
+        FaceEnrolment.Status.FACE_TOO_SMALL -> PeopleMessage.FACE_TOO_SMALL
+        FaceEnrolment.Status.MODELS_UNAVAILABLE -> PeopleMessage.MODELS_UNAVAILABLE
+        FaceEnrolment.Status.OK -> PeopleMessage.FAILED
+    }
+
     private suspend fun enrol(name: String, photos: List<Uri>): PeopleMessage {
         if (!FaceEnrolment.validName(name.trim())) return PeopleMessage.NAME_INVALID
         if (photos.isEmpty()) return PeopleMessage.NO_PHOTOS
@@ -179,11 +227,7 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
         val r = FaceEnrolment({ rgb, w, h -> engine.faces(rgb, w, h, withEmbeddings = true) }, { rgb, w, h -> engine.embedWhole(rgb, w, h) }).enrol(name, bytes)
         return when (r.status) {
             FaceEnrolment.Status.OK -> { vault.save(r.person!!); PeopleMessage.ADDED }
-            FaceEnrolment.Status.NAME_INVALID -> PeopleMessage.NAME_INVALID
-            FaceEnrolment.Status.TOO_MANY_PHOTOS -> PeopleMessage.TOO_MANY_PHOTOS
-            FaceEnrolment.Status.NO_FACE -> PeopleMessage.NO_FACE
-            FaceEnrolment.Status.FACE_TOO_SMALL -> PeopleMessage.FACE_TOO_SMALL
-            FaceEnrolment.Status.MODELS_UNAVAILABLE -> PeopleMessage.MODELS_UNAVAILABLE
+            else -> refusal(r.status)
         }
     }
 
@@ -221,14 +265,16 @@ fun PeopleRoute(control: PeopleControl, back: () -> Unit, scan: DetectionProgres
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidPeopleControl)?.close() } }
     var pendingName by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> control.add(pendingName, uris) }
-    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan, openPhotos, control::setRelation)
+    var pendingPerson by remember { mutableStateOf("") }
+    val referencePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> control.addReferences(pendingPerson, uris) }
+    PeopleScreen(state, back, control::setSwitch, control::remove, control::enrolFromDetails, { name -> pendingName = name; picker.launch("image/*") }, scan, openPhotos, control::setRelation, { id -> pendingPerson = id; referencePicker.launch("image/*") })
 }
 
 @Composable
-fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit, scan: DetectionProgress? = null, onOpenPerson: (String) -> Unit = {}, onSetRelation: (String, String) -> Unit = { _, _ -> }) {
+fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> Unit, onRemove: (String) -> Unit, onEnrolFromDetails: () -> Unit, onChoosePhotos: (name: String) -> Unit, scan: DetectionProgress? = null, onOpenPerson: (String) -> Unit = {}, onSetRelation: (String, String) -> Unit = { _, _ -> }, onAddReferences: (personId: String) -> Unit = {}) {
     var name by remember { mutableStateOf("") }
     var cardId by remember { mutableStateOf<String?>(null) }   // the person whose contact card is open
-    state.people.firstOrNull { it.id == cardId }?.let { p -> ContactCardDialog(p, { onSetRelation(p.id, it) }, { cardId = null; onOpenPerson(p.id) }, { cardId = null }) }
+    state.people.firstOrNull { it.id == cardId }?.let { p -> ContactCardDialog(p, { onSetRelation(p.id, it) }, { cardId = null; onOpenPerson(p.id) }, { cardId = null }, onAddReferences = { onAddReferences(p.id) }, busy = state.busy, note = state.reference?.let { PeopleModel.referenceReport(it) } ?: state.message?.let { PeopleModel.message(it) }) }
     SettingsPage(PeopleModel.TITLE, back, tag = "people_settings") {
         item {
             SettingsCard {

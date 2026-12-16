@@ -63,6 +63,21 @@ object FaceNames {
     }
 
     /**
+     * More reference photos for [person] (v1.21): [templates] are the person's templates AFTER the change (the old ones first, at most the vault's cap). The person is marked as being changed (no note can commit for them), their notes are
+     * deleted through the plain Forget path (no tombstone is made for a fact, so the same note ids can be written again), and ONLY when none is left are the new templates stored. The detection tag writer is write-once, so without the sweep
+     * the notes made with the old reference (false ones included) would never be looked at again; the changed template count restarts the names pass, which names them again from the face index. A failed sweep keeps the old templates
+     * (false: retry); a failed store after the sweep leaves old templates and no notes (false: retry). Notes of other people are untouched. Not cancellable.
+     */
+    suspend fun changeReference(context: Context, vault: FaceVault, person: EnrolledPerson, templates: List<FloatArray>): Boolean = withContext(NonCancellable) {
+        removing += person.id
+        try {
+            nameWrites.withLock { }
+            if (!sweep(context, token(person.name))) return@withContext false
+            vault.setTemplates(person.id, templates)
+        } finally { removing -= person.id }
+    }
+
+    /**
      * The newest [limit] photos on which [person] was identified, one per photo with the face box stored on the note (null for a note from before boxes): the PERSON notes carrying `person:<slug>`, newest first.
      * The slug stays inside this call: nothing name-derived leaves it (the list is opened by the person's opaque id and reads this at open time). A person removed (their notes deleted) has none.
      */

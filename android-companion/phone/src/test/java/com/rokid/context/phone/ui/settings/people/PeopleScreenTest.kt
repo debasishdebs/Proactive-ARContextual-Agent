@@ -1,11 +1,13 @@
 package com.rokid.context.phone.ui.settings.people
 
 import android.app.Application
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -141,5 +143,35 @@ class PeopleScreenTest {
         compose.onNodeWithTag("contact_relation").performTextInput("x".repeat(60))
         compose.onNodeWithTag("contact_relation").assertTextContains("x".repeat(40))
         compose.onNodeWithTag("contact_relation").assertTextEquals("Relation", "x".repeat(40), "e.g. sister, mom. Stays on this phone, encrypted; removing the person deletes it.")
+    }
+
+    @Test fun theCardShowsHowManyReferencePhotosAndAddReferencePhotosCallsTheLambdaForThatPerson() {
+        var asked: String? = null
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null, null, 1), PersonRow("p2", "Ravi", null, null, 3))), {}, {}, {}, {}, {}, null, {}, { _, _ -> }, { asked = it }) } }
+        compose.onNodeWithTag("person_open_1").performClick()
+        compose.onNodeWithTag("contact_references").assertTextEquals("3 reference photos")
+        compose.onNodeWithTag("contact_add_references").performScrollTo().performClick()
+        assertEquals("p2", asked)
+    }
+
+    @Test fun oneReferencePhotoIsSingularAndTheLastResultIsShownInPlainWordsOnTheCard() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null)), reference = ReferenceReport("Asha", 2, 1)), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("person_open_0").performClick()
+        compose.onNodeWithTag("contact_references").assertTextEquals("1 reference photo")
+        compose.onNodeWithTag("contact_references_note").assertTextContains("Added 2 photos for Asha.", substring = true)
+        compose.onNodeWithTag("contact_references_note").assertTextContains("1 had no usable face", substring = true)
+    }
+
+    @Test fun whileWorkingTheAddButtonIsDisabledAndTheCardSaysSo() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null)), busy = true), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("person_open_0").performClick()
+        compose.onNodeWithTag("contact_add_references").assertIsNotEnabled()
+        compose.onNodeWithTag("contact_references_note").assertTextContains(PeopleModel.BUSY)
+    }
+
+    @Test fun aRefusalIsShownOnTheCardInWords() {
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(people = listOf(PersonRow("p1", "Asha", null)), message = PeopleMessage.NO_FACE), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("person_open_0").performClick()
+        compose.onNodeWithTag("contact_references_note").assertTextContains(PeopleModel.message(PeopleMessage.NO_FACE))
     }
 }
