@@ -86,4 +86,21 @@ class RangeFilterTest {
         val label = RangeFilter.label(RangeFilter.of(at(d, 9), at(d.plusDays(2), 17, 30))!!)
         assertEquals("5 Nov 09:00 to 7 Nov 17:30", label); assertFalse(label.contains('—'))
     }
+
+    @Test fun aWholeDayRunsFromMidnightToTheNextMidnightEvenOnAShortDaylightSavingDay() {
+        val london = java.time.ZoneId.of("Europe/London"); val day = LocalDate.of(2026, 3, 29) // clocks go forward: a 23 hour day
+        val r = RangeFilter.millis(RangeFilter.wholeDay(day), london)
+        assertEquals(day.atStartOfDay(london).toInstant().toEpochMilli(), r.first)
+        assertEquals(day.plusDays(1).atStartOfDay(london).toInstant().toEpochMilli() - 1, r.last)
+        assertEquals(23 * 3_600_000L, r.last + 1 - r.first)
+    }
+
+    @Test fun thePresetsNameTheRightDays() {
+        val today = LocalDate.of(2026, 12, 17)
+        assertEquals(RangeFilter.wholeDay(today), RangeFilter.preset(RangeFilter.Preset.TODAY, today))
+        assertEquals(RangeFilter.wholeDay(today.minusDays(1)), RangeFilter.preset(RangeFilter.Preset.YESTERDAY, today))
+        assertEquals(DateTimeRange(LocalDate.of(2026, 12, 11).atStartOfDay(), today.atTime(23, 59)), RangeFilter.preset(RangeFilter.Preset.LAST_7, today))
+        assertEquals(DateTimeRange(LocalDate.of(2026, 12, 1).atStartOfDay(), LocalDate.of(2026, 12, 31).atTime(23, 59)), RangeFilter.preset(RangeFilter.Preset.THIS_MONTH, today))
+        assertEquals(LocalDate.of(2026, 2, 28), RangeFilter.preset(RangeFilter.Preset.THIS_MONTH, LocalDate.of(2026, 2, 3)).end.toLocalDate())
+    }
 }

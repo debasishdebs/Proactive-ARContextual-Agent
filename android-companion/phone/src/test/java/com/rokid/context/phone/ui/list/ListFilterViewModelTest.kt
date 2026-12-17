@@ -11,6 +11,8 @@ import com.rokid.context.phone.ui.Fixtures
 import com.rokid.context.phone.ui.Fixtures.TODAY
 import com.rokid.context.phone.ui.TestGraph
 import com.rokid.context.phone.ui.activity.Period
+import com.rokid.context.phone.ui.preview.ActivityData
+import com.rokid.context.phone.ui.preview.FakeActivityData
 import com.rokid.context.phone.ui.preview.RepoActivityData
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -100,8 +102,49 @@ class ListFilterViewModelTest {
         until { b.ids() == setOf("a9", "a930", "a10") }
     }
 
-    @Test fun aListOverASmallSetOfIdsHasNoFilter() {
-        val v = vm(scope = null)
+    private fun fakeVm(kind: ListKind, ids: List<String>, data: ActivityData, saved: SavedStateHandle = SavedStateHandle()) =
+        ListViewModel(kind, ids, null, data, { Fixtures.ZONE }, { TODAY }, saved).also { vms += it }
+    private fun ListViewModel.rows(): List<String> = runBlocking { source.load() }.map { it.id }
+    private val a9 = Fixtures.at(TODAY, 9); private val a14 = Fixtures.at(TODAY, 14); private val other = Fixtures.at(TODAY.minusDays(3), 9)
+
+    @Test fun aListOverIdsWhoseDataCannotBeWindowedHasNoCalendar() {
+        val v = fakeVm(ListKind.ANSWERS, listOf("x"), FakeActivityData(asks = listOf(Fixtures.ask("x", a9))))
         assertFalse(v.canFilter); assertFalse(v.applyFilter(at(9), at(10))); assertNull(v.filter.value)
+    }
+
+    @Test fun aRangeAppliesInsideASmallSetOfIdsOfEveryKindThatHasATime() {
+        val data = FakeActivityData(
+            mems = listOf(Fixtures.memory("m1", "in", a9), Fixtures.memory("m2", "out", other)), frames = listOf(Fixtures.frame("f1", a9), Fixtures.frame("f2", other)),
+            asks = listOf(Fixtures.ask("q1", a9), Fixtures.ask("q2", other)), nudges = listOf(Fixtures.nudge("n1", a9), Fixtures.nudge("n2", other)), windowable = true,
+        )
+        for ((kind, ids) in listOf(ListKind.MOMENTS to listOf("m1", "m2"), ListKind.MEMORIES to listOf("m1", "m2"), ListKind.FRAMES to listOf("f1", "f2"), ListKind.ANSWERS to listOf("q1", "q2"), ListKind.NUDGES to listOf("n1", "n2"))) {
+            val v = fakeVm(kind, ids, data)
+            assertTrue("$kind", v.canFilter); assertEquals("$kind", 2, v.rows().size)
+            assertTrue(v.applyFilter(TODAY.atStartOfDay(), TODAY.atTime(23, 59)))
+            assertEquals("$kind", listOf(ids[0]), v.rows())
+            v.clearFilter()
+            assertEquals("$kind", 2, v.rows().size); assertNull(v.filter.value)
+        }
+    }
+
+    @Test fun theRangeOfASmallSetIsKeptAcrossANewViewModelAndSortsStillWork() {
+        val data = FakeActivityData(asks = listOf(Fixtures.ask("q1", a9), Fixtures.ask("q2", a14), Fixtures.ask("q3", other)), windowable = true)
+        val saved = SavedStateHandle(); val a = fakeVm(ListKind.ANSWERS, listOf("q1", "q2", "q3"), data, saved)
+        a.applyFilter(at(10), at(23, 59))
+        assertEquals(listOf("q2"), a.rows())
+        val b = fakeVm(ListKind.ANSWERS, listOf("q1", "q2", "q3"), data, SavedStateHandle(mapOf(ListViewModel.KEY_FILTER to saved.get<String>(ListViewModel.KEY_FILTER))))
+        assertEquals(a.filter.value, b.filter.value); assertEquals(listOf("q2"), b.rows())
+    }
+
+    @Test fun aPersonsPhotosAreCutByTheirPhotoTime() {
+        val id = com.rokid.context.work.frames.detect.PersonPhotoIds.of("c0ffee00-1111-4222-8333-444455556666")
+        val base = FakeActivityData(frames = listOf(Fixtures.frame("f1", a9), Fixtures.frame("f2", other)), windowable = true)
+        val data = object : ActivityData by base {
+            override suspend fun personPhotos(personId: String) = listOf(com.rokid.context.work.frames.detect.PersonPhotoRef("f1", null), com.rokid.context.work.frames.detect.PersonPhotoRef("f2", null))
+        }
+        val v = fakeVm(ListKind.PERSON_PHOTOS, listOf(id), data)
+        assertTrue(v.canFilter); assertEquals(listOf("f1", "f2"), v.rows())
+        v.applyFilter(TODAY.atStartOfDay(), TODAY.atTime(23, 59))
+        assertEquals(listOf("f1"), v.rows())
     }
 }

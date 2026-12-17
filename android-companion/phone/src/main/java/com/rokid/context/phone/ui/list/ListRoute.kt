@@ -30,7 +30,7 @@ fun ListViewRoute(kind: ListKind, ids: List<String>, scope: ListScope?, deps: Ph
     }
     // Multi-select Forget exists only while the `forgetV2` setting is ON (default ON since 26 Nov, Settings > Privacy switch): with it OFF the port is null and the list is exactly the unselectable one.
     vm.forgetPort = SelectionGate.port(app)
-    ListScreen(vm.source, onBack = back, onMessage = { Toast.makeText(app, it, Toast.LENGTH_SHORT).show() }, breakdown = breakdown, selection = vm.selection, filter = if (vm.canFilter) FilterUi(vm.filter, vm::applyFilter, vm::clearFilter) else null)
+    ListScreen(vm.source, onBack = back, onMessage = { Toast.makeText(app, it, Toast.LENGTH_SHORT).show() }, breakdown = breakdown, selection = vm.selection, filter = if (vm.canFilter) FilterUi(vm.filter, vm::applyFilter, vm::clearFilter, deps::today) else null)
 }
 
 /** The one switch of the multi-select Forget (proxy ruling P2; default ON since owner round 6b, with a Settings > Privacy switch). */

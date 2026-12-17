@@ -29,10 +29,11 @@ class ListViewModel(
 ) : ViewModel() {
     /** Set by the route on every composition: the navigation that a row's tap runs (a NavController is never held here). */
     @Volatile var openPreview: (String) -> Unit = {}
-    /** The date and time filter (saved, so a rotation or a process death keeps it). Only a list over a period has one. */
-    private val _filter = MutableStateFlow(if (scope != null) RangeFilter.decode(saved.get<String>(KEY_FILTER)) else null)
+    /** True for a list over a period and for a small set of ids whose kind can be read inside a date range ([ActivityData.canWindow]); any other list has no calendar. */
+    val canFilter: Boolean = scope != null || data.canWindow(kind)
+    /** The date and time filter (saved, so a rotation or a process death keeps it). */
+    private val _filter = MutableStateFlow(if (canFilter) RangeFilter.decode(saved.get<String>(KEY_FILTER)) else null)
     val filter: StateFlow<DateTimeRange?> get() = _filter
-    val canFilter: Boolean = scope != null
     val source = RecordListSource(kind, ids, data, zone, today, onPreview = { openPreview(it) }, scope = scope)
 
     /** The broken-down view of a period's Moments or Scenes; null for every other list. */

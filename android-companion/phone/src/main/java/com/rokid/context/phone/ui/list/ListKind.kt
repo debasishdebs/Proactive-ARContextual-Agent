@@ -20,7 +20,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZoneId
@@ -106,8 +108,9 @@ class RecordListSource(
     override val sortable = false
     /** A source over a small set of ids has no pager: the screen reads it with [load]. */
     override val isPaged get() = scope != null
+    private val windowChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** Codex r21: re-read when a Forget, a retention delete, Delete all or a redaction changes what the rows show. */
-    override val changes = data.listChanges(kind)
+    override val changes = merge(data.listChanges(kind), windowChanged)
 
     // ---- A small set of ids -------------------------------------------------------------------------------------------------------------------------
     private var shown = pageSize
@@ -116,8 +119,11 @@ class RecordListSource(
     override fun showMore() { if (scope == null) shown += pageSize else loadMore() }
 
     override suspend fun load(): List<ListItem> {
-        more = ids.size > shown
-        return if (ids.isEmpty()) emptyList() else Previewables.factory(kind).load(ids.take(shown), PreviewCtx(data, zone(), today())).map { it.summary() }
+        val w = filter
+        // A date range on a small set: the ids are cut by their stored time before the page is taken (a person's photos are cut while they are read).
+        val inside = if (w == null || kind == ListKind.PERSON_PHOTOS) ids else data.timesOf(kind, ids).let { t -> ids.filter { id -> t[id]?.let { it in w } == true } }
+        more = inside.size > shown
+        return if (inside.isEmpty()) emptyList() else Previewables.factory(kind).load(inside.take(shown), PreviewCtx(data, zone(), today(), window = w)).map { it.summary() }
     }
 
     // ---- A period: keyset pages ---------------------------------------------------------------------------------------------------------------------
@@ -153,13 +159,13 @@ class RecordListSource(
 
     /**
      * Sets the date and time filter ([range] in epoch ms, both ends included; null clears it). Before [startIn] it only records it; after, the list starts again from the newest row inside the range
-     * (a new bounded query, nothing is filtered in memory). A list of a small set of ids has no period and ignores it.
+     * (a new bounded query, nothing is filtered in memory). A list of a small set of ids reads it again inside the range.
      */
     fun setFilter(range: LongRange?) {
         if (filter == range) return
         filter = range
+        if (scope == null) { shown = pageSize; windowChanged.tryEmit(Unit); return }
         val host = job ?: return
-        if (scope == null) return
         saved?.set(KEY_ANCHOR, "")
         pager = build()
         attach(host, null)

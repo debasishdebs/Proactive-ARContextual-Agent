@@ -1,7 +1,9 @@
 package com.rokid.context.phone.ui.list
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,7 +46,7 @@ import java.time.LocalTime
 import java.time.ZoneOffset
 
 /** What the screen needs for the date and time filter (built from a [ListViewModel]); null on a list that has no period. */
-class FilterUi(val range: kotlinx.coroutines.flow.StateFlow<DateTimeRange?>, val apply: (LocalDateTime, LocalDateTime) -> Boolean, val clear: () -> Unit)
+class FilterUi(val range: kotlinx.coroutines.flow.StateFlow<DateTimeRange?>, val apply: (LocalDateTime, LocalDateTime) -> Boolean, val clear: () -> Unit, val today: () -> LocalDate)
 
 /** The row that names the active range, with an x that clears it. */
 @Composable
@@ -66,7 +68,7 @@ private fun utcMillis(d: LocalDate?): Long? = d?.atStartOfDay(ZoneOffset.UTC)?.t
 /** The Filter dialog: a calendar for the first and last day, a start and an end time, then Apply, Clear or Cancel. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RangeFilterDialog(initial: DateTimeRange?, onApply: (LocalDateTime, LocalDateTime) -> Boolean, onClear: () -> Unit, onDismiss: () -> Unit) {
+internal fun RangeFilterDialog(initial: DateTimeRange?, today: LocalDate, onApply: (LocalDateTime, LocalDateTime) -> Boolean, onClear: () -> Unit, onDismiss: () -> Unit) {
     val picker = rememberDateRangePickerState(initialSelectedStartDateMillis = utcMillis(initial?.start?.toLocalDate()), initialSelectedEndDateMillis = utcMillis(initial?.end?.toLocalDate()))
     var from by rememberSaveable { mutableStateOf(RangeFilter.formatTime(initial?.start?.toLocalTime() ?: LocalTime.MIN)) }
     var to by rememberSaveable { mutableStateOf(RangeFilter.formatTime(initial?.end?.toLocalTime() ?: LocalTime.of(23, 59))) }
@@ -76,7 +78,14 @@ internal fun RangeFilterDialog(initial: DateTimeRange?, onApply: (LocalDateTime,
         Surface(Modifier.padding(12.dp).fillMaxWidth().testTag("list_filter_dialog"), shape = RoundedCornerShape(24.dp), color = PcColors.Surface) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 16.dp)) {
                 Text("Filter", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 20.dp))
-                Text("Pick the first and last day, then the times.", style = MaterialTheme.typography.bodyMedium, color = PcColors.InkSoft, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                Text("Pick a quick choice, or tap a day and Go to day, or pick the first and last day and the times.", style = MaterialTheme.typography.bodyMedium, color = PcColors.InkSoft, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RangeFilter.Preset.entries.forEach { p ->
+                        Box(Modifier.testTag("list_filter_preset_${p.name.lowercase()}")) {
+                            StatusChip(p.label, false) { val r = RangeFilter.preset(p, today); if (onApply(r.start, r.end)) onDismiss() }
+                        }
+                    }
+                }
                 DateRangePicker(picker, modifier = Modifier.height(460.dp).testTag("list_filter_calendar"), title = null, headline = null, showModeToggle = false)
                 Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(from, { from = it; problem = null }, label = { Text("Start time") }, placeholder = { Text("09:00") }, singleLine = true, modifier = Modifier.weight(1f).testTag("list_filter_from"))
@@ -86,6 +95,10 @@ internal fun RangeFilterDialog(initial: DateTimeRange?, onApply: (LocalDateTime,
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss, modifier = Modifier.testTag("list_filter_cancel")) { Text("Cancel", color = PcColors.InkSoft) }
+                    TextButton(onClick = {
+                        val day = utcDay(picker.selectedStartDateMillis)
+                        if (day == null) problem = "Tap a day on the calendar first." else { val r = RangeFilter.wholeDay(day); if (onApply(r.start, r.end)) onDismiss() }
+                    }, modifier = Modifier.testTag("list_filter_day")) { Text("Go to day", color = PcColors.MintDeep) }
                     TextButton(onClick = { onClear(); onDismiss() }, modifier = Modifier.testTag("list_filter_reset")) { Text("Clear", color = PcColors.InkSoft) }
                     TextButton(onClick = {
                         val first = utcDay(picker.selectedStartDateMillis)

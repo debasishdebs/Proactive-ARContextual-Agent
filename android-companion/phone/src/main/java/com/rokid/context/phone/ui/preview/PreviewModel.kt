@@ -94,6 +94,10 @@ interface ActivityData {
     suspend fun sceneTimes(range: LongRange): List<Long> = emptyList()
     /** v1.12: the photos the person with this opaque [personId] was identified in (newest first, with the stored face box), read now. Nothing by default. */
     suspend fun personPhotos(personId: String): List<com.rokid.context.work.frames.detect.PersonPhotoRef> = emptyList()
+    /** True when a list of [kind] over a small set of ids can be narrowed to a date range ([timesOf] answers for it); false hides the calendar on that list rather than lie. */
+    fun canWindow(kind: ListKind): Boolean = false
+    /** The time (epoch ms, the one a period's list pages by) of each of [ids] of [kind]; an id that no longer exists is missing. Used to read a small set inside a date range. Nothing by default. */
+    suspend fun timesOf(kind: ListKind, ids: List<String>): Map<String, Long> = emptyMap()
     /** The photos of [date], oldest first. */
     suspend fun dayFrames(date: LocalDate): List<FrameEntity>
     /**

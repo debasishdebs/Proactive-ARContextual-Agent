@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Downloading
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -126,7 +128,7 @@ fun ListScreen(
     breakdown: BreakdownUi? = null,
     /** Multi-select Forget (Activity pagination A7/A8). Null, or one whose [SelectionController.available] is false, hides all of it: no long-press, no checkbox, no menu. */
     selection: SelectionController? = null,
-    /** The date and time filter (a list over a period only); null hides the Filter button. */
+    /** The date and time filter (a list over a period, or over a set of ids that can be read inside a range); null hides the calendar button. */
     filter: FilterUi? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -227,7 +229,9 @@ fun ListScreen(
                 if (grouped) BadgedBox(badge = { if (statusFilter != null) Badge(containerColor = PcColors.Mint) }) {
                     IconButton(onClick = { showFilters = true }) { Icon(Icons.Rounded.FilterList, contentDescription = "Filter") }
                 }
-                if (filter != null) TextButton(onClick = { pickingRange = true }, modifier = Modifier.testTag("list_filter_button")) { Text(if (range != null) "Filter (on)" else "Filter", color = PcColors.MintDeep) }
+                if (filter != null) BadgedBox(badge = { if (range != null) Badge(containerColor = PcColors.Mint) }) {
+                    IconButton(onClick = { pickingRange = true }, modifier = Modifier.testTag("list_filter_button")) { Icon(Icons.Outlined.CalendarMonth, contentDescription = "Filter by date", tint = if (range != null) PcColors.MintDeep else LocalContentColor.current) }
+                }
                 if (canSelect) SelectionMenu(selection!!, selState, tree, showTree, itemsNow.orEmpty().map { it.id })
                 if (source.sortable) IconButton(onClick = { sort = if (sort == SortOrder.AZ) SortOrder.ZA else SortOrder.AZ }) {
                     Box(contentAlignment = Alignment.BottomEnd) {
@@ -316,7 +320,7 @@ fun ListScreen(
             }
         }
 
-        if (pickingRange && filter != null) RangeFilterDialog(range, filter.apply, filter.clear) { pickingRange = false }
+        if (pickingRange && filter != null) RangeFilterDialog(range, filter.today(), filter.apply, filter.clear) { pickingRange = false }
 
         progress?.let { ProgressOverlay(it) }
         if (canSelect) SelectionDialogs(selState, selection!!)
@@ -494,7 +498,7 @@ private fun StatusBadge(status: ItemStatus, source: ListSource) {
 }
 
 @Composable
-private fun StatusChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun StatusChip(label: String, selected: Boolean, onClick: () -> Unit) {
     FilterChip(
         selected = selected,
         onClick = onClick,

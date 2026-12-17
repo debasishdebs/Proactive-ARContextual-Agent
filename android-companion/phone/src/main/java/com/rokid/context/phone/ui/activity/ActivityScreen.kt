@@ -86,7 +86,7 @@ fun ActivityScreen(
 ) {
     /** The default level keeps the tag the page always had. */
     var showRange by remember { mutableStateOf(false) }
-    if (showRange) RangeFilterDialog(state.range, onApply = onSelectRange, onClear = onClearRange, onDismiss = { showRange = false })
+    if (showRange) RangeFilterDialog(state.range, state.today ?: java.time.LocalDate.now(), onApply = onSelectRange, onClear = onClearRange, onDismiss = { showRange = false })
     val dayView = state.period == Period.TODAY && state.range == null
     val seeAllTag = if (state.granularity.isDefault) "moments_all" else "level_all"
     LazyColumn(Modifier.fillMaxSize().background(PcColors.Surface).testTag("activity_list")) {

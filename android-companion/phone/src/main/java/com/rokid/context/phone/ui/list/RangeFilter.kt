@@ -27,6 +27,20 @@ object RangeFilter {
     /** [day] at [time] as a local date and time. */
     fun at(day: LocalDate, time: LocalTime): LocalDateTime = day.atTime(time)
 
+    /** The quick choices in the filter dialog. */
+    enum class Preset(val label: String) { TODAY("Today"), YESTERDAY("Yesterday"), LAST_7("Last 7 days"), THIS_MONTH("This month") }
+
+    /** The whole of [day]: 00:00 to the end of 23:59 (so the milliseconds run to the next local midnight, whatever the length of the day in the zone). */
+    fun wholeDay(day: LocalDate): DateTimeRange = DateTimeRange(day.atStartOfDay(), day.atTime(23, 59))
+
+    /** The range a [Preset] names on the day [today] (whole days; "Last 7 days" ends today; "This month" is the first to the last day of the month). */
+    fun preset(p: Preset, today: LocalDate): DateTimeRange = when (p) {
+        Preset.TODAY -> wholeDay(today)
+        Preset.YESTERDAY -> wholeDay(today.minusDays(1))
+        Preset.LAST_7 -> DateTimeRange(today.minusDays(6).atStartOfDay(), today.atTime(23, 59))
+        Preset.THIS_MONTH -> DateTimeRange(today.withDayOfMonth(1).atStartOfDay(), today.withDayOfMonth(today.lengthOfMonth()).atTime(23, 59))
+    }
+
     /** The epoch milliseconds the range covers in [zone], both ends included: from the start minute to the last millisecond of the end minute. */
     fun millis(r: DateTimeRange, zone: ZoneId): LongRange =
         r.start.atZone(zone).toInstant().toEpochMilli()..(r.end.plusMinutes(1).atZone(zone).toInstant().toEpochMilli() - 1)

@@ -37,8 +37,8 @@ interface Previewable {
     fun forgetTarget(): ForgetTarget?
 }
 
-/** What a presenter needs to read and say. [withDay] asks for a day's photo ids (the previewer pages through them); a list leaves it off and reads no extra rows. */
-class PreviewCtx(val data: ActivityData, val zone: ZoneId, val today: LocalDate, val withDay: Boolean = false) {
+/** What a presenter needs to read and say. [withDay] asks for a day's photo ids (the previewer pages through them); a list leaves it off and reads no extra rows. [window] (epoch ms) keeps only a person's photos taken inside it. */
+class PreviewCtx(val data: ActivityData, val zone: ZoneId, val today: LocalDate, val withDay: Boolean = false, val window: LongRange? = null) {
     private val hhmm = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
     private val full = DateTimeFormatter.ofPattern("EEE d MMM \u00b7 HH:mm", Locale.ENGLISH)
     /** "Today 09:30": the day word and the time. */
@@ -177,7 +177,7 @@ class PersonPhotoPreview(private val base: FramePreview, private val frame: Fram
                 else ctx.data.personPhotos(who).forEach { r -> wanted.putIfAbsent(r.frameId, r.box?.let { BoxFraction(it.x, it.y, it.w, it.h) }) }
             }
             val byId = ctx.data.frames(wanted.keys.toList()).associateBy { it.id }
-            return wanted.map { (fid, box) ->
+            return wanted.entries.filter { (fid, _) -> ctx.window?.let { w -> byId[fid]?.ts?.let { it in w } == true } ?: true }.map { (fid, box) ->
                 val f = byId[fid]
                 PersonPhotoPreview(FramePreview(fid, f, ctx, f?.let { ctx.dayFrames(it.ts) }.orEmpty()), f, box)
             }.sortedByDescending { byId[it.id]?.ts ?: 0L }

@@ -59,6 +59,18 @@ class RepoActivityData(
 
     override suspend fun personPhotos(personId: String): List<com.rokid.context.work.frames.detect.PersonPhotoRef> = personPhotos?.invoke(personId).orEmpty()
 
+    override fun canWindow(kind: ListKind) = true
+    override suspend fun timesOf(kind: ListKind, ids: List<String>): Map<String, Long> = when (kind) {
+        ListKind.FRAMES -> frames(ids).associate { it.id to it.ts }
+        ListKind.MEMORIES, ListKind.MOMENTS -> memories(ids).associate { it.id to it.createdAt }
+        ListKind.ANSWERS -> asks(ids).associate { it.id to it.ts }
+        ListKind.NUDGES -> nudges(ids).associate { it.id to it.ts }
+        ListKind.MARKS -> marks(ids).associate { it.labelId to it.atMs }
+        ListKind.SCENES -> scenes(ids).associate { it.scene.sceneId to it.scene.startMs }
+        // A person's photos are cut by their photo time while the list reads them ([PreviewCtx.window]).
+        ListKind.PERSON_PHOTOS -> emptyMap()
+    }
+
     override suspend fun dayFrames(date: LocalDate): List<FrameEntity> = timeline.framesIn(DayBucket.bounds(date, zone())).first()
 
     private val pages = ActivityPages(timeline, asks, nudges, marks, pauseIntervals)
