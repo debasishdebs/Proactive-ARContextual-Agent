@@ -18,8 +18,8 @@ class MemorySettingsStoreTest {
         val store = MemorySettingsStore(prefs)
         assertEquals(MemorySettings(24, 7, 30, 250), store.settings.value)
         assertEquals(250L * 1024 * 1024, store.settings.value.quotaBytes)
-        store.update { it.copy(recallHours = 48, mediumDays = 14, longDays = 90, quotaMb = 5_000) }
-        assertEquals(MemorySettings(48, 14, 90, 2_000), MemorySettingsStore(prefs).settings.value)
+        store.update { it.copy(recallHours = 48, mediumDays = 14, longDays = 90, quotaMb = 9_000) }
+        assertEquals(MemorySettings(48, 14, 90, 5_000), MemorySettingsStore(prefs).settings.value) // above the 5 GB ceiling: clamped to it
         store.update { it.copy(recallHours = 3) }
         assertEquals(24, store.settings.value.recallHours) // not one of the offered windows → default
     }

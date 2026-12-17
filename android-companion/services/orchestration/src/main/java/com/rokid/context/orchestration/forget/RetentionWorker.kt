@@ -197,7 +197,7 @@ internal class Retention(
     }
 
     /**
-     * K6 quota eviction. Over the cap ([MemorySettings.quotaBytes], at most 2000 MB), the OLDEST eligible photos go until the usage is at 90% of the cap: described keyframes captured at least [QUOTA_MIN_AGE_DAYS] days ago, never a
+     * K6 quota eviction. Over the cap ([MemorySettings.quotaBytes], at most 5000 MB), the OLDEST eligible photos go until the usage is at 90% of the cap: described keyframes captured at least [QUOTA_MIN_AGE_DAYS] days ago, never a
      * photo of explicit importance (a place memory, a mark within the radius, an accepted proposal's source, a place card, a pin), never text. Each photo goes through [ForgetService.expirePhotos] (tombstone, expiry marker, row, JPEG),
      * so a Moment keeps its FRAME part and "Photo expired". Bounded: rounds of at most [quotaChunk] photos, at most [QUOTA_ROUNDS] rounds, stops when nothing is eligible. Returns the number of photos evicted. Counts-only log lines.
      */

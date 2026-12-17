@@ -99,7 +99,7 @@ class MemorySettingsStore(private val prefs: SharedPreferences) {
         val RECALL_HOURS = listOf(12, 24, 48, 72, 168)
         val MEDIUM_DAYS = listOf(3, 7, 14)
         val LONG_DAYS = listOf(30, 90, 365)
-        val QUOTA_MB = 10..2_000
+        val QUOTA_MB = 10..5_000
         private const val MAX_RUN_GAP_MS = 7 * 24 * 3_600_000L
         /** Per-kind choices (spec §P6.1); [MemorySettings.FOREVER] = -1 means never. */
         val PHOTO_DAYS = listOf(1, 3, 7, 30, 90, MemorySettings.FOREVER)

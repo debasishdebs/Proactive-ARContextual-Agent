@@ -275,7 +275,7 @@ fun MemorySettingsScreen(
             SettingsCard {
                 Text("Storage", style = MaterialTheme.typography.titleMedium)
                 NoticeText(state.storage, tag = "storage_used")
-                val quotas = listOf(50, 100, 250, 500, 1_000, 2_000)
+                val quotas = listOf(50, 100, 250, 500, 1_000, 2_000, 3_000, 4_000, 5_000)
                 val options = (quotas + s.quotaMb).distinct().sorted()
                 ChoiceRow("Storage cap", options.map { "$it MB" }, options.indexOf(s.quotaMb), { onQuota(options[it]) }, tag = "quota")
                 NoticeText(MemorySettingsViewModel.CAP_NOTE, tag = "quota_note")
