@@ -352,7 +352,7 @@ class FaceReferenceTest {
         var markedAfterRetry = false; var pendingAfterRetry: Set<String>? = null
         val vault = object : FaceVault by inner {
             override suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean {
-                FaceNames.clearOldNotes(ctx, inner, personId)            // the worker's retry fires inside the store window and finishes (it sweeps and clears the marker)
+                FaceNames.clearOldNotes(ctx, inner, personId)            // the worker's retry fires inside the store window: it must not touch the marker of a change that is running
                 markedAfterRetry = FaceNames.isRemoving(personId); pendingAfterRetry = FaceNames.sweepPending(ctx)
                 DetectionTagWriter.write(ctx, "f1", DetectionTagWriter.faceNameSource("p1"), listOfNotNull(DetectionTags.personNamed("Asha", com.rokid.context.ai.detect.FaceThresholds.Tier.CONFIDENT, 0.7f)), MemoryWipe.generation.get(), model = "yunet+sface")     // the names pass of the same worker wrote a note
                 DataOpGate.shared = DataOpGate(waitMs = 50)              // then the change's own sweep fails
@@ -364,7 +364,7 @@ class FaceReferenceTest {
         }
         val r = try { FaceNames.changeReference(ctx, vault, asha, asha.templates + away) } finally { release.complete(Unit); holder.join() }
         assertTrue("the person stays marked until the change ends", markedAfterRetry); assertFalse(FaceNames.isRemoving("p1"))
-        assertEquals("the retry cleared the marker meanwhile", emptySet<String>(), pendingAfterRetry)
+        assertEquals("the retry refuses while the change runs and leaves the marker (v1.26)", setOf("p1"), pendingAfterRetry)
         assertEquals(FaceNames.ReferenceOutcome.UPDATED_PARTLY, r)
         assertEquals("the owed sweep is recorded again", setOf("p1"), FaceNames.sweepPending(ctx))
         assertEquals(FaceNames.ClearOutcome.CLEARED, FaceNames.clearOldNotes(ctx, inner, "p1")); assertEquals(0, found("person:asha").size); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))

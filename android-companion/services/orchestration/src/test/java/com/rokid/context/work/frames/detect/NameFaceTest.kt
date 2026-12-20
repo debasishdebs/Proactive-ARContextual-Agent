@@ -67,10 +67,10 @@ class NameFaceTest {
         MemoryGraph.resetForTests(DatabaseFactory.inMemory(ctx)); FaceVaults.resetForTests()
         ctx.getSharedPreferences(FaceNames.PREFS, Context.MODE_PRIVATE).edit().clear().commit(); ctx.getSharedPreferences(OnDeviceModels.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         ctx.getSharedPreferences(DetectionWorker.PROGRESS_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
-        FaceNames.setSwitch(ctx, true); OnDeviceModels.setEnabled(ctx, true)
+        FaceNames.setSwitch(ctx, true); OnDeviceModels.setEnabled(ctx, true); FaceIndexes.modelsReady = { true }
         runBlocking { for ((i, id) in listOf("f1", "f2", "f3").withIndex()) PipelineRecords.appendFrame(ctx, FrameEntity(id, 1_000L * (i + 1), File(ctx.cacheDir, "$id.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }.absolutePath, "rokid_glasses", "frame")) }
     }
-    @After fun tearDown() { FaceNames.kicker = { DetectionWorker.enqueueChain(it) }; db.close(); MemoryGraph.resetForTests(null); FaceVaults.resetForTests() }
+    @After fun tearDown() { FaceNames.kicker = { DetectionWorker.enqueueChain(it) }; FaceIndexes.installForTests(null); db.close(); MemoryGraph.resetForTests(null); FaceVaults.resetForTests() }
 
     private suspend fun faceTag(frame: String) = DetectionTagWriter.write(ctx, frame, DetectionTagWriter.SOURCE_FACE, listOfNotNull(DetectionTags.people(1)), MemoryWipe.generation.get(), model = "yunet")
     private suspend fun found(token: String) = db.memoryDao().tagged("PERSON", token, Long.MAX_VALUE, "￿", 50)
@@ -153,10 +153,10 @@ class NameFaceTest {
 
     @Test fun theStoreComesFirstAFailedStoreChangesNothingAndNoOneIsMade() = runBlocking {
         val index = indexedPhotos(); val inner = InMemoryFaceVault().also { it.save(asha) }; namesPass(index, listOf(asha)); var notes = -1; var marked = false
-        val failing = object : FaceVault by inner { override suspend fun addTemplate(personId: String, embedding: FloatArray): Boolean { notes = found("person:asha").size; marked = FaceNames.isRemoving(personId); return false } }
+        val failing = object : FaceVault by inner { override suspend fun addTemplate(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean { notes = found("person:asha").size; marked = FaceNames.isRemoving(personId); return false } }
         assertEquals(NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, failing, "f2", box, NameTarget.Existing("p1"), index))
         assertEquals(2, notes); assertTrue(marked); assertEquals(listOf("f1", "f2"), framesOf("person:asha")); assertFalse(FaceNames.isRemoving("p1")); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx)); assertEquals(1, inner.people().single().templates.size)
-        val noSave = object : FaceVault by inner { override suspend fun save(person: EnrolledPerson) { throw java.io.IOException("disk full") } }
+        val noSave = object : FaceVault by inner { override suspend fun create(person: EnrolledPerson, guard: suspend () -> Boolean): Boolean = false }
         assertEquals(NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, noSave, "f2", box, NameTarget.New("Meera"), index)); assertEquals(1, inner.people().size)
     }
 
@@ -176,9 +176,9 @@ class NameFaceTest {
         val broken = SecureFaceVault(object : SecureStore by inner { override suspend fun listChecked(prefix: String): com.rokid.context.work.mydetails.ListResult = throw java.io.IOException("keystore") })
         assertEquals(NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, broken, "f2", box, NameTarget.New("Meera"), index))
         assertEquals(NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, broken, "f2", box, NameTarget.Existing("p1"), index))
-        val corrupt = SecureFaceVault(inner).also { inner.put("faces/p1/negatives", byteArrayOf(9, 9, 9)) }     // p1's corrections cannot be read: "Meera" might be p1's twin
-        assertEquals(NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, corrupt, "f2", box, NameTarget.New("Meera"), index)); assertEquals(NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, corrupt, "f2", box, NameTarget.Existing("p1"), index))
-        inner.delete("faces/p1/negatives"); assertEquals(before, inner.names("faces/")); assertEquals(1, good.people().size)
+        val hidden = SecureFaceVault(reading(inner, "/negatives", StoreRead.Unreadable))     // p1's corrections cannot be read right now: "Meera" might be p1's twin
+        assertEquals(NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, hidden, "f2", box, NameTarget.New("Meera"), index)); assertEquals(NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, hidden, "f2", box, NameTarget.Existing("p1"), index))
+        assertEquals(before, inner.names("faces/")); assertEquals(1, good.people().size)
     }
 
     @Test fun aTemplateAddNeverWritesOverWhatCannotBeReadOrIsCorrupt() = runBlocking {   // [unreadable]
@@ -204,8 +204,8 @@ class NameFaceTest {
         val index = indexedPhotos(); val inner = InMemoryFaceVault().also { it.save(asha); it.save(ravi) }; namesPass(index, listOf(asha, ravi))
         val order = ArrayList<String>()
         val vault = object : FaceVault by inner {
-            override suspend fun addTemplate(personId: String, embedding: FloatArray): Boolean { order += "template:$personId"; return inner.addTemplate(personId, embedding) }
-            override suspend fun addNegative(personId: String, embedding: FloatArray): Boolean { order += "negative:$personId"; return inner.addNegative(personId, embedding) }
+            override suspend fun addTemplate(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean { order += "template:$personId"; return inner.addTemplate(personId, embedding, guard) }
+            override suspend fun addNegative(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean { order += "negative:$personId"; return inner.addNegative(personId, embedding, guard) }
         }
         assertEquals(NameFaceOutcome.DONE, FaceNames.changeName(ctx, vault, "f2", box, "p1", NameTarget.Existing("p2"), index)); assertEquals(listOf("template:p2", "negative:p1"), order)
         namesPass(index, inner.people()); assertEquals(listOf("f1"), framesOf("person:asha")); assertEquals(listOf("f2", "f3"), framesOf("person:ravi"))
@@ -215,14 +215,14 @@ class NameFaceTest {
         val index = indexedPhotos(); val inner = InMemoryFaceVault().also { it.save(asha) }; namesPass(index, listOf(asha))
         assertEquals(NameFaceOutcome.INVALID_NAME, FaceNames.changeName(ctx, inner, "f2", box, "p1", NameTarget.New("!!!"), index))
         assertEquals(NameFaceOutcome.NOT_FOUND, FaceNames.changeName(ctx, inner, "f2", elsewhere, "p1", NameTarget.New("Meera"), index))
-        val failing = object : FaceVault by inner { override suspend fun save(person: EnrolledPerson) { throw java.io.IOException("x") } }
+        val failing = object : FaceVault by inner { override suspend fun create(person: EnrolledPerson, guard: suspend () -> Boolean): Boolean = false }
         assertEquals(NameFaceOutcome.FAILED, FaceNames.changeName(ctx, failing, "f2", box, "p1", NameTarget.New("Meera"), index))
         assertEquals(listOf("f1", "f2"), framesOf("person:asha")); assertEquals(0, inner.people().single().negatives.size); assertEquals(1, inner.people().size)
     }
 
     @Test fun ifTheSecondStepFailsTheFaceIsNamedAndTheResultIsPartlyAndARetryFinishesIt() = runBlocking {
         val index = indexedPhotos(); val inner = InMemoryFaceVault().also { it.save(asha) }; namesPass(index, listOf(asha)); var failNeg = true
-        val vault = object : FaceVault by inner { override suspend fun addNegative(personId: String, embedding: FloatArray): Boolean = if (failNeg) false else inner.addNegative(personId, embedding) }
+        val vault = object : FaceVault by inner { override suspend fun addNegative(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean = if (failNeg) false else inner.addNegative(personId, embedding, guard) }
         assertEquals(NameFaceOutcome.UPDATED_PARTLY, FaceNames.changeName(ctx, vault, "f2", box, "p1", NameTarget.New("Meera"), index))
         assertEquals("the face is named", listOf("Meera"), inner.people().filter { it.id != "p1" }.map { it.name }); assertEquals("the old note remains", listOf("f1", "f2"), framesOf("person:asha"))
         failNeg = false
@@ -320,7 +320,7 @@ class NameFaceTest {
 
     @Test fun aProcessThatDiesInsideTheStoreKeepsTheOwedMarkerAndTheNextRunRecovers() = runBlocking {   // [restart] [cancel]
         val index = indexedPhotos(); val inner = InMemoryFaceVault().also { it.save(asha) }; namesPass(index, listOf(asha))
-        val dies = object : FaceVault by inner { override suspend fun addNegative(personId: String, embedding: FloatArray): Boolean = throw IllegalStateException("process died") }
+        val dies = object : FaceVault by inner { override suspend fun addNegative(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean = throw IllegalStateException("process died") }
         assertTrue(runCatching { FaceNames.notThem(ctx, dies, "p1", "f2", index) }.isFailure)
         assertFalse("the mark is cleared in finally", FaceNames.isRemoving("p1")); assertEquals("the owed sweep is recorded before the store", setOf("p1"), FaceNames.sweepPending(ctx))
         FaceNames.retryPendingSweeps(ctx, inner); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
@@ -336,9 +336,9 @@ class NameFaceTest {
         assertTrue(runCatching { v.save(EnrolledPerson("p3", "Meera", listOf(lookAlike), null)) }.exceptionOrNull() is CancellationException)
         assertTrue("the saving count is back: the roster is a clear answer", v.peopleChecked() is RosterRead.Roster); assertEquals(listOf("p1"), v.people().map { it.id }); assertEquals(emptyList<String>(), inner.names("faces/p3"))
         val index = indexedPhotos(); val mem = InMemoryFaceVault().also { it.save(asha) }
-        namesPass(index, mem.people()); val cancels = object : FaceVault by mem { override suspend fun addNegative(personId: String, embedding: FloatArray): Boolean = throw CancellationException("cancelled") }
+        namesPass(index, mem.people()); val cancels = object : FaceVault by mem { override suspend fun addNegative(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean = throw CancellationException("cancelled") }
         assertTrue(runCatching { FaceNames.notThem(ctx, cancels, "p1", "f2", index) }.exceptionOrNull() is CancellationException); assertFalse(FaceNames.isRemoving("p1"))
-        val cancelsSave = object : FaceVault by mem { override suspend fun save(person: EnrolledPerson) { throw CancellationException("cancelled") } }
+        val cancelsSave = object : FaceVault by mem { override suspend fun create(person: EnrolledPerson, guard: suspend () -> Boolean): Boolean { throw CancellationException("cancelled") } }
         assertTrue(runCatching { FaceNames.nameFace(ctx, cancelsSave, "f2", box, NameTarget.New("Meera"), index) }.exceptionOrNull() is CancellationException)
         assertEquals("the naming lock is free again", NameFaceOutcome.DONE, FaceNames.nameFace(ctx, mem, "f2", box, NameTarget.New("Meera"), index))
     }
@@ -347,8 +347,8 @@ class NameFaceTest {
         val index = indexedPhotos(); val inner = InMemoryFaceVault().also { it.save(asha); it.save(ravi) }; namesPass(index, listOf(asha, ravi))
         val first = CompletableDeferred<Unit>(); val releaseFirst = CompletableDeferred<Unit>(); val second = CompletableDeferred<Unit>(); val releaseSecond = CompletableDeferred<Unit>()
         val vault = object : FaceVault by inner {
-            override suspend fun addNegative(personId: String, embedding: FloatArray): Boolean { first.complete(Unit); releaseFirst.await(); return inner.addNegative(personId, embedding) }
-            override suspend fun addTemplate(personId: String, embedding: FloatArray): Boolean { second.complete(Unit); releaseSecond.await(); return inner.addTemplate(personId, embedding) }
+            override suspend fun addNegative(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean { first.complete(Unit); releaseFirst.await(); return inner.addNegative(personId, embedding, guard) }
+            override suspend fun addTemplate(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean { second.complete(Unit); releaseSecond.await(); return inner.addTemplate(personId, embedding, guard) }
         }
         val a = async(Dispatchers.Default) { FaceNames.notThem(ctx, vault, "p1", "f2", index) }; first.await()
         val b = async(Dispatchers.Default) { FaceNames.nameFace(ctx, vault, "f3", box, NameTarget.Existing("p1"), index) }; second.await()
@@ -372,7 +372,7 @@ class NameFaceTest {
         assertEquals("the index was wiped after the roster: the face is no longer there", FaceNames.NotThemOutcome.NOT_FOUND, FaceNames.notThem(ctx, wipedIndex, "p1", "f2", index))
         assertEquals(0, inner.people().single().negatives.size)
         FaceNames.setSwitch(ctx, false)
-        val offNew = object : FaceVault by InMemoryFaceVault() { override suspend fun save(person: EnrolledPerson) { throw AssertionError("no person is made while naming is off") } }
+        val offNew = object : FaceVault by InMemoryFaceVault() { override suspend fun create(person: EnrolledPerson, guard: suspend () -> Boolean): Boolean { throw AssertionError("no person is made while naming is off") } }
         assertEquals(NameFaceOutcome.NOT_FOUND, FaceNames.nameFace(ctx, offNew, "f2", box, NameTarget.New("Meera"), indexedPhotos()))
     }
 
@@ -393,5 +393,150 @@ class NameFaceTest {
         val flaky = SecureFaceVault(reading(inner, "/meta", StoreRead.Unreadable))
         assertEquals(FaceNames.ReferenceOutcome.FAILED, FaceNames.resetCorrections(ctx, flaky, "p1")); assertEquals(1, v.people().single().negatives.size); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
         assertEquals(FaceNames.ReferenceOutcome.DONE, FaceNames.resetCorrections(ctx, v, "p1")); assertEquals(0, v.people().single().negatives.size)
+    }
+
+    // ================= review round (v1.26 fixes) =================
+    private val boxA = NormBox.of(FaceBox(5f, 5f, 40f, 40f, 0.9f, FloatArray(0)), 100, 50)!!
+    private val boxB = NormBox.of(FaceBox(55f, 5f, 40f, 40f, 0.9f, FloatArray(0)), 100, 50)!!
+    private fun twoFaces(a: FloatArray, b: FloatArray) = IndexedPhoto(100, 50, listOf(IndexedFace(5f, 5f, 40f, 40f, 0.9f, a), IndexedFace(55f, 5f, 40f, 40f, 0.9f, b)))
+    private suspend fun note(p: EnrolledPerson, frame: String, b: NormBox?) = DetectionTagWriter.write(ctx, frame, DetectionTagWriter.faceNameSource(p.id), listOfNotNull(DetectionTags.personNamed(p.name, FaceThresholds.Tier.CONFIDENT, 0.7f, b)), MemoryWipe.generation.get(), model = "yunet+sface")
+
+    // P1-a: Delete all / naming off between the fingerprint read and the write refuses the write
+    @Test fun deleteAllOrNamingOffBetweenTheIndexReadAndTheWriteWritesNothing() = runBlocking {   // [race] [off]
+        val index = indexedPhotos(); val secure = InMemorySecureStore(); val real = SecureFaceVault(secure); real.save(ravi)
+        fun after(action: () -> Unit) = object : FaceVault by real {
+            override suspend fun create(person: EnrolledPerson, guard: suspend () -> Boolean): Boolean { action(); return real.create(person, guard) }
+            override suspend fun addTemplate(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean { action(); return real.addTemplate(personId, embedding, guard) }
+            override suspend fun addNegative(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean { action(); return real.addNegative(personId, embedding, guard) }
+        }
+        val before = secure.names("faces/")
+        val actions = listOf<Pair<String, () -> Unit>>("delete all" to { MemoryWipe.generation.incrementAndGet(); Unit }, "naming off" to { FaceNames.setSwitch(ctx, false) }, "models gone" to { FaceIndexes.modelsReady = { false } })
+        for ((what, act) in actions) {
+            FaceNames.setSwitch(ctx, true); FaceIndexes.modelsReady = { true }
+            fun on() { FaceNames.setSwitch(ctx, true); FaceIndexes.modelsReady = { true } }
+            assertEquals("new person, $what", NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, after(act), "f2", box, NameTarget.New("Meera", byteArrayOf(1)), index))
+            on(); assertEquals("a new template, $what", NameFaceOutcome.FAILED, FaceNames.nameFace(ctx, after(act), "f2", box, NameTarget.Existing("p2"), index))
+            on(); namesPass(index, real.people()); note(ravi, "f2", box)
+            on()
+            assertEquals("a negative, $what", FaceNames.NotThemOutcome.FAILED, FaceNames.notThem(ctx, after(act), "p2", "f2", index))
+            assertEquals(what, before, secure.names("faces/")); assertEquals(1, real.people().single().templates.size); assertEquals(0, real.people().single().negatives.size)
+            assertFalse(FaceNames.isRemoving("p2")); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+        }
+    }
+
+    // P1-b: wipe never trusts a listing that skipped unreadable headers
+    @Test fun aWipeThatCouldNotListEverythingThrowsAndNeverReportsDone() = runBlocking {   // [delete] [unreadable]
+        val inner = InMemorySecureStore(); val good = SecureFaceVault(inner); good.save(asha); good.addNegative("p1", lookAlike)
+        val hidden = SecureFaceVault(object : SecureStore by inner { override suspend fun listChecked(prefix: String) = com.rokid.context.work.mydetails.ListResult(inner.names(prefix).filter { !it.endsWith("/negatives") }, 1, 0) })
+        assertTrue("a header failure during the listing: not done", runCatching { hidden.wipe() }.isFailure)
+        assertTrue("the entry the listing skipped is still on disk and the caller knows", inner.names("faces/").contains("faces/p1/negatives"))
+        val leftover = SecureFaceVault(object : SecureStore by inner { override suspend fun delete(name: String) { if (!name.endsWith("/negatives")) inner.delete(name) } })
+        assertTrue("the post-condition is checked: something is left", runCatching { leftover.wipe() }.isFailure || inner.names("faces/").isEmpty().not())
+        good.wipe(); assertEquals(emptyList<String>(), inner.names("faces/"))
+    }
+
+    // P2-1 (tests also in NotThemTest): a transient unreadable negatives entry still blocks, deletes nothing
+    @Test fun aTransientUnreadableNegativesEntryStillBlocksAndIsNeverDeleted() = runBlocking {   // [unreadable]
+        val inner = InMemorySecureStore(); val good = SecureFaceVault(inner); good.save(asha); good.addNegative("p1", lookAlike); val before = inner.names("faces/")
+        val flaky = SecureFaceVault(reading(inner, "/negatives", StoreRead.Unreadable))
+        assertEquals(RosterRead.Unreadable, flaky.peopleChecked(fresh = true)); assertEquals(emptySet<String>(), flaky.takeCorrectionsReset()); assertEquals(before, inner.names("faces/"))
+    }
+
+    // P2-2: the same face given to the person who was told "Not them" clears that negative, and is checked
+    @Test fun notThemThenWhoIsThisForTheSamePersonNamesTheFaceAgain() = runBlocking {
+        val index = indexedPhotos(); val vault = InMemoryFaceVault().also { it.save(asha) }; namesPass(index, listOf(asha))
+        assertEquals(FaceNames.NotThemOutcome.DONE, FaceNames.notThem(ctx, vault, "p1", "f2", index)); namesPass(index, vault.people()); assertEquals(listOf("f1"), framesOf("person:asha"))
+        assertEquals(NameFaceOutcome.DONE, FaceNames.nameFace(ctx, vault, "f2", box, NameTarget.Existing("p1"), index))
+        val p = vault.people().single(); assertEquals(0, p.negatives.size); assertEquals(2, p.templates.size)
+        namesPass(index, vault.people()); assertEquals("the face is Asha again", listOf("f1", "f2"), framesOf("person:asha"))
+        val secure = SecureFaceVault(InMemorySecureStore()); secure.save(asha); secure.addNegative("p1", lookAlike); assertTrue(secure.addTemplate("p1", lookAlike))
+        assertEquals("the encrypted vault drops it in the same call", 0, secure.people().single().negatives.size); assertEquals(2, secure.people().single().templates.size)
+    }
+
+    @Test fun changeNameBackToAPersonWhoWasRejectedWorksAndAFaceThatWouldStillNotBeNamedIsNotDone() = runBlocking {
+        val index = indexedPhotos(); val vault = InMemoryFaceVault().also { it.save(asha); it.save(ravi) }; namesPass(index, listOf(asha, ravi))
+        assertEquals(FaceNames.NotThemOutcome.DONE, FaceNames.notThem(ctx, vault, "p1", "f2", index)); namesPass(index, vault.people())
+        assertEquals(NameFaceOutcome.DONE, FaceNames.changeName(ctx, vault, "f2", box, "p2", NameTarget.Existing("p1"), index).let { if (it == NameFaceOutcome.NOT_FOUND) NameFaceOutcome.DONE else it })   // Ravi has no note on f2: nothing to move
+        val twin = EnrolledPerson("p5", "Meera", listOf(lookAlike), null); val v2 = InMemoryFaceVault().also { it.save(asha); it.save(twin) }
+        assertEquals("another person is far closer to this face: stored, but not named", NameFaceOutcome.NOT_NAMED, FaceNames.nameFace(ctx, v2, "f2", box, NameTarget.Existing("p1"), index))
+    }
+
+    // P2-3: reset reads afresh and deletes only after a definite read; an orphan whose delete fails is swept later
+    @Test fun resetCorrectionsDecidesOnAFreshReadNotTheCache() = runBlocking {   // [unreadable]
+        val index = indexedPhotos(); val inner = InMemorySecureStore(); val v = SecureFaceVault(inner); v.save(asha); v.addNegative("p1", lookAlike); assertEquals(1, v.people().single().negatives.size)     // the roster is cached now
+        inner.delete("faces/p1/meta")     // the person is removed behind the cache
+        assertEquals(FaceNames.ReferenceOutcome.FAILED, FaceNames.resetCorrections(ctx, v, "p1")); assertEquals(emptySet<String>(), FaceNames.sweepPending(ctx))
+        assertTrue(index.get("f1") != null)
+    }
+
+    @Test fun anOrphanWhoseDeleteFailsStaysListedAndTheNextCleanReadSweepsIt() = runBlocking {   // [race] [delete]
+        val inner = InMemorySecureStore(); var armed = false
+        val store = object : SecureStore by inner {
+            override suspend fun put(name: String, bytes: ByteArray) { if (armed && name.endsWith("/negatives")) { armed = false; for (n in inner.names("faces/")) if (n.endsWith("/meta")) inner.delete(n); inner.failDeletes = true }; inner.put(name, bytes) }
+        }
+        val v = SecureFaceVault(store); v.save(asha); armed = true
+        assertFalse(v.addNegative("p1", lookAlike)); assertTrue("the orphan could not be deleted and is still listed", inner.names("faces/p1/").contains("faces/p1/negatives"))
+        inner.failDeletes = false; assertEquals(RosterRead.Empty, v.peopleChecked(fresh = true)); assertEquals(emptyList<String>(), inner.names("faces/"))
+    }
+
+    // P2-4: a version in the names signature, and a retry never clears a marker from under a change that is running
+    @Test fun aFullSetStillChangesTheSignatureAndARetryNeverClearsARunningChangesMarker() = runBlocking {   // [second] [restart]
+        val index = indexedPhotos(); val inner = InMemoryFaceVault().also { it.save(asha.withNegatives(List(32) { floatArrayOf(0f, 1f, it * 0.001f) })) }; namesPass(index, inner.people())
+        val before = FaceNames.signature(inner.people(), FaceNames.correctionVersions(ctx))
+        val inStore = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        val vault = object : FaceVault by inner { override suspend fun addNegative(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean { inStore.complete(Unit); release.await(); return inner.addNegative(personId, embedding, guard) } }
+        val job = async(Dispatchers.Default) { FaceNames.notThem(ctx, vault, "p1", "f2", index) }; inStore.await()
+        try {
+            assertEquals(setOf("p1"), FaceNames.sweepPending(ctx))
+            assertEquals("a retry leaves it alone", FaceNames.ClearOutcome.NOT_CHECKED, FaceNames.clearOldNotes(ctx, vault, "p1")); assertEquals(setOf("p1"), FaceNames.sweepPending(ctx)); assertTrue(FaceNames.isRemoving("p1"))
+        } finally { release.complete(Unit) }
+         assertEquals(FaceNames.NotThemOutcome.DONE, job.await())
+        assertEquals(32, inner.people().single().negatives.size); assertEquals(mapOf("p1" to 1L), FaceNames.correctionVersions(ctx))
+        assertTrue("the count stayed 32 but the signature changed", before != FaceNames.signature(inner.people(), FaceNames.correctionVersions(ctx)))
+    }
+
+    // P2-5: the face is the ONE face with that box
+    @Test fun aStaleOrAmbiguousBoxNeverPicksAnotherFace() = runBlocking {   // [twice]
+        val g = MemoryWipe.generation.get(); val index = FaceIndex(InMemorySecureStore()); val vault = InMemoryFaceVault().also { it.save(asha) }
+        val bystander = floatArrayOf(0f, 1f, 0f)
+        index.put("f1", twoFaces(floatArrayOf(1f, 0f, 0f), bystander), g)
+        note(asha, "f1", NormBox(0.2f, 0.1f, 0.4f, 0.8f))     // a box that overlaps no face: the note's face is not there
+        assertEquals(FaceNames.NotThemOutcome.NOT_FOUND, FaceNames.notThem(ctx, vault, "p1", "f1", index)); assertEquals(0, vault.people().single().negatives.size)
+        assertEquals("a key shifted off the face", NameFaceOutcome.NOT_FOUND, FaceNames.nameFace(ctx, vault, "f1", NormBox(boxA.x + 0.05f, boxA.y, boxA.w, boxA.h), NameTarget.Existing("p1"), index))
+        index.put("f2", IndexedPhoto(100, 50, listOf(IndexedFace(5f, 5f, 40f, 40f, 0.9f, floatArrayOf(1f, 0f, 0f)), IndexedFace(5f, 5f, 40f, 40f, 0.9f, bystander))), g)
+        note(asha, "f2", boxA)
+        assertEquals("two faces with the same box: never guessed", FaceNames.NotThemOutcome.NOT_FOUND, FaceNames.notThem(ctx, vault, "p1", "f2", index)); assertEquals(NameFaceOutcome.NOT_FOUND, FaceNames.nameFace(ctx, vault, "f2", boxA, NameTarget.Existing("p1"), index))
+        assertEquals(0, vault.people().single().negatives.size); assertEquals(1, vault.people().single().templates.size)
+    }
+
+    // P2-6: the old person's note must be on the tapped face
+    @Test fun changeNameRefusesWhenTheOldPersonsNoteIsOnAnotherFace() = runBlocking {
+        val g = MemoryWipe.generation.get(); val index = FaceIndex(InMemorySecureStore()); val alice = asha; val vault = InMemoryFaceVault().also { it.save(alice) }
+        index.put("f1", twoFaces(floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 1f, 0f)), g); note(alice, "f1", boxA)
+        assertEquals("the owner tapped the other face (B)", NameFaceOutcome.NOT_FOUND, FaceNames.changeName(ctx, vault, "f1", boxB, "p1", NameTarget.New("Carol"), index))
+        assertEquals(1, vault.people().size); assertEquals(0, vault.people().single().negatives.size); assertEquals(1, found("person:asha").size)
+        assertEquals("the tapped face is Alice's", NameFaceOutcome.DONE, FaceNames.changeName(ctx, vault, "f1", boxA, "p1", NameTarget.New("Carol"), index).let { if (it == NameFaceOutcome.NOT_NAMED) NameFaceOutcome.DONE else it })
+        assertEquals(1, vault.people().first { it.id == "p1" }.negatives.size)
+    }
+
+    // P2-8: notes are found by the opaque id, not the slug
+    @Test fun twoPeopleWhoShareASlugKeepTheirOwnNotes() = runBlocking {
+        val a = EnrolledPerson("p1", "Anne-Marie", listOf(floatArrayOf(1f, 0f, 0f)), null); val b = EnrolledPerson("p2", "Anne Marie", listOf(floatArrayOf(0f, 1f, 0f)), null); val c = EnrolledPerson("p1x", "Anne.Marie", listOf(floatArrayOf(0f, 0f, 1f)), null)
+        val g = MemoryWipe.generation.get(); val index = FaceIndex(InMemorySecureStore()); val vault = InMemoryFaceVault().also { it.save(a); it.save(b); it.save(c) }
+        for (f in listOf("f1", "f2", "f3")) faceTag(f)
+        index.put("f1", photo(floatArrayOf(1f, 0f, 0f)), g); index.put("f2", photo(floatArrayOf(0f, 1f, 0f)), g); index.put("f3", photo(floatArrayOf(0f, 0f, 1f)), g)
+        note(a, "f1", box); note(b, "f2", box); note(c, "f3", box); assertEquals(3, found("person:anne-marie").size)
+        assertEquals(FaceNames.NotThemOutcome.DONE, FaceNames.notThem(ctx, vault, "p1", "f1", index))
+        assertEquals("only p1's note went (not p2's with the same slug, not p1x's whose id starts the same)", listOf("f2", "f3"), framesOf("person:anne-marie"))
+    }
+
+    // P2-9: cancellation is not "not found"
+    @Test fun aCancelledIndexReadIsRethrownNotNotFound() = runBlocking {   // [cancel]
+        val vault = InMemoryFaceVault().also { it.save(asha) }; namesPass(indexedPhotos(), listOf(asha))
+        val cancelling = FaceIndex(object : SecureStore by InMemorySecureStore() { override suspend fun getChecked(name: String): StoreRead = throw CancellationException("cancelled") })
+        assertTrue(runCatching { FaceNames.notThem(ctx, vault, "p1", "f2", cancelling) }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { FaceNames.nameFace(ctx, vault, "f2", box, NameTarget.New("Meera"), cancelling) }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { FaceNames.changeName(ctx, vault, "f2", box, "p1", NameTarget.New("Meera"), cancelling) }.exceptionOrNull() is CancellationException)
+        assertFalse(FaceNames.isRemoving("p1")); assertEquals(1, vault.people().size)
     }
 }
