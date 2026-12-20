@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import com.rokid.context.core.ui.components.BoxTapKind
 import com.rokid.context.work.frames.detect.FaceBoxesRead
 import com.rokid.context.work.frames.detect.FaceGeometry
+import kotlinx.coroutines.launch
 import org.junit.Test
 
 class MomentBoxesTest {
@@ -67,5 +68,20 @@ class MomentBoxesTest {
         assertEquals(BoxTapKind.NAMED, n.kind); assertEquals("asha", n.personId); assertEquals("m1", n.noteId); assertEquals("f1:0.100,0.100,0.300,0.300", n.faceKey)
         val u = MomentBoxes.merge("f1", emptyList(), FaceBoxesRead.Faces(listOf(geo(0.6f, 0.5f, 0.2f, 0.2f)))).single().tap!!
         assertEquals(BoxTapKind.UNNAMED, u.kind); assertNull(u.personId); assertNull(u.noteId); assertEquals("f1:0.600,0.500,0.200,0.200", u.faceKey)
+    }
+
+    // F3: the viewer re-reads on an index change with no notes change
+    @Test fun theLiveBoxesGoWhenTheIndexChangesWithoutAnyNoteChange() = kotlinx.coroutines.runBlocking {
+        val version = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        val read = java.util.concurrent.atomic.AtomicReference<FaceBoxesRead>(FaceBoxesRead.Faces(listOf(geo(0.6f, 0.5f, 0.2f, 0.2f))))
+        val seen = java.util.concurrent.CopyOnWriteArrayList<List<com.rokid.context.core.ui.components.LabelledBox>>()
+        val job = kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            MomentBoxes.live("f1", kotlinx.coroutines.flow.flowOf(Unit), version, { emptyList() }, { read.get() }, debounceMs = 20).collect { seen += it }
+        }
+        suspend fun until(n: Int) { kotlinx.coroutines.withTimeout(5_000) { while (seen.size < n) kotlinx.coroutines.delay(10) } }
+        until(1); assertEquals(1, seen.last().size)
+        read.set(FaceBoxesRead.Unavailable); version.value += 1     // the Forget listener removed the entry
+        until(2); assertTrue(seen.last().isEmpty())
+        job.cancel()
     }
 }

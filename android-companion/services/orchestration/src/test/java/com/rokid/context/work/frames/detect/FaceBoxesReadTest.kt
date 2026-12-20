@@ -113,4 +113,56 @@ class FaceBoxesReadTest {
         val r = i.boxes("deg") as FaceBoxesRead.Faces     // zero-width and fully-outside boxes are dropped, the one hanging over the corner is clamped
         assertEquals(1, r.faces.size); assertEquals(0f, r.faces[0].x, 0f); assertTrue(r.faces[0].w <= 1f && r.faces[0].h <= 1f)
     }
+
+    // F1: the same clipping as the stored name boxes, on every side
+    @Test fun edgeFacesGetExactlyTheBoxTheNameNoteGetsOnAllFourSidesAndAFullyOutsideFaceIsDropped() = runBlocking {
+        val faces = listOf(
+            IndexedFace(-6f, 20f, 10f, 10f, 0.9f, floatArrayOf(1f)),     // left edge: [0, 4] of 100
+            IndexedFace(96f, 20f, 10f, 10f, 0.9f, floatArrayOf(1f)),     // right edge
+            IndexedFace(30f, -6f, 10f, 10f, 0.9f, floatArrayOf(1f)),     // top edge
+            IndexedFace(30f, 96f, 10f, 10f, 0.9f, floatArrayOf(1f)),     // bottom edge
+            IndexedFace(300f, 300f, 10f, 10f, 0.9f, floatArrayOf(1f)),   // fully outside
+        )
+        val i = index(); i.put("e", IndexedPhoto(100, 100, faces), 0)
+        val r = (i.boxes("e") as FaceBoxesRead.Faces).faces
+        assertEquals(4, r.size)
+        for ((g, f) in r.zip(faces)) {
+            val n = com.rokid.context.ai.detect.NormBox.of(com.rokid.context.ai.detect.FaceBox(f.x, f.y, f.w, f.h, f.score, FloatArray(0)), 100, 100)!!
+            assertEquals(n.x, g.x, 0f); assertEquals(n.y, g.y, 0f); assertEquals(n.w, g.w, 0f); assertEquals(n.h, g.h, 0f)
+        }
+        assertEquals(0.04f, r[0].w, 1e-5f)
+    }
+
+    // F3: the change signal
+    @Test fun theVersionMovesOnPutFlushRemoveAndWipe() = runBlocking {
+        val i = index(); var v = i.version.value
+        fun moved(what: String) { assertTrue(what, i.version.value > v); v = i.version.value }
+        i.put("f1", photo, 0); moved("put"); i.flush(); moved("flush"); i.remove(listOf("f1")); moved("remove"); i.wipe(); moved("wipe")
+    }
+
+    // F4: a marker read that fails transiently keeps the start check incomplete
+    @Test fun aTransientlyUnreadableWipeMarkerKeepsEverythingRefusedUntilItCanBeReadAndAPresentMarkerThenWins() = runBlocking {
+        val inner = InMemorySecureStore(); index(inner).apply { put("f1", photo, 0); flush() }
+        inner.put("faceindex/wipeowed", byteArrayOf(1))
+        var broken = true; var t = 0L
+        val store = object : SecureStore by inner { override suspend fun getChecked(name: String): StoreRead = if (broken && name == "faceindex/wipeowed") StoreRead.Unreadable else inner.getChecked(name) }
+        val i = FaceIndex(store, clock = { t })
+        assertTrue(i.boxes("f1") === FaceBoxesRead.Unavailable); assertEquals(null, i.get("f1")); assertEquals(false, i.put("f2", photo, 0)); i.flush()
+        assertTrue("nothing was wiped or written", inner.names(FaceIndex.PREFIX).any { it.matches(Regex("faceindex/\\d+")) })
+        broken = false
+        assertTrue("inside the backoff it is still refused", i.boxes("f1") === FaceBoxesRead.Unavailable)
+        t += 2_000
+        assertTrue("the marker is there: a wipe is owed, so still nothing is served", i.boxes("f1") === FaceBoxesRead.Unavailable)
+        assertTrue(i.wipeOwed())
+    }
+
+    @Test fun aTransientMarkerFailureThatRecoversWithNoMarkerServesFaces() = runBlocking {
+        val inner = InMemorySecureStore(); index(inner).apply { put("f1", photo, 0); flush() }
+        var broken = true; var t = 0L
+        val store = object : SecureStore by inner { override suspend fun getChecked(name: String): StoreRead = if (broken && name == "faceindex/wipeowed") StoreRead.Unreadable else inner.getChecked(name) }
+        val i = FaceIndex(store, clock = { t })
+        assertTrue(i.boxes("f1") === FaceBoxesRead.Unavailable)
+        broken = false; t += 2_000
+        assertTrue(i.boxes("f1") is FaceBoxesRead.Faces)
+    }
 }

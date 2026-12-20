@@ -229,6 +229,16 @@ class FaceIndexPassTest {
         assertEquals("the small face is not indexed", 1, e.faces.size); assertEquals(80, e.imgW)
     }
 
+    @Test fun aBucketThatAuthenticatesButDoesNotDecodeReadsAsEmptyAndTheNamesPassIndexesItsPhotosAgain() = runBlocking {
+        faceTag("f2"); val store = InMemorySecureStore(); val first = FaceIndex(store)
+        first.put("f2", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()); first.flush()
+        val bucket = store.names(FaceIndex.PREFIX).single { it.matches(Regex("faceindex/\\d+")) }
+        store.put(bucket, byteArrayOf(9, 9, 9))     // authentic to the store, garbage to the decoder
+        val index = FaceIndex(store, wipeFlagLoad = { false }); assertNull(index.get("f2")); assertFalse(index.wipeOwed())
+        namesRunner(index, listOf(asha), Cur(), mutableListOf(), { listOf(ashaFace) }).runOnce()
+        assertNotNull("re-indexed", index.get("f2")); assertFalse("no flag was set by it", index.wipeOwed())
+    }
+
     @Test fun thePeopleAreNotPartOfTheMainSignatureButDriveTheNamesSignature() {
         val a = ScanState(true, true, true, emptyList(), 7); val b = ScanState(true, true, true, listOf(asha), 7); val c = ScanState(true, true, true, listOf(asha, ravi), 7)
         assertEquals(a.signature, b.signature); assertEquals(b.signature, c.signature)
@@ -296,9 +306,9 @@ class FaceIndexPassTest {
     @Test fun anUnreadableBlobIsNotCachedAsEmptyAndIsNeverOverwritten() = runBlocking {
         val inner = InMemorySecureStore(); val first = FaceIndex(inner)
         first.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()); first.put("f2", photo(floatArrayOf(0f, 1f)), MemoryWipe.generation.get()); first.flush()
-        val flaky = Flaky(inner); val i = FaceIndex(flaky)
+        val flaky = Flaky(inner); var t = 0L; val i = FaceIndex(flaky, clock = { t })
         assertFalse("its bucket cannot be read, so nothing is written to it", i.put("f1", photo(floatArrayOf(1f, 1f)), MemoryWipe.generation.get())); assertNull(i.get("f1")); i.flush()
-        flaky.unreadable = false
+        flaky.unreadable = false; t += 2_000     // past the start check's retry backoff
         assertNotNull("a later read finds the original", i.get("f1")); assertNotNull(i.get("f2"))
         assertEquals(listOf("f1", "f2"), FaceIndex(inner).ids().sorted())
     }

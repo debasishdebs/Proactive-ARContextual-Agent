@@ -78,6 +78,7 @@ private fun PhotoWithPeople(
     var ring by remember(path) { mutableStateOf<String?>(null) }
     val tapped: (BoxTap) -> Unit = { ring = it.faceKey; onBoxTap?.invoke(it) }
     val strip = photo?.takeIf { showBoxes && PeopleStrip.faces(boxes).isNotEmpty() }
+    HideFromRecentsWhile(showBoxes && PeopleStrip.faces(boxes).isNotEmpty(), dialog = overlayStrip)     // faces on screen stay out of the Recents snapshot
     if (overlayStrip) Box(Modifier.fillMaxSize()) {
         ZoomableFrame(path, modifier, boxes, showBoxes, onShowBoxes, onFullScreen, onClose, rounded, tapped, ring) { photo = it }
         if (strip != null) PeopleStripRow(strip, boxes, tapped, ring, Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 12.dp, vertical = 8.dp))

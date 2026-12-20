@@ -3,12 +3,15 @@ package com.rokid.context.work.frames.detect
 import android.content.Context
 import com.rokid.context.ai.detect.FaceBox
 import com.rokid.context.ai.detect.FaceResult
+import com.rokid.context.ai.detect.NormBox
 import com.rokid.context.memory.forget.ForgetListener
 import com.rokid.context.work.mydetails.KeystoreSecureStore
 import com.rokid.context.work.mydetails.SecureStore
 import com.rokid.context.work.mydetails.RosterRead
 import com.rokid.context.work.mydetails.StoreRead
 import com.rokid.context.work.mydetails.roster
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayInputStream
@@ -41,7 +44,7 @@ enum class NamingState { ON, OFF, UNKNOWN }
 /**
  * The face fingerprint index (v1.20): for every photo with a face, its faces' boxes and SFace embeddings, so a new person is matched against stored fingerprints without opening a photo or running a model. Kept in the
  * Keystore-encrypted [SecureStore] (the phone database is not encrypted), in [BUCKETS] large blobs `faceindex/<n>` (a photo lives in the bucket of its id's hash): each blob is decrypted at most once per process and
- * rewritten by [flush], never once per photo. A blob that FAILS AUTHENTICATION (or is malformed) reads as empty and its photos are indexed again; a blob that merely could not be read (a Keystore or disk error) is NOT cached
+ * rewritten by [flush], never once per photo. A blob that FAILS AUTHENTICATION (or is malformed, or authenticates but its payload does not decode) reads as empty and its photos are indexed again (the index is derived data: the names pass re-indexes every photo that has a face tag but no entry; no flag or marker is cleared by this); a blob that merely could not be read (a Keystore or disk error) is NOT cached
  * as empty and is never overwritten: its photos are neither read nor written until it can be read. Nothing here throws to a caller. A Forget that cannot rewrite its blob leaves a persistent pending-delete entry
  * (`faceindex/pending`) that is retried at every [flush] and refuses the photo meanwhile. The `my_details` folder is excluded from backup and device transfer (BackupRulesTest); Forget of a photo and Delete all come through
  * [listener]; the policy that the index exists only while naming is in force is kept by the callers. Nothing is logged.
@@ -58,6 +61,7 @@ class FaceIndex(
     private val wipeFlagLoad: () -> Boolean = { false },
     /** True when the flag was durably stored. */
     private val wipeFlagSave: (Boolean) -> Boolean = { true },
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Mutex()
     private val loaded = HashMap<Int, MutableMap<String, IndexedPhoto>>()
@@ -67,6 +71,11 @@ class FaceIndex(
     /** True from the start of a wipe until it is confirmed complete: nothing is read or stored meanwhile (a surviving bucket must never be served again), and every flush retries the wipe. */
     @Volatile private var wipeUnfinished = wipeFlagLoad()
     private var startChecked = false
+    private var startFailedAt: Long? = null
+    private val _version = MutableStateFlow(0L)
+    /** Bumped whenever what [boxes] would answer may have changed (a photo put, a Forget, a wipe, a flush): the viewer re-reads on it, so a Forget makes its boxes go without a notes change. In-process only; carries no data. */
+    val version: StateFlow<Long> = _version
+    private fun changed() { _version.value += 1 }
 
     /**
      * Stored in two places (the prefs, and an entry in the encrypted store itself), so that one failing does not lose it; kept in memory regardless. At the first use the disk is also asked: buckets on disk while naming is
@@ -78,21 +87,31 @@ class FaceIndex(
         try { if (on) store.put(WIPE_OWED, byteArrayOf(1)) else store.delete(WIPE_OWED) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }     // either copy is enough; both failing leaves the in-memory flag
     }
 
-    private suspend fun checkStart() {
-        if (startChecked) return
-        val owedOnDisk = try { store.getChecked(WIPE_OWED) is StoreRead.Data } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+    /**
+     * True once the start check is complete. A marker that cannot be read just now (a transient Keystore or disk error) leaves the check INCOMPLETE: nothing is served or stored (callers refuse) and it is retried on a later
+     * call, at most once per [START_RETRY_MS]; only a definite "no marker" completes it. A marker that exists but is corrupt still says a wipe is owed.
+     */
+    private suspend fun checkStart(): Boolean {
+        if (startChecked) return true
+        val t = clock()
+        if (startFailedAt != null && t - startFailedAt!! < START_RETRY_MS) return false
+        val marker = try { store.getChecked(WIPE_OWED) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { StoreRead.Unreadable }
+        if (marker === StoreRead.Unreadable) { startFailedAt = t; return false }
+        startFailedAt = null
+        val owedOnDisk = marker !== StoreRead.Absent
         if (owedOnDisk) { wipeUnfinished = true; runCatching { wipeFlagSave(true) } }     // found on disk: the prefs flag the People screen reads is written again
         else if (!wipeUnfinished && naming() == NamingState.OFF) {
             val left = try { store.names(PREFIX).any { it != PENDING && it != WIPE_OWED } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
             if (left) { wipeUnfinished = true; runCatching { wipeFlagSave(true) } }
         }
         startChecked = true
+        return true
     }
     /** Whether a wipe is still owed (fingerprints may remain on disk). */
     fun wipeOwed(): Boolean = wipeUnfinished
 
     /** [wipeOwed] after the disk was consulted (the stored flag, or buckets left while naming is off): what a screen must read. */
-    suspend fun wipeOwedChecked(): Boolean = lock.withLock { checkStart(); wipeUnfinished }
+    suspend fun wipeOwedChecked(): Boolean = lock.withLock { if (!checkStart()) true else wipeUnfinished }     // not knowing counts as owed
 
     private fun bucket(frameId: String) = (frameId.hashCode() and 0x7fffffff) % BUCKETS
 
@@ -121,38 +140,34 @@ class FaceIndex(
         try { if (pending.isEmpty()) store.delete(PENDING) else store.put(PENDING, pending.joinToString("\n").toByteArray(Charsets.UTF_8)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
     }
 
-    suspend fun get(frameId: String): IndexedPhoto? = lock.withLock { checkStart(); if (wipeUnfinished) return@withLock null; ensurePending(); if (frameId in pending) null else load(bucket(frameId))?.get(frameId) }
+    suspend fun get(frameId: String): IndexedPhoto? = lock.withLock { if (!checkStart()) return@withLock null; if (wipeUnfinished) return@withLock null; ensurePending(); if (frameId in pending) null else load(bucket(frameId))?.get(frameId) }
 
     /**
      * The boxes of one photo for the viewer, geometry only (never a fingerprint). Read-only: nothing is stored, repaired or wiped here, and a bucket is decrypted at most once per process like [get]. Unavailable (never "no faces")
      * whenever the index cannot be trusted right now: naming not definitely in force, a wipe owed, the pending-Forget list or the bucket unreadable, or the photo pending Forget. The naming check comes after the index lock, as in [put].
      */
     suspend fun boxes(frameId: String): FaceBoxesRead = lock.withLock {
-        checkStart(); if (wipeUnfinished) return@withLock FaceBoxesRead.Unavailable
+        if (!checkStart() || wipeUnfinished) return@withLock FaceBoxesRead.Unavailable
         ensurePending(); if (!pendingLoaded || frameId in pending) return@withLock FaceBoxesRead.Unavailable
         if (naming() != NamingState.ON) return@withLock FaceBoxesRead.Unavailable
         val photo = (load(bucket(frameId)) ?: return@withLock FaceBoxesRead.Unavailable)[frameId] ?: return@withLock FaceBoxesRead.None
-        if (photo.imgW <= 0 || photo.imgH <= 0) return@withLock FaceBoxesRead.None     // a photo without a size has no boxes to place
-        val faces = photo.faces.mapNotNull { f ->
-            val x = (f.x / photo.imgW).coerceIn(0f, 1f); val y = (f.y / photo.imgH).coerceIn(0f, 1f)
-            val w = (f.w / photo.imgW).coerceAtMost(1f - x); val h = (f.h / photo.imgH).coerceAtMost(1f - y)
-            if (x.isFinite() && y.isFinite() && w.isFinite() && h.isFinite() && w > 0f && h > 0f) FaceGeometry(x, y, w, h, f.score) else null
-        }.take(MAX_BOX_FACES)
+        // both corners are clipped to the photo, exactly as the stored name boxes are (NormBox.of), so a face at the edge has the same box in both and the viewer's dedupe matches them
+        val faces = photo.faces.mapNotNull { f -> NormBox.of(FaceBox(f.x, f.y, f.w, f.h, f.score, FloatArray(0)), photo.imgW, photo.imgH)?.let { FaceGeometry(it.x, it.y, it.w, it.h, f.score) } }.take(MAX_BOX_FACES)
         if (faces.isEmpty()) FaceBoxesRead.None else FaceBoxesRead.Faces(faces)
     }
 
     /** Keeps [photo] for [frameId] in memory until [flush]. Refused (false) when the fence says the photo was forgotten, gone or Delete all ran since [generation] was captured, when a Forget of it is still pending, when its bucket cannot be read, or when there is nothing usable to keep. */
     suspend fun put(frameId: String, photo: IndexedPhoto, generation: Long): Boolean = lock.withLock {
-        checkStart(); if (wipeUnfinished) return@withLock false
+        if (!checkStart() || wipeUnfinished) return@withLock false
         ensurePending()
         if (!pendingLoaded || frameId in pending || photo.faces.isEmpty() || photo.faces.size > MAX_FACES || photo.faces.any { it.embedding.isEmpty() || it.embedding.size > MAX_DIM } || naming() != NamingState.ON || !fence(frameId, generation)) return@withLock false
         val n = bucket(frameId); val b = load(n) ?: return@withLock false
-        b[frameId] = photo; dirty += n; marker(true); true
+        b[frameId] = photo; dirty += n; marker(true); changed(); true
     }
 
     /** Writes the buckets that changed (and retries any Forget that could not be applied). A bucket that cannot be stored stays dirty and is tried again next time. */
     suspend fun flush() = lock.withLock {
-        checkStart()
+        if (!checkStart()) return@withLock     // the marker cannot be read yet: nothing is written or wiped, a later flush retries
         if (wipeUnfinished) { wipeLocked(); return@withLock }     // a wipe that did not finish is retried before anything else
         when (naming()) {
             NamingState.OFF -> { wipeLocked(); return@withLock }     // naming went out of force since the puts: nothing is written, whatever is stored goes
@@ -160,6 +175,7 @@ class FaceIndex(
             NamingState.ON -> {}
         }
         ensurePending(); if (pending.isNotEmpty()) applyPending() else writeDirty()
+        changed()
     }
 
     private suspend fun writeDirty() {
@@ -180,7 +196,7 @@ class FaceIndex(
 
     /** A Forget: the photos are refused and marked pending at once (persistently), then removed from their buckets. When a bucket cannot be rewritten the marker stays and [flush] retries it (also after a restart). */
     suspend fun remove(frameIds: Collection<String>) = lock.withLock {
-        ensurePending(); pending += frameIds; persistPending(); applyPending()
+        ensurePending(); pending += frameIds; persistPending(); changed(); applyPending(); changed()
     }
 
     /** Every indexed photo id (loads all buckets once; a bucket that cannot be read is skipped). */
@@ -193,7 +209,7 @@ class FaceIndex(
     }
 
     /** Delete all, or naming no longer in force: the memory copy and every stored bucket (the names are deleted directly, so a failing Keystore cannot leave one listed-but-unseen). */
-    suspend fun wipe() = lock.withLock { wipeLocked() }
+    suspend fun wipe() = lock.withLock { try { wipeLocked() } finally { changed() } }
 
     /**
      * Deletes every stored bucket, each on its own (one failing file stops nothing); the pending-Forget list goes LAST and only when every bucket is confirmed gone (it is the only record of photos whose fingerprints must not be served).
@@ -269,6 +285,7 @@ class FaceIndex(
         private const val PENDING = "faceindex/pending"
         private const val WIPE_OWED = "faceindex/wipeowed"
         const val BUCKETS = 64
+        private const val START_RETRY_MS = 1_000L
         /** The most boxes the viewer is given for one photo. */
         const val MAX_BOX_FACES = 50
         private const val VERSION = 1
@@ -298,6 +315,9 @@ object FaceIndexes {
             is RosterRead.Roster -> if (r.people.isEmpty()) NamingState.UNKNOWN else NamingState.ON     // only corrupt entries left: not provably empty
         }
     }
+
+    /** The index's change signal (see [FaceIndex.version]): the viewer re-reads its boxes when it moves. */
+    fun version(context: Context): StateFlow<Long> = get(context).version
 
     /** The viewer's read of one photo's face boxes (geometry only). Unavailable while naming is off (nothing is opened then); a cheap prefs check says when nothing is stored at all. Call off the main thread. */
     suspend fun boxes(context: Context, frameId: String): FaceBoxesRead {

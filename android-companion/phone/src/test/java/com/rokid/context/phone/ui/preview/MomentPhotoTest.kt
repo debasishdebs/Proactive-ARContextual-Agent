@@ -29,6 +29,7 @@ import com.rokid.context.core.ui.components.BoxKind
 import com.rokid.context.core.ui.components.LabelledBox
 import com.rokid.context.core.ui.theme.PcTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -212,5 +213,53 @@ class MomentPhotoTest {
         waitStrip(3)
         live.value = emptyList()     // the photo was forgotten: its notes are gone and the index reads Unavailable
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().isEmpty() && compose.onAllNodesWithTag("person_thumb").fetchSemanticsNodes().isEmpty() }
+    }
+
+    // F2: faces on screen stay out of Recents
+    private class FakeGuard : FaceScreenGuard {
+        val log = mutableListOf<String>()
+        override fun hideFromRecents(): () -> Unit { log += "hide"; return { log += "restore" } }
+        override fun secure(window: android.view.Window?): () -> Unit { log += "secure:${window != null}"; return { log += "unsecure" } }
+    }
+
+    private fun showGuarded(guard: FakeGuard, on: androidx.compose.runtime.MutableState<Boolean>, list: List<LabelledBox> = withUnnamed) {
+        val path = photo()
+        compose.setContent { PcTheme { androidx.compose.runtime.CompositionLocalProvider(LocalFaceScreenGuard provides guard) { Box { MomentPhoto(path, list, on.value, { on.value = it }, Modifier.fillMaxWidth().height(260.dp)) } } } }
+        waitStrip(3)
+    }
+
+    @Test fun facesShownDisableTheSnapshotAndHidingThemRestoresIt() {
+        val g = FakeGuard(); val on = mutableStateOf(true); showGuarded(g, on)
+        assertEquals(listOf("hide"), g.log)
+        compose.onNodeWithContentDescription("Hide boxes").performClick(); compose.waitForIdle()
+        assertEquals(listOf("hide", "restore"), g.log)
+        compose.onNodeWithContentDescription("Show boxes").performClick(); compose.waitForIdle()
+        assertEquals(listOf("hide", "restore", "hide"), g.log)
+    }
+
+    @Test fun leavingCompositionRestoresTheSnapshot() {
+        val g = FakeGuard(); val show = mutableStateOf(true); val path = photo()
+        compose.setContent { PcTheme { androidx.compose.runtime.CompositionLocalProvider(LocalFaceScreenGuard provides g) { if (show.value) Box { MomentPhoto(path, withUnnamed, true, {}, Modifier.fillMaxWidth().height(260.dp)) } } } }
+        waitStrip(3); show.value = false; compose.waitForIdle()
+        assertEquals(listOf("hide", "restore"), g.log)
+    }
+
+    @Test fun aPhotoWithoutFacesNeverTouchesTheSnapshot() {
+        val g = FakeGuard(); showGuardedNoFaces(g)
+        assertEquals(emptyList<String>(), g.log)
+    }
+
+    private fun showGuardedNoFaces(g: FakeGuard) {
+        val path = photo(); val list = listOf(LabelledBox(BoxFraction(0.1f, 0.1f, 0.3f, 0.3f), "Car", BoxKind.VEHICLE))
+        compose.setContent { PcTheme { androidx.compose.runtime.CompositionLocalProvider(LocalFaceScreenGuard provides g) { Box { MomentPhoto(path, list, true, {}, Modifier.fillMaxWidth().height(260.dp)) } } } }
+        compose.waitForIdle()
+    }
+
+    @Test fun theFullScreenDialogWindowIsSecuredToo() {
+        val g = FakeGuard(); showGuarded(g, mutableStateOf(true))
+        compose.onNodeWithTag("fullscreen_open").performClick(); compose.waitForIdle()
+        assertTrue(g.log.toString(), "secure:true" in g.log)
+        compose.onNodeWithContentDescription("Close full screen").performClick(); compose.waitForIdle()
+        assertEquals("unsecure", g.log.last { it == "unsecure" })
     }
 }

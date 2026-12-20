@@ -8,6 +8,12 @@ import com.rokid.context.core.ui.components.BoxTap
 import com.rokid.context.core.ui.components.BoxTapKind
 import com.rokid.context.core.ui.components.LabelledBox
 import com.rokid.context.memory.db.MemoryEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.merge
 import com.rokid.context.work.frames.detect.FaceBoxesRead
 
 /**
@@ -33,6 +39,17 @@ object MomentBoxes {
         }
         return named + extra
     }
+
+    /**
+     * The live boxes of one photo: re-read whenever the notes change AND whenever the face index changes ([indexChanges], debounced), so a Forget, Delete all, naming-off or wipe makes the unnamed boxes go even when no note
+     * changed. A newer trigger cancels a read in flight, and the result is for [frameId] only (the caller collects one flow per photo).
+     */
+    @OptIn(kotlinx.coroutines.FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun live(
+        frameId: String, noteChanges: Flow<Unit>, indexChanges: Flow<Long>, notes: suspend () -> List<MemoryEntity>, index: suspend () -> FaceBoxesRead, debounceMs: Long = INDEX_DEBOUNCE_MS,
+    ): Flow<List<LabelledBox>> = merge(noteChanges, indexChanges.debounce(debounceMs).map { }).mapLatest { merge(frameId, of(frameId, notes()), index()) }.distinctUntilChanged()
+
+    private const val INDEX_DEBOUNCE_MS = 300L
 
     private fun iou(a: BoxFraction, b: BoxFraction): Float {
         val w = minOf(a.x + a.w, b.x + b.w) - maxOf(a.x, b.x); val h = minOf(a.y + a.h, b.y + b.h) - maxOf(a.y, b.y)
