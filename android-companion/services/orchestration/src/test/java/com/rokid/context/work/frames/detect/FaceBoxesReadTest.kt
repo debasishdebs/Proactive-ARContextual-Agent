@@ -165,4 +165,42 @@ class FaceBoxesReadTest {
         broken = false; t += 2_000
         assertTrue(i.boxes("f1") is FaceBoxesRead.Faces)
     }
+
+    // G2: every path that clears or refuses tells the viewer
+    @Test fun aNamingOffFlushThatWipesBumpsTheVersionEvenThoughNoNoteChanged() = runBlocking {
+        var state = NamingState.ON; val i = FaceIndex(InMemorySecureStore(), naming = { state })
+        i.put("f1", photo, 0); i.flush(); val v = i.version.value
+        state = NamingState.OFF; i.flush()
+        assertTrue(i.version.value > v); assertTrue(i.boxes("f1") === FaceBoxesRead.Unavailable)
+    }
+
+    @Test fun theStartCheckFindingAnOwedWipeBumpsTheVersion() = runBlocking {
+        val inner = InMemorySecureStore(); inner.put("faceindex/wipeowed", byteArrayOf(1))
+        val i = FaceIndex(inner); val v = i.version.value
+        i.boxes("f1"); assertTrue(i.version.value > v)
+    }
+
+    // G4: the prefs flag alone drives the retry
+    @Test fun aWipeOwedByThePrefsFlagProceedsAndCompletesEvenWhileTheMarkerCannotBeRead() = runBlocking {
+        val inner = InMemorySecureStore(); index(inner).apply { put("f1", photo, 0); flush() }
+        inner.put("faceindex/wipeowed", byteArrayOf(1))
+        var flag = true
+        val store = object : SecureStore by inner { override suspend fun getChecked(name: String): StoreRead = if (name == "faceindex/wipeowed") StoreRead.Unreadable else inner.getChecked(name) }
+        val i = FaceIndex(store, naming = { NamingState.OFF }, wipeFlagLoad = { flag }, wipeFlagSave = { flag = it; true })
+        i.flush()
+        assertEquals("the buckets are gone", emptyList<String>(), inner.names(FaceIndex.PREFIX))
+        assertEquals(false, flag)
+        assertEquals(false, i.wipeOwed())
+    }
+
+    // G5: a clock that goes backwards does not block the retry
+    @Test fun aClockSetBackDoesNotKeepTheStartCheckBlocked() = runBlocking {
+        val inner = InMemorySecureStore(); index(inner).apply { put("f1", photo, 0); flush() }
+        var broken = true; var t = 100_000L
+        val store = object : SecureStore by inner { override suspend fun getChecked(name: String): StoreRead = if (broken && name == "faceindex/wipeowed") StoreRead.Unreadable else inner.getChecked(name) }
+        val i = FaceIndex(store, clock = { t })
+        assertTrue(i.boxes("f1") === FaceBoxesRead.Unavailable)
+        broken = false; t = 5_000L     // the clock jumped back
+        assertTrue(i.boxes("f1") is FaceBoxesRead.Faces)
+    }
 }

@@ -43,4 +43,16 @@ class FaceScreenGuardTest {
         g.secure(activity.window)(); assertFalse(secure()); g.secure(null)()
         val undo = g.hideFromRecents(); assertFalse(secure()); undo()
     }
+
+    // G1: the per-activity cache must not keep destroyed activities alive
+    @Test fun destroyedActivitiesAreNotRetainedByTheGuardCache() {
+        val refs = (1..5).map {
+            val c = Robolectric.buildActivity(Activity::class.java).create()
+            val a = c.get(); val guard = ActivityFaceScreenGuard.of(a); guard.hideFromRecents()()
+            c.destroy(); java.lang.ref.WeakReference(a)
+        }
+        repeat(10) { System.gc(); Thread.sleep(50) }
+        assertEquals("no guard is left cached for a collected activity", 0, ActivityFaceScreenGuard.cached())
+        assertTrue(refs.all { it.get() == null })
+    }
 }

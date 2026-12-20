@@ -29,17 +29,20 @@ val LocalFaceScreenGuard = compositionLocalOf<FaceScreenGuard?> { null }
  * The real guard for one activity: from Android 13 the task snapshot is switched off ([Activity.setRecentsScreenshotEnabled]); before that the window is marked FLAG_SECURE for as long as faces are shown. Nested users are counted,
  * so the snapshot comes back only when the last one leaves; a window that was already secure stays secure. The platform has no getter, so "restore" means the default (on). Nothing here throws.
  */
-class ActivityFaceScreenGuard(private val activity: Activity, private val sdk: Int = Build.VERSION.SDK_INT) : FaceScreenGuard {
+class ActivityFaceScreenGuard(activity: Activity, private val sdk: Int = Build.VERSION.SDK_INT) : FaceScreenGuard {
+    /** Weak: this guard is cached per activity, and a strong reference from the cached value to its own key would keep every destroyed activity alive. */
+    private val owner = java.lang.ref.WeakReference(activity)
+    private val activity: Activity? get() = owner.get()
     private var hidden = 0
     private val secured = WeakHashMap<Window, Int>()
     private val wasSecure = WeakHashMap<Window, Boolean>()
 
     override fun hideFromRecents(): () -> Unit {
         if (sdk >= 33) {
-            if (hidden++ == 0) runCatching { activity.setRecentsScreenshotEnabled(false) }
-            return once { if (--hidden == 0) runCatching { activity.setRecentsScreenshotEnabled(true) } }
+            if (hidden++ == 0) runCatching { activity?.setRecentsScreenshotEnabled(false) }
+            return once { if (--hidden == 0) runCatching { activity?.setRecentsScreenshotEnabled(true) } }
         }
-        return secure(activity.window)
+        return secure(activity?.window)
     }
 
     override fun secure(window: Window?): () -> Unit {
@@ -58,6 +61,7 @@ class ActivityFaceScreenGuard(private val activity: Activity, private val sdk: I
     companion object {
         private val guards = WeakHashMap<Activity, ActivityFaceScreenGuard>()
         /** One guard per activity, so the counts are shared by every photo page. */
+        internal fun cached(): Int = synchronized(guards) { guards.size }
         fun of(activity: Activity): ActivityFaceScreenGuard = synchronized(guards) { guards.getOrPut(activity) { ActivityFaceScreenGuard(activity) } }
     }
 }

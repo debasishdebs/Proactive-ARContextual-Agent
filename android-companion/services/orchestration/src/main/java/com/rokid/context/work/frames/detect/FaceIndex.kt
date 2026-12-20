@@ -61,7 +61,8 @@ class FaceIndex(
     private val wipeFlagLoad: () -> Boolean = { false },
     /** True when the flag was durably stored. */
     private val wipeFlagSave: (Boolean) -> Boolean = { true },
-    private val clock: () -> Long = System::currentTimeMillis,
+    /** A MONOTONIC clock in milliseconds (a wall clock that is set back must not keep the start check blocked). */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val lock = Mutex()
     private val loaded = HashMap<Int, MutableMap<String, IndexedPhoto>>()
@@ -94,17 +95,18 @@ class FaceIndex(
     private suspend fun checkStart(): Boolean {
         if (startChecked) return true
         val t = clock()
-        if (startFailedAt != null && t - startFailedAt!! < START_RETRY_MS) return false
+        if (startFailedAt != null && t >= startFailedAt!! && t - startFailedAt!! < START_RETRY_MS) return false     // a clock that went backwards allows the retry
         val marker = try { store.getChecked(WIPE_OWED) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { StoreRead.Unreadable }
         if (marker === StoreRead.Unreadable) { startFailedAt = t; return false }
         startFailedAt = null
         val owedOnDisk = marker !== StoreRead.Absent
-        if (owedOnDisk) { wipeUnfinished = true; runCatching { wipeFlagSave(true) } }     // found on disk: the prefs flag the People screen reads is written again
+        if (owedOnDisk) { wipeUnfinished = true; runCatching { wipeFlagSave(true) }; changed() }     // found on disk: the prefs flag the People screen reads is written again
         else if (!wipeUnfinished && naming() == NamingState.OFF) {
             val left = try { store.names(PREFIX).any { it != PENDING && it != WIPE_OWED } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
-            if (left) { wipeUnfinished = true; runCatching { wipeFlagSave(true) } }
+            if (left) { wipeUnfinished = true; runCatching { wipeFlagSave(true) }; changed() }
         }
         startChecked = true
+        changed()
         return true
     }
     /** Whether a wipe is still owed (fingerprints may remain on disk). */
@@ -167,8 +169,9 @@ class FaceIndex(
 
     /** Writes the buckets that changed (and retries any Forget that could not be applied). A bucket that cannot be stored stays dirty and is tried again next time. */
     suspend fun flush() = lock.withLock {
-        if (!checkStart()) return@withLock     // the marker cannot be read yet: nothing is written or wiped, a later flush retries
-        if (wipeUnfinished) { wipeLocked(); return@withLock }     // a wipe that did not finish is retried before anything else
+        val started = checkStart()
+        if (wipeUnfinished) { wipeLocked(); return@withLock }     // a wipe that did not finish is retried before anything else, from the durable flag alone: it never waits for the marker to become readable
+        if (!started) return@withLock     // the marker cannot be read yet: nothing is written, a later flush retries
         when (naming()) {
             NamingState.OFF -> { wipeLocked(); return@withLock }     // naming went out of force since the puts: nothing is written, whatever is stored goes
             NamingState.UNKNOWN -> return@withLock                   // the roster is unreadable for now: keep the dirty buckets for a later flush, wipe nothing
@@ -209,13 +212,15 @@ class FaceIndex(
     }
 
     /** Delete all, or naming no longer in force: the memory copy and every stored bucket (the names are deleted directly, so a failing Keystore cannot leave one listed-but-unseen). */
-    suspend fun wipe() = lock.withLock { try { wipeLocked() } finally { changed() } }
+    suspend fun wipe() = lock.withLock { wipeLocked() }
 
     /**
      * Deletes every stored bucket, each on its own (one failing file stops nothing); the pending-Forget list goes LAST and only when every bucket is confirmed gone (it is the only record of photos whose fingerprints must not be served).
      * The durable flag [wipeUnfinished] is set first and cleared only when nothing is left on disk, and the "something is stored" marker stays on until then, so the next run retries.
      */
-    private suspend fun wipeLocked() {
+    private suspend fun wipeLocked() { try { wipeBody() } finally { changed() } }     // every wipe, whoever asked, tells the viewer
+
+    private suspend fun wipeBody() {
         setWipeUnfinished(true)
         loaded.clear(); dirty.clear()
         var failed = false
