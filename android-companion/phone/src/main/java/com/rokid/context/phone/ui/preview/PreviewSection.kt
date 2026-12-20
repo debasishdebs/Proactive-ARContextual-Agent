@@ -174,7 +174,7 @@ private fun ImageContent(s: PreviewSection.ImageSection, host: PreviewHost) {
     }
     val current = s.frameIds[pager.currentPage.coerceIn(0, s.frameIds.lastIndex)]
     Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("preview_image")) {
-        HorizontalPager(pager, key = { s.frameIds[it] }, modifier = Modifier.fillMaxWidth().height(260.dp).testTag("frame_pager")) { page ->
+        HorizontalPager(pager, key = { s.frameIds[it] }, modifier = Modifier.fillMaxWidth().testTag("frame_pager")) { page ->
             val id = s.frameIds[page]
             val shown by produceState<Shown>(Shown.Loading, id) {
                 host.framePathFlow(id).collect { path -> value = path?.let { Shown.Ok(it) } ?: Shown.Expired } // a removed row drops the decoded photo at once

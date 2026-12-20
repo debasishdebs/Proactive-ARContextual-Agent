@@ -48,7 +48,7 @@ class MomentBoxesTest {
 
     @Test fun anIndexFaceOverlappingANamedBoxIsTheSameFaceAndAnotherOneIsAddedAsFace() {
         val out = MomentBoxes.merge("f1", named, FaceBoxesRead.Faces(listOf(geo(0.11f, 0.1f, 0.3f, 0.3f), geo(0.6f, 0.5f, 0.2f, 0.2f))))
-        assertEquals(listOf("Asha", "Face"), out.map { it.label })
+        assertEquals(listOf("Asha", ""), out.map { it.label })
         assertEquals(BoxKind.UNNAMED, out[1].kind)
     }
 

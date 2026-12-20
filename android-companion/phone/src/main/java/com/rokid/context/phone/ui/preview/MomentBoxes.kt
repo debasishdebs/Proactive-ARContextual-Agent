@@ -23,7 +23,7 @@ object MomentBoxes {
     /** A key for a box that is the same across redraws: the photo and the box rounded to a thousandth. */
     fun faceKey(frameId: String, b: BoxFraction): String = "$frameId:" + listOf(b.x, b.y, b.w, b.h).joinToString(",") { "%.3f".format(java.util.Locale.ROOT, it) }
 
-    /** The [named] boxes plus a dashed grey "Face" box for every index face not already drawn as a named one. Unavailable or none adds nothing (no error text). */
+    /** The [named] boxes plus a dashed grey box (no label) for every index face not already drawn as a named one. Unavailable or none adds nothing (no error text). */
     fun merge(frameId: String, named: List<LabelledBox>, index: FaceBoxesRead): List<LabelledBox> {
         val faces = (index as? FaceBoxesRead.Faces)?.faces ?: return named
         val extra = faces.mapNotNull { g ->
@@ -41,7 +41,8 @@ object MomentBoxes {
         return inter / (a.w * a.h + b.w * b.h - inter)
     }
 
-    const val UNNAMED_LABEL = "Face"
+    /** An unnamed face shows no name on its box (the people strip says "Add name"). */
+    const val UNNAMED_LABEL = ""
 
     fun of(frameId: String, notes: List<MemoryEntity>): List<LabelledBox> = notes.mapNotNull { n ->
         val box = NormBox.parse(n.tags) ?: return@mapNotNull null

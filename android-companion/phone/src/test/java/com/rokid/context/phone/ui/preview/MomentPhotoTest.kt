@@ -11,6 +11,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -38,8 +41,8 @@ class MomentPhotoTest {
     @get:Rule val compose = createComposeRule()
 
     private val boxes = listOf(
-        LabelledBox(BoxFraction(0.1f, 0.1f, 0.3f, 0.3f), "Asha", BoxKind.CONFIDENT),
-        LabelledBox(BoxFraction(0.5f, 0.5f, 0.3f, 0.3f), "Possibly Ravi", BoxKind.POSSIBLE),
+        LabelledBox(BoxFraction(0.1f, 0.1f, 0.3f, 0.3f), "Asha", BoxKind.CONFIDENT, com.rokid.context.core.ui.components.BoxTap(com.rokid.context.core.ui.components.BoxTapKind.NAMED, "asha", "m1", "f1:asha")),
+        LabelledBox(BoxFraction(0.5f, 0.5f, 0.3f, 0.3f), "Possibly Ravi", BoxKind.POSSIBLE, com.rokid.context.core.ui.components.BoxTap(com.rokid.context.core.ui.components.BoxTapKind.NAMED, "ravi", "m2", "f1:ravi")),
     )
 
     private fun photo(): String {
@@ -90,11 +93,11 @@ class MomentPhotoTest {
         val host = PreviewHost(com.rokid.context.phone.ui.memory.MemoryDetailUiState(), framePath = { path }, frameBoxes = { live })
         compose.setContent { PcTheme { PreviewSection.ImageSection(listOf("f1"), "f1").Content(host) } }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().size == 1 }
-        compose.onNodeWithText("Asha").assertExists()
+        compose.onNode(hasTestTag("frame_box_label") and hasText("Asha")).assertExists()
         // the note is corrected, and another face is written
         live.value = listOf(boxes[0].copy(label = "Ravi"), boxes[1])
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().size == 2 }
-        compose.onNodeWithText("Ravi").assertExists(); compose.onAllNodesWithText("Asha").assertCountEquals(0)
+        compose.onNode(hasTestTag("frame_box_label") and hasText("Ravi")).assertExists(); compose.onAllNodesWithText("Asha").assertCountEquals(0)
         // the full-screen layer reads the same boxes
         compose.onNodeWithTag("fullscreen_open").performClick()
         live.value = emptyList()
@@ -109,7 +112,7 @@ class MomentPhotoTest {
     @Test fun namedAndUnnamedBoxesAreDrawnTheOverlappingIndexFaceOnlyOnce() {
         show(withUnnamed)
         compose.onAllNodesWithTag("frame_box").assertCountEquals(3)
-        compose.onAllNodesWithText("Face").assertCountEquals(1)
+        compose.onAllNodesWithTag("frame_box_label").assertCountEquals(2)     // the unnamed face has no name on its box
     }
 
     @Test fun theEyeHidesTheUnnamedBoxesToo() {
@@ -126,7 +129,7 @@ class MomentPhotoTest {
 
     @Test fun anUnavailableIndexDrawsNothingExtra() {
         show(MomentBoxes.merge("f1", boxes, com.rokid.context.work.frames.detect.FaceBoxesRead.Unavailable))
-        compose.onAllNodesWithTag("frame_box").assertCountEquals(2); compose.onAllNodesWithText("Face").assertCountEquals(0)
+        compose.onAllNodesWithTag("frame_box").assertCountEquals(2); compose.onAllNodesWithTag("person_thumb").assertCountEquals(2)
     }
 
     @Test fun aTapOnABoxReportsItsKindAndKey() {
@@ -142,5 +145,72 @@ class MomentPhotoTest {
         show(withUnnamed)
         compose.onAllNodesWithTag("frame_box")[2].performClick()
         compose.onAllNodesWithTag("frame_box").assertCountEquals(3)
+    }
+
+    private fun waitStrip(n: Int) = compose.waitUntil(5_000) { compose.onAllNodesWithTag("person_thumb").fetchSemanticsNodes().size == n }
+
+    @Test fun theStripShowsOneThumbnailPerFaceNamedFirstWithTheRightCaptions() {
+        show(withUnnamed); waitStrip(3)
+        compose.onAllNodesWithTag("person_thumb").assertCountEquals(3)
+        listOf("Asha", "Possibly Ravi", "Add name").forEachIndexed { i, t -> compose.onAllNodesWithTag("person_thumb")[i].assertTextContains(t) }
+        compose.onAllNodesWithTag("person_add_badge", useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    @Test fun theEyeHidesAndShowsTheStripWithTheBoxes() {
+        show(withUnnamed); waitStrip(3)
+        compose.onNodeWithContentDescription("Hide boxes").performClick()
+        compose.onAllNodesWithTag("people_strip").assertCountEquals(0)
+        compose.onNodeWithContentDescription("Show boxes").performClick(); waitStrip(3)
+    }
+
+    @Test fun noFacesNoStrip() {
+        show(listOf(LabelledBox(BoxFraction(0.1f, 0.1f, 0.3f, 0.3f), "Car", BoxKind.VEHICLE)))
+        compose.onAllNodesWithTag("people_strip").assertCountEquals(0)
+    }
+
+    @Test fun fullScreenHasItsOwnStrip() {
+        show(withUnnamed); waitStrip(3)
+        compose.onNodeWithTag("fullscreen_open").performClick()
+        waitStrip(6)
+    }
+
+    @Test fun aTapOnAThumbnailAndOnTheBoxReportTheSameFace() {
+        val path = photo(); val taps = mutableListOf<com.rokid.context.core.ui.components.BoxTap>()
+        compose.setContent { PcTheme { Box { MomentPhoto(path, withUnnamed, true, {}, Modifier.fillMaxWidth().height(260.dp), onBoxTap = { taps += it }) } } }
+        waitStrip(3)
+        compose.onAllNodesWithTag("person_thumb")[0].performClick()      // Asha
+        compose.onAllNodesWithTag("frame_box")[0].performClick()         // her box
+        assertEquals(2, taps.size)
+        assertEquals(taps[0], taps[1]); assertEquals(com.rokid.context.core.ui.components.BoxTapKind.NAMED, taps[0].kind)
+        compose.onAllNodesWithTag("person_thumb")[2].performClick()
+        assertEquals(com.rokid.context.core.ui.components.BoxTapKind.UNNAMED, taps[2].kind); assertEquals(null, taps[2].personId)
+    }
+
+    @Test fun theStripStoresNothing() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val path = photo()
+        fun files() = (ctx.filesDir.walkTopDown() + ctx.cacheDir.walkTopDown()).filter { it.isFile }.map { it.absolutePath to it.length() }.toSet()
+        val before = files()
+        compose.setContent { PcTheme { Box { MomentPhoto(path, withUnnamed, true, {}, Modifier.fillMaxWidth().height(260.dp)) } } }
+        waitStrip(3)
+        assertEquals(before, files())
+    }
+
+    @Test fun switchingPhotosNeverShowsTheFacesOfThePreviousOne() {
+        val path = photo(); val a = withUnnamed; val b = listOf(LabelledBox(BoxFraction(0.2f, 0.2f, 0.2f, 0.2f), "Ravi", BoxKind.CONFIDENT))
+        var current by mutableStateOf(a)
+        compose.setContent { PcTheme { Box { androidx.compose.runtime.key(current) { MomentPhoto(path, current, true, {}, Modifier.fillMaxWidth().height(260.dp)) } } } }
+        waitStrip(3)
+        current = b; waitStrip(1)
+        compose.onAllNodesWithTag("frame_box").assertCountEquals(1)
+    }
+
+    @Test fun aForgetWhileTheViewerIsOpenRemovesTheBoxesAndTheThumbnails() {
+        val path = photo(); val live = kotlinx.coroutines.flow.MutableStateFlow(withUnnamed)
+        val host = PreviewHost(com.rokid.context.phone.ui.memory.MemoryDetailUiState(), framePath = { path }, frameBoxes = { live })
+        compose.setContent { PcTheme { PreviewSection.ImageSection(listOf("f1"), "f1").Content(host) } }
+        waitStrip(3)
+        live.value = emptyList()     // the photo was forgotten: its notes are gone and the index reads Unavailable
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().isEmpty() && compose.onAllNodesWithTag("person_thumb").fetchSemanticsNodes().isEmpty() }
     }
 }

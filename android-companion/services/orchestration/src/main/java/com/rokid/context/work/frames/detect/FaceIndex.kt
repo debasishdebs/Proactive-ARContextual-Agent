@@ -132,11 +132,12 @@ class FaceIndex(
         ensurePending(); if (!pendingLoaded || frameId in pending) return@withLock FaceBoxesRead.Unavailable
         if (naming() != NamingState.ON) return@withLock FaceBoxesRead.Unavailable
         val photo = (load(bucket(frameId)) ?: return@withLock FaceBoxesRead.Unavailable)[frameId] ?: return@withLock FaceBoxesRead.None
+        if (photo.imgW <= 0 || photo.imgH <= 0) return@withLock FaceBoxesRead.None     // a photo without a size has no boxes to place
         val faces = photo.faces.mapNotNull { f ->
             val x = (f.x / photo.imgW).coerceIn(0f, 1f); val y = (f.y / photo.imgH).coerceIn(0f, 1f)
             val w = (f.w / photo.imgW).coerceAtMost(1f - x); val h = (f.h / photo.imgH).coerceAtMost(1f - y)
-            if (w > 0f && h > 0f) FaceGeometry(x, y, w, h, f.score) else null
-        }
+            if (x.isFinite() && y.isFinite() && w.isFinite() && h.isFinite() && w > 0f && h > 0f) FaceGeometry(x, y, w, h, f.score) else null
+        }.take(MAX_BOX_FACES)
         if (faces.isEmpty()) FaceBoxesRead.None else FaceBoxesRead.Faces(faces)
     }
 
@@ -268,6 +269,8 @@ class FaceIndex(
         private const val PENDING = "faceindex/pending"
         private const val WIPE_OWED = "faceindex/wipeowed"
         const val BUCKETS = 64
+        /** The most boxes the viewer is given for one photo. */
+        const val MAX_BOX_FACES = 50
         private const val VERSION = 1
         private const val MAX_PHOTOS = 200_000; private const val MAX_FACES = 64; private const val MAX_DIM = 512; private const val MAX_SIDE = 20_000; private const val MAX_ID = 200
         private const val MAX_BYTES = 64 * 1024 * 1024

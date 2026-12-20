@@ -88,4 +88,29 @@ class FaceBoxesReadTest {
         val store = InMemorySecureStore(); val i = index(store); i.put("f1", photo, 0); i.flush(); i.wipe()
         assertTrue(i.boxes("f1") === FaceBoxesRead.None)
     }
+
+    @Test fun namingSwitchedOffBetweenTwoReadsMakesTheSecondUnavailableAndWritesNothing() = runBlocking {
+        val store = InMemorySecureStore(); var state = NamingState.ON
+        val i = FaceIndex(store, naming = { state }); i.put("f1", photo, 0); i.flush()
+        assertTrue(i.boxes("f1") is FaceBoxesRead.Faces)
+        val before = store.names("")
+        state = NamingState.OFF
+        assertTrue(i.boxes("f1") === FaceBoxesRead.Unavailable)
+        assertEquals("a read never wipes or repairs", before, store.names(""))
+    }
+
+    @Test fun aHugeNumberOfFacesIsCappedAtFifty() = runBlocking {
+        val many = IndexedPhoto(1000, 1000, List(64) { IndexedFace(it * 10f, 0f, 8f, 8f, 0.5f, floatArrayOf(1f)) })
+        val i = index(); i.put("f1", many, 0)
+        assertEquals(FaceIndex.MAX_BOX_FACES, (i.boxes("f1") as FaceBoxesRead.Faces).faces.size)
+    }
+
+    @Test fun degenerateBoxesAndSizesAreClampedOrDroppedWithoutDividingByZero() = runBlocking {
+        val i = index()
+        i.put("zero", IndexedPhoto(0, 0, listOf(IndexedFace(1f, 1f, 5f, 5f, 0.9f, floatArrayOf(1f)))), 0)
+        assertTrue(i.boxes("zero") === FaceBoxesRead.None)
+        i.put("deg", IndexedPhoto(100, 100, listOf(IndexedFace(10f, 10f, 0f, 5f, 0.9f, floatArrayOf(1f)), IndexedFace(500f, 500f, 5f, 5f, 0.9f, floatArrayOf(1f)), IndexedFace(-20f, -20f, 40f, 40f, 0.9f, floatArrayOf(1f)))), 0)
+        val r = i.boxes("deg") as FaceBoxesRead.Faces     // zero-width and fully-outside boxes are dropped, the one hanging over the corner is clamped
+        assertEquals(1, r.faces.size); assertEquals(0f, r.faces[0].x, 0f); assertTrue(r.faces[0].w <= 1f && r.faces[0].h <= 1f)
+    }
 }

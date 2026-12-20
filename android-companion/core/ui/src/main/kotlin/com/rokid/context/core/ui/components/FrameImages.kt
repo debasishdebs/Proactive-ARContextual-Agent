@@ -112,15 +112,16 @@ fun FrameThumb(path: String?, modifier: Modifier = Modifier, size: Dp = 56.dp, o
     }
 }
 
-/** Large frame on black (Memory detail, Frame viewer). [maxPx] bounds the decoded size. [boxes] are drawn over the photo as it is shown with [ContentScale.Fit] (ignored for any other scale); [onBoxTap] hears a tap on a box (null: no-op). */
+/** Large frame on black (Memory detail, Frame viewer). [maxPx] bounds the decoded size. [boxes] are drawn over the photo as it is shown with [ContentScale.Fit] (ignored for any other scale); [onBoxTap] hears a tap on a box (null: no-op); [highlightKey] draws one box heavier; [onBitmap] is handed the decoded photo (the viewer's people strip crops faces from it, so nothing is decoded twice). */
 @Composable
-fun FrameImage(path: String?, modifier: Modifier = Modifier, maxPx: Int = 1440, contentScale: ContentScale = ContentScale.Fit, boxes: List<LabelledBox> = emptyList(), onBoxTap: ((BoxTap) -> Unit)? = null) {
+fun FrameImage(path: String?, modifier: Modifier = Modifier, maxPx: Int = 1440, contentScale: ContentScale = ContentScale.Fit, boxes: List<LabelledBox> = emptyList(), onBoxTap: ((BoxTap) -> Unit)? = null, highlightKey: String? = null, onBitmap: ((ImageBitmap) -> Unit)? = null) {
     val load = rememberFrame(path, maxPx)
+    if (load is FrameLoad.Loaded && onBitmap != null) androidx.compose.runtime.LaunchedEffect(load) { onBitmap(load.bitmap) }
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         when (load) {
             is FrameLoad.Loaded -> {
                 Image(load.bitmap, contentDescription = "Photo", contentScale = contentScale, modifier = Modifier.fillMaxSize())
-                if (boxes.isNotEmpty() && contentScale == ContentScale.Fit) FrameBoxLayer(boxes, load.bitmap.width, load.bitmap.height, onBoxTap = onBoxTap)
+                if (boxes.isNotEmpty() && contentScale == ContentScale.Fit) FrameBoxLayer(boxes, load.bitmap.width, load.bitmap.height, onBoxTap = onBoxTap, highlightKey = highlightKey)
             }
             FrameLoad.Loading -> Unit
             FrameLoad.Missing -> Text("Photo no longer on this phone", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodyMedium)
