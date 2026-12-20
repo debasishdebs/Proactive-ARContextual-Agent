@@ -75,4 +75,38 @@ class FaceMatcherTest {
         val m = FaceMatcher.match(listOf(near, best), listOf(asha)).single()
         assertEquals(200f, m.box.x, 0f); assertEquals(90f, m.box.h, 0f)
     }
+
+    // ---- "Not them" (v1.26) ----
+    private fun withNegatives(p: EnrolledPerson, vararg deg: Double) = p.withNegatives(deg.map { vec(it) })
+
+    @Test fun aLookAlikeTheOwnerRejectedIsNoLongerNamedButAnotherPhotoOfThePersonStillIs() {
+        val lookAlike = face(50.0)     // cosine 0.64 with Asha: named confidently before the correction
+        assertEquals("p1", FaceMatcher.match(listOf(lookAlike), listOf(asha)).single().person.id)
+        val corrected = withNegatives(asha, 50.0)
+        assertEquals(emptyList<Any>(), FaceMatcher.match(listOf(lookAlike), listOf(corrected)))
+        assertEquals("p1", FaceMatcher.match(listOf(face(5.0)), listOf(corrected)).single().person.id)     // 0.996 with Asha, 0.71 with the negative
+    }
+
+    @Test fun aFaceNearTheNegativeButClearlyCloserToThePersonIsKept() {
+        // negative at 15 degrees; the face at 5 is cos 0.996 with Asha and 0.985 with the negative (within the margin): vetoed. At 0 it is 1.0 vs 0.966: kept.
+        assertEquals(emptyList<Any>(), FaceMatcher.match(listOf(face(5.0)), listOf(withNegatives(asha, 15.0))))
+        assertEquals("p1", FaceMatcher.match(listOf(face(0.0)), listOf(withNegatives(asha, 15.0))).single().person.id)
+    }
+
+    @Test fun theNegativesOfAnotherPersonAreIrrelevant() {
+        val m = FaceMatcher.match(listOf(face(30.0)), listOf(asha, withNegatives(ravi, 30.0))).single()
+        assertEquals("p1", m.person.id)
+    }
+
+    @Test fun theRunnerUpIsNamedOnlyWhenItClearsItsOwnBars() {
+        // face at 40: Asha 0.77 (top), Ravi at 90 0.64. Asha rejected: Ravi is alone and clears the confident bar
+        assertEquals("p2", FaceMatcher.match(listOf(face(40.0)), listOf(withNegatives(asha, 40.0), person("p2", "Ravi", 90.0))).single().person.id)
+        // face at 55: Asha 0.57 rejected; Ravi at 150 is cos 0.09: nobody is named
+        assertEquals(emptyList<Any>(), FaceMatcher.match(listOf(face(55.0)), listOf(withNegatives(asha, 55.0), person("p2", "Ravi", 150.0))))
+    }
+
+    @Test fun aNegativeFromAnotherModelSizeIsNeverCompared() {
+        val odd = asha.withNegatives(listOf(floatArrayOf(1f, 0f, 0f)))
+        assertEquals("p1", FaceMatcher.match(listOf(face(5.0)), listOf(odd)).single().person.id)
+    }
 }

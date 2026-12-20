@@ -3,8 +3,12 @@ package com.rokid.context.work.frames.detect
 import android.content.Context
 import com.rokid.context.ai.detect.DetectionTags
 import com.rokid.context.ai.detect.EnrolledPerson
+import com.rokid.context.ai.detect.FaceBox
+import com.rokid.context.ai.detect.FaceDetection
+import com.rokid.context.ai.detect.FaceMatcher
 import com.rokid.context.ai.detect.FaceVault
 import com.rokid.context.ai.detect.InMemoryFaceVault
+import com.rokid.context.ai.detect.NormBox
 import com.rokid.context.memory.MemoryGraph
 import com.rokid.context.work.mydetails.RosterRead
 import com.rokid.context.work.mydetails.roster
@@ -36,8 +40,8 @@ object FaceNames {
     /** Whether names may be matched right now: the switch and the master switch. */
     fun enabled(context: Context): Boolean = switchOn(context) && OnDeviceModels.enabled(context)
 
-    /** Changes when someone is enrolled or removed (ids and template counts, no names): part of the detection scan signature, so earlier photos are scanned again for the new set. */
-    fun signature(people: List<EnrolledPerson>): String = if (people.isEmpty()) "n0" else "n" + people.map { it.id + ":" + it.templates.size }.sorted().hashCode() + "b$BOX_VERSION"
+    /** Changes when someone is enrolled or removed, or their templates or "Not them" faces change (ids and counts, no names): part of the detection scan signature, so earlier photos are scanned again for the new set. A person with no negatives hashes as before this existed, so an update restarts nothing. */
+    fun signature(people: List<EnrolledPerson>): String = if (people.isEmpty()) "n0" else "n" + people.map { it.id + ":" + it.templates.size + (if (it.negatives.isEmpty()) "" else "-" + it.negatives.size) }.sorted().hashCode() + "b$BOX_VERSION"
 
     /** The `person:<slug>` token the tags of [name] carry. */
     fun token(name: String): String = DetectionTags.token("person", name)
@@ -85,17 +89,136 @@ object FaceNames {
      * so the names pass restarts and names them again from the face index, even when the sweep stopped part way ([ReferenceOutcome.UPDATED_PARTLY]: notes it did not reach stay, and are still valid because the new set contains the old).
      * Notes of other people are untouched. Not cancellable.
      */
-    suspend fun changeReference(context: Context, vault: FaceVault, person: EnrolledPerson, templates: List<FloatArray>): ReferenceOutcome = withContext(NonCancellable) {
+    suspend fun changeReference(context: Context, vault: FaceVault, person: EnrolledPerson, templates: List<FloatArray>): ReferenceOutcome = reMatch(context, person) { vault.setTemplates(person.id, templates) }
+
+    /**
+     * The one change-then-re-match sequence (reference photos, "Not them", "Reset corrections"): [store] runs FIRST while the person is marked as being changed and the sweep is owed, and false from it changes nothing; then the
+     * person's epoch is bumped (a match made earlier can no longer be written), the names pass is kicked, and their named notes are swept so the restarted pass writes the true ones again. Not cancellable.
+     */
+    private suspend fun reMatch(context: Context, person: EnrolledPerson, store: suspend () -> Boolean): ReferenceOutcome = withContext(NonCancellable) {
         mark(person.id)
         try {
             nameWrites.withLock { }
             val owed = person.id in sweepPending(context)
             setPending(context, person.id, true)      // BEFORE the store: a process death between the two keeps the owed sweep
-            if (!vault.setTemplates(person.id, templates)) { if (!owed) setPending(context, person.id, false); return@withContext ReferenceOutcome.FAILED }     // nothing was stored: no marker of this change
+            if (!store()) { if (!owed) setPending(context, person.id, false); return@withContext ReferenceOutcome.FAILED }     // nothing was stored: no marker of this change
             bumpEpoch(person.id)     // right after the store: a match made with the old templates can no longer be written
             kickNames(context)
-            if (sweep(context, token(person.name))) { setPending(context, person.id, false); ReferenceOutcome.DONE } else { setPending(context, person.id, true); ReferenceOutcome.UPDATED_PARTLY }     // a concurrent retry may have cleared it while the store ran: the owed sweep is recorded again
+            if (sweep(context, token(person.name))) {
+                // the stored count may not have changed (a full set of 32 "Not them" faces keeps its count), so the names pass is restarted by hand too
+                runCatching { context.applicationContext.getSharedPreferences(DetectionWorker.PROGRESS_PREFS, Context.MODE_PRIVATE).edit().remove(DetectionWorker.NAMES_SIGNATURE).commit() }
+                setPending(context, person.id, false); ReferenceOutcome.DONE
+            } else { setPending(context, person.id, true); ReferenceOutcome.UPDATED_PARTLY }     // a concurrent retry may have cleared it while the store ran: the owed sweep is recorded again
         } finally { unmark(person.id) }
+    }
+
+    /** How "Not them" ended: [DONE]; [UPDATED_PARTLY] (the correction is stored, some old notes could not be deleted: "Clear old notes" retries); [FAILED] (nothing changed, or naming cannot be checked right now: retry later); [NOT_FOUND] (the person, the note or the photo's fingerprints are not there: nothing was guessed, nothing changed). */
+    enum class NotThemOutcome { DONE, UPDATED_PARTLY, FAILED, NOT_FOUND }
+
+    /**
+     * "Not them" (v1.26): the owner says the note that names [personId] in photo [frameId] is wrong. The fingerprint of the face that made the note is taken from the face index (the face whose box the note carries, else the face closest
+     * to the person), stored as one of the person's negatives FIRST (a failure deletes nothing), and then the person's notes are swept and the names pass restarts over the whole library with the matcher that now knows this face is
+     * not them. Without the index (naming off, a wipe owed, the photo not indexed) or the note nothing is guessed: [NotThemOutcome.NOT_FOUND]. An unreadable roster, or a person whose corrections cannot be read, is [NotThemOutcome.FAILED].
+     * Nothing here is logged.
+     */
+    suspend fun notThem(context: Context, vault: FaceVault, personId: String, frameId: String, index: FaceIndex? = null): NotThemOutcome = withContext(NonCancellable) {
+        if (!enabled(context)) return@withContext NotThemOutcome.NOT_FOUND
+        val person = when (val r = vault.roster()) {
+            RosterRead.Unreadable -> return@withContext NotThemOutcome.FAILED
+            RosterRead.Empty -> return@withContext NotThemOutcome.NOT_FOUND
+            is RosterRead.Roster -> if (personId in r.unknown) return@withContext NotThemOutcome.FAILED else r.people.firstOrNull { it.id == personId } ?: return@withContext NotThemOutcome.NOT_FOUND
+        }
+        val photo = runCatching { (index ?: FaceIndexes.get(context)).get(frameId) }.getOrNull() ?: return@withContext NotThemOutcome.NOT_FOUND
+        val prefix = "rokid_tag_${DetectionTagWriter.faceNameSource(personId)}_${frameId}_"
+        val notes = runCatching { MemoryGraph.get(context).db.memoryDao().forFrames(listOf(frameId), 500).filter { it.id.startsWith(prefix) && it.type == DetectionTags.PERSON } }.getOrNull() ?: return@withContext NotThemOutcome.FAILED
+        if (notes.isEmpty()) return@withContext NotThemOutcome.NOT_FOUND
+        val face = faceOfNote(photo, notes.firstNotNullOfOrNull { NormBox.parse(it.tags) }, FaceMatcher.reference(person)) ?: return@withContext NotThemOutcome.NOT_FOUND
+        when (reMatch(context, person) { enabled(context) && vault.addNegative(personId, face.embedding) }) {     // naming switched off meanwhile: nothing is stored
+            ReferenceOutcome.DONE -> NotThemOutcome.DONE
+            ReferenceOutcome.UPDATED_PARTLY -> NotThemOutcome.UPDATED_PARTLY
+            ReferenceOutcome.FAILED -> NotThemOutcome.FAILED
+        }
+    }
+
+    /** Who a face is given to ("Who is this?", v1.26): an enrolled person, or a new one made from this very face ([thumbnailJpeg]: a small crop the viewer made from the photo it shows, kept only in the encrypted vault). */
+    sealed class NameTarget {
+        class Existing(val personId: String) : NameTarget()
+        class New(val name: String, val thumbnailJpeg: ByteArray? = null) : NameTarget()
+    }
+
+    /** How naming a face ended: [DONE]; [UPDATED_PARTLY] (stored, but some old notes could not be deleted: "Clear old notes" or a retry finishes it); [FAILED] (nothing changed, or the store cannot be read right now: retry); [NOT_FOUND] (the person, the photo's fingerprints or the face are not there, or naming is off: nothing was guessed); [INVALID_NAME]; [FULL] (the person already keeps the most reference faces). */
+    enum class NameFaceOutcome { DONE, UPDATED_PARTLY, FAILED, NOT_FOUND, INVALID_NAME, FULL }
+
+    /** One naming at a time (a rare owner action): a double tap queues behind the first and then finds the person and the face already there, so it never makes two people. */
+    private val naming = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * "Who is this?" (v1.26): gives the face of photo [frameId] whose box is [faceKey] (the box the viewer drew; the fingerprint comes from the face index, never from the caller) to [target]. An existing person gets the face as one more reference
+     * template (at most [com.rokid.context.ai.detect.FaceEnrolment.MAX_TEMPLATES]), in the order and with the machinery of [changeReference] (store first, mark, epoch, sweep, restart). A new name is trimmed and checked like an enrolment's;
+     * one that equals an enrolled person's name (ignoring case) is that person; otherwise a person with this one face as their template is saved and the names pass is kicked. The same face given twice changes nothing the second time.
+     * This alone does not take the face from someone who is already named for it: [changeName] does. Nothing here is logged.
+     */
+    suspend fun nameFace(context: Context, vault: FaceVault, frameId: String, faceKey: NormBox, target: NameTarget, index: FaceIndex? = null): NameFaceOutcome = nameFaceResolved(context, vault, frameId, faceKey, target, index).first
+
+    private suspend fun nameFaceResolved(context: Context, vault: FaceVault, frameId: String, faceKey: NormBox, target: NameTarget, index: FaceIndex?): Pair<NameFaceOutcome, String?> = withContext(NonCancellable) {
+        fun end(o: NameFaceOutcome, id: String? = null) = o to id
+        if (!enabled(context)) return@withContext end(NameFaceOutcome.NOT_FOUND)
+        val name = (target as? NameTarget.New)?.name?.trim()
+        if (name != null && !com.rokid.context.ai.detect.FaceEnrolment.validName(name)) return@withContext end(NameFaceOutcome.INVALID_NAME)
+        naming.withLock {
+            val roster = when (val r = vault.roster()) { RosterRead.Unreadable -> return@withLock end(NameFaceOutcome.FAILED); RosterRead.Empty -> RosterRead.Roster(emptyList()); is RosterRead.Roster -> r }
+            val existing = when (target) {
+                is NameTarget.Existing -> if (target.personId in roster.unknown) return@withLock end(NameFaceOutcome.FAILED) else roster.people.firstOrNull { it.id == target.personId } ?: return@withLock end(NameFaceOutcome.NOT_FOUND)
+                is NameTarget.New -> if (roster.unknown.isNotEmpty()) return@withLock end(NameFaceOutcome.FAILED) else roster.people.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }     // a hidden person could have this name: nothing is made while one cannot be read
+            }
+            val photo = runCatching { (index ?: FaceIndexes.get(context)).get(frameId) }.getOrNull() ?: return@withLock end(NameFaceOutcome.NOT_FOUND)
+            val face = photo.faces.map { f -> f to NormBox.of(FaceBox(f.x, f.y, f.w, f.h, f.score, FloatArray(0)), photo.imgW, photo.imgH) }
+                .filter { it.second != null && boxDistance(it.second!!, faceKey) < BOX_TOLERANCE }.minByOrNull { boxDistance(it.second!!, faceKey) }?.first ?: return@withLock end(NameFaceOutcome.NOT_FOUND)
+            if (existing != null) {
+                if (existing.templates.any { it.contentEquals(face.embedding) }) return@withLock end(NameFaceOutcome.DONE, existing.id)     // the same face again: already given to them
+                if (existing.templates.size >= com.rokid.context.ai.detect.FaceEnrolment.MAX_TEMPLATES) return@withLock end(NameFaceOutcome.FULL, existing.id)
+                val outcome = reMatch(context, existing) { enabled(context) && vault.addTemplate(existing.id, face.embedding) }
+                return@withLock end(when (outcome) { ReferenceOutcome.DONE -> NameFaceOutcome.DONE; ReferenceOutcome.UPDATED_PARTLY -> NameFaceOutcome.UPDATED_PARTLY; ReferenceOutcome.FAILED -> NameFaceOutcome.FAILED }, existing.id)
+            }
+            val thumb = (target as NameTarget.New).thumbnailJpeg?.takeIf { it.isNotEmpty() && it.size <= MAX_THUMB_BYTES }
+            val person = EnrolledPerson(java.util.UUID.randomUUID().toString(), name!!, listOf(face.embedding), thumb)
+            if (!enabled(context)) return@withLock end(NameFaceOutcome.NOT_FOUND)     // naming switched off meanwhile: no one is made
+            if (runCatching { vault.save(person) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.isFailure) return@withLock end(NameFaceOutcome.FAILED)     // a failed save leaves no half person (the vault removes what it wrote)
+            kickNames(context)
+            end(NameFaceOutcome.DONE, person.id)
+        }
+    }
+
+    /**
+     * Changing a face's name (v1.26): [nameFace] for the new [target] FIRST, then "Not them" for [fromPersonId]. The face is never left without a name because the first step failed (then nothing changed, and the old note stays). When the
+     * second step cannot finish, the face is already named correctly and the result is [NameFaceOutcome.UPDATED_PARTLY]: the old note remains (or its sweep is owed and "Clear old notes" finishes it), and calling this again is safe (the first step finds the face already given). Giving the face to the person who has it now changes nothing.
+     */
+    suspend fun changeName(context: Context, vault: FaceVault, frameId: String, faceKey: NormBox, fromPersonId: String, target: NameTarget, index: FaceIndex? = null): NameFaceOutcome = withContext(NonCancellable) {
+        if ((target as? NameTarget.Existing)?.personId == fromPersonId) return@withContext NameFaceOutcome.DONE
+        val (first, to) = nameFaceResolved(context, vault, frameId, faceKey, target, index)
+        if (first != NameFaceOutcome.DONE && first != NameFaceOutcome.UPDATED_PARTLY) return@withContext first
+        if (to == fromPersonId) return@withContext first     // a new name that is the person it already was
+        val oldNote = runCatching { MemoryGraph.get(context).db.memoryDao().forFrames(listOf(frameId), 500).any { it.id.startsWith("rokid_tag_${DetectionTagWriter.faceNameSource(fromPersonId)}_${frameId}_") && it.type == DetectionTags.PERSON } }.getOrDefault(true)
+        if (!oldNote) return@withContext first     // nothing names the old person for this photo any more
+        when (notThem(context, vault, fromPersonId, frameId, index)) {
+            NotThemOutcome.DONE -> if (first == NameFaceOutcome.UPDATED_PARTLY) NameFaceOutcome.UPDATED_PARTLY else NameFaceOutcome.DONE
+            else -> NameFaceOutcome.UPDATED_PARTLY
+        }
+    }
+
+    /** The face a note was made from: the one whose box is the note's box (the token keeps four decimals), else the one most like the person's [reference]. Null when the photo has no face to choose. */
+    private fun faceOfNote(photo: IndexedPhoto, box: NormBox?, reference: FloatArray?): IndexedFace? {
+        if (box != null) photo.faces.mapNotNull { f -> NormBox.of(FaceBox(f.x, f.y, f.w, f.h, f.score, FloatArray(0)), photo.imgW, photo.imgH)?.let { f to boxDistance(it, box) } }
+            .minByOrNull { it.second }?.takeIf { it.second < BOX_TOLERANCE }?.let { return it.first }
+        return reference?.let { r -> photo.faces.filter { it.embedding.size == r.size }.maxByOrNull { FaceDetection.cosine(it.embedding, r) } }
+    }
+
+    private fun boxDistance(a: NormBox, b: NormBox) = Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.w - b.w) + Math.abs(a.h - b.h)
+
+    /** "Reset corrections" (v1.26): forgets every "Not them" face of [personId] and re-matches the library, like a reference change. [ReferenceOutcome.FAILED] changes nothing (also for an unreadable roster); a person who is not there is FAILED too. */
+    suspend fun resetCorrections(context: Context, vault: FaceVault, personId: String): ReferenceOutcome {
+        val person = when (val r = vault.roster()) { is RosterRead.Roster -> r.people.firstOrNull { it.id == personId }; else -> null } ?: return ReferenceOutcome.FAILED     // a corrupt negatives entry is in `unknown` and still listed: that is exactly what a reset is for
+        return reMatch(context, person) { vault.setNegatives(personId, emptyList()) }
     }
 
     /** Starts a detection run now (the names pass follows the main scan), so a change of people or references is matched in about a minute instead of at the next periodic run. Never throws. */
@@ -175,6 +298,10 @@ object FaceNames {
 
     /** The version of what a name tag holds (1 = with the face box): a change restarts the scan so older tags are written again. */
     private const val BOX_VERSION = 1
+    /** The summed difference of four 0..1 box numbers that still counts as the note's face (the token keeps four decimals). */
+    private const val BOX_TOLERANCE = 0.01f
+    /** A face crop the viewer sends is a small JPEG; anything larger is not kept (the person is still made). */
+    private const val MAX_THUMB_BYTES = 128 * 1024
     /** The newest photos a person's list holds (a route carries its ids). */
     const val MAX_PHOTOS = 300
     private const val PAGE = 200

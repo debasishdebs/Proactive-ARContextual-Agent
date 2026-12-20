@@ -52,6 +52,8 @@ class FaceEnrolment(
         const val MAX_PHOTOS = 8
         /** Templates one person keeps (the vault refuses more): reference photos can be added until this many. */
         const val MAX_TEMPLATES = 16
+        /** "Not them" faces one person keeps (v1.26): the newest are kept when more come. */
+        const val MAX_NEGATIVES = 32
         const val MAX_NAME = 40
         /** A name is 1 to 40 characters with at least one letter or digit (the search token is made from it). */
         fun validName(name: String): Boolean = name.isNotBlank() && name.length <= MAX_NAME && DetectionTags.slug(name).isNotEmpty()

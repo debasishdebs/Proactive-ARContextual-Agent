@@ -3,11 +3,13 @@ package com.rokid.context.ai.detect
 /**
  * One person the owner enrolled (v1.4.1): [templates] are L2-normalised SFace embeddings, one per reference photo, [thumbnail] a small JPEG so the owner can see who is who. Biometric data: never logged
  * (the [toString] says neither the name nor any number), never a memory. [relation] is what the owner typed on the contact card ("sister"); personal data like the name, null when not set.
+ * [negatives] (v1.26, "Not them") are embeddings of faces the owner said are NOT this person, newest last, at most [FaceEnrolment.MAX_NEGATIVES]: biometric like the templates, never logged.
  */
-class EnrolledPerson(val id: String, val name: String, val templates: List<FloatArray>, val thumbnail: ByteArray?, val relation: String? = null) {
-    fun withRelation(relation: String?) = EnrolledPerson(id, name, templates, thumbnail, relation)
-    fun withTemplates(templates: List<FloatArray>) = EnrolledPerson(id, name, templates, thumbnail, relation)
-    override fun toString() = "EnrolledPerson(templates=${templates.size})"
+class EnrolledPerson(val id: String, val name: String, val templates: List<FloatArray>, val thumbnail: ByteArray?, val relation: String? = null, val negatives: List<FloatArray> = emptyList()) {
+    fun withRelation(relation: String?) = EnrolledPerson(id, name, templates, thumbnail, relation, negatives)
+    fun withTemplates(templates: List<FloatArray>) = EnrolledPerson(id, name, templates, thumbnail, relation, negatives)
+    fun withNegatives(negatives: List<FloatArray>) = EnrolledPerson(id, name, templates, thumbnail, relation, negatives)
+    override fun toString() = "EnrolledPerson(templates=${templates.size}, negatives=${negatives.size})"
 }
 
 /**
@@ -29,6 +31,26 @@ interface FaceVault {
     suspend fun setTemplates(personId: String, templates: List<FloatArray>): Boolean {
         val p = people().firstOrNull { it.id == personId } ?: return false
         return runCatching { save(p.withTemplates(templates)) }.isSuccess
+    }
+
+    /** Adds one reference face (v1.26, "Who is this?") to the person's templates, in one step: false when the person is not there, the set is full ([FaceEnrolment.MAX_TEMPLATES]) or it could not be stored; true without a change when the same face is already one of them. The encrypted vault reads and writes under its lock, so it never loses a change made by someone else meanwhile. */
+    suspend fun addTemplate(personId: String, embedding: FloatArray): Boolean {
+        val p = people().firstOrNull { it.id == personId } ?: return false
+        if (p.templates.any { it.contentEquals(embedding) }) return true
+        if (p.templates.size >= FaceEnrolment.MAX_TEMPLATES) return false
+        return runCatching { save(p.withTemplates(p.templates + embedding)) }.isSuccess
+    }
+
+    /** Adds one "not this person" face (v1.26) to the person's negatives, newest wins when [FaceEnrolment.MAX_NEGATIVES] are kept; false when the person is not there or it could not be stored. The encrypted vault does the read and the write in one step under its lock. */
+    suspend fun addNegative(personId: String, embedding: FloatArray): Boolean {
+        val p = people().firstOrNull { it.id == personId } ?: return false
+        return runCatching { save(p.withNegatives((p.negatives.filter { !it.contentEquals(embedding) } + embedding).takeLast(FaceEnrolment.MAX_NEGATIVES))) }.isSuccess
+    }
+
+    /** Replaces the person's negatives (empty clears them: "Reset corrections"); false when the person is not there or it could not be stored. */
+    suspend fun setNegatives(personId: String, negatives: List<FloatArray>): Boolean {
+        val p = people().firstOrNull { it.id == personId } ?: return false
+        return runCatching { save(p.withNegatives(negatives)) }.isSuccess
     }
 }
 
