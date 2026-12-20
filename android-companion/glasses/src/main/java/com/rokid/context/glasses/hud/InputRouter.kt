@@ -67,7 +67,12 @@ object InputRouter {
     private fun action(g: Map<Gesture, GestureAction>, k: Gesture): GestureAction = g[k] ?: GestureDefaults.map[k] ?: GestureAction.NONE
 
     private fun mapped(input: PadInput, g: Map<Gesture, GestureAction>): Routed = when (input) {
-        is PadInput.Swiped -> Routed.Mapped(action(g, if (input.swipe.forward) Gesture.SWIPE_FORWARD else Gesture.SWIPE_BACK), input.swipe.long)
+        is PadInput.Swiped -> {
+            val short = if (input.swipe.forward) Gesture.SWIPE_FORWARD else Gesture.SWIPE_BACK
+            val longKey = if (input.swipe.forward) Gesture.SWIPE_FORWARD_LONG else Gesture.SWIPE_BACK_LONG
+            // a long swipe with an entry of its own uses it; without one it is today's behaviour (the short swipe's action, long = true)
+            Routed.Mapped((if (input.swipe.long) g[longKey] else null) ?: action(g, short), input.swipe.long)
+        }
         PadInput.Tapped -> Routed.Mapped(action(g, Gesture.TAP))
         PadInput.DoubleTapped -> Routed.Mapped(action(g, Gesture.DOUBLE_TAP))
     }

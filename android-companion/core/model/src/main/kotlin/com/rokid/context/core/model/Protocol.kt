@@ -1,7 +1,14 @@
 package com.rokid.context.core.model
 
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /** Bump on any incompatible change to a message below (spec §1.5). */
 const val PROTOCOL_VERSION = 1
@@ -221,9 +228,41 @@ data class StateFrame(
 @Serializable
 enum class HudPosition { TOP_LEFT, TOP_CENTER, TOP_RIGHT, CENTER_LEFT, CENTER, CENTER_RIGHT, BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT }
 
-/** Long-press is reserved for "Hi Rokid" and vertical swipes are not sensed (spec §3.5), so they are not listed. */
-@Serializable enum class Gesture { TAP, DOUBLE_TAP, SWIPE_FORWARD, SWIPE_BACK }
-@Serializable enum class GestureAction { ASK, PAUSE_RESUME, NEXT_PAGE, PREV_PAGE, DISMISS, NONE }
+/**
+ * Long-press is reserved for "Hi Rokid" and vertical swipes are not sensed (spec §3.5), so they are not listed. v1.27: the two LONG swipes (two or more steps) are assignable;
+ * a long swipe with no entry of its own behaves exactly as its short swipe (see InputRouter), and [GestureDefaults.map] has no entry for them.
+ */
+@Serializable enum class Gesture { TAP, DOUBLE_TAP, SWIPE_FORWARD, SWIPE_BACK, SWIPE_FORWARD_LONG, SWIPE_BACK_LONG }
+/**
+ * What a gesture does. [MARK] (v1.27) takes a mark and its photo at once and never opens the microphone. A phone and glasses on different builds must still read each other's settings: a value this build
+ * does not know (a newer action) decodes to [NONE] ([GestureActionSerializer]; `coerceInputValues` does not reach the values of a map), so the rest of the settings message is never dropped.
+ * An older glasses build without [MARK] cannot do that and ignores the whole `pc_settings` that carries it: update the glasses together with the phone.
+ */
+@Serializable(with = GestureActionSerializer::class)
+enum class GestureAction { ASK, MARK, PAUSE_RESUME, NEXT_PAGE, PREV_PAGE, DISMISS, NONE }
+
+/**
+ * The gesture map on the wire: names as before. A key this build does not know (a newer gesture) is skipped and an action it does not know is [GestureAction.NONE], so a settings message
+ * from a build with more gestures or actions is never dropped as a whole.
+ */
+object GestureMapSerializer : KSerializer<Map<Gesture, GestureAction>> {
+    private val raw = kotlinx.serialization.builtins.MapSerializer(String.serializer(), String.serializer())
+    override val descriptor: SerialDescriptor = raw.descriptor
+    override fun serialize(encoder: Encoder, value: Map<Gesture, GestureAction>) = encoder.encodeSerializableValue(raw, value.entries.associate { it.key.name to it.value.name })
+    override fun deserialize(decoder: Decoder): Map<Gesture, GestureAction> = buildMap {
+        for ((k, v) in decoder.decodeSerializableValue(raw)) {
+            val g = Gesture.entries.firstOrNull { it.name == k } ?: continue
+            put(g, GestureAction.entries.firstOrNull { it.name == v } ?: GestureAction.NONE)
+        }
+    }
+}
+
+/** The name on the wire, as before; an unknown name is [GestureAction.NONE]. */
+object GestureActionSerializer : KSerializer<GestureAction> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("GestureAction", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: GestureAction) = encoder.encodeString(value.name)
+    override fun deserialize(decoder: Decoder): GestureAction = decoder.decodeString().let { n -> GestureAction.entries.firstOrNull { it.name == n } ?: GestureAction.NONE }
+}
 
 object GestureDefaults {
     val map: Map<Gesture, GestureAction> = mapOf(
@@ -254,7 +293,7 @@ data class HudSettings(
     val verbosity: Verbosity = Verbosity.MEDIUM,
     val scale: Float = 0.4f,
     val position: HudPosition = HudPosition.BOTTOM_CENTER,
-    val gestures: Map<Gesture, GestureAction> = GestureDefaults.map,
+    @Serializable(with = GestureMapSerializer::class) val gestures: Map<Gesture, GestureAction> = GestureDefaults.map,
     val captureIntervalSec: Int = 300,
     /** Ignored since keyframe capture ([captureMode] supersedes it); kept for wire compatibility. */
     val burstOnChange: Boolean = true,

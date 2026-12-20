@@ -516,6 +516,7 @@ class MainActivity : ComponentActivity() {
                 nav = next
             }
             GestureAction.ASK -> onAsk(now)
+            GestureAction.MARK -> runtime.markTap.onMark() // a mark and its photo at once; the microphone stays closed
             GestureAction.PAUSE_RESUME -> lifecycleScope.launch {
                 val t = try {
                     runtime.togglePause()

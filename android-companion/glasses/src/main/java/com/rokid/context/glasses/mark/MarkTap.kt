@@ -71,10 +71,18 @@ class MarkTap(
     private val photoEnabled get() = photo != null && scope != null
 
     /** Takes the mark now; [listen] = a push-to-talk is about to start. Returns its seq, or null (setting off). Never throws. */
-    fun onTap(listen: Boolean): Long? {
+    fun onTap(listen: Boolean): Long? = take(listen, track = true)
+
+    /**
+     * The MARK gesture (v1.27): a mark and its one photo now, with the microphone closed. It is not tied to a listen (nothing to undo by double-tap: a wearer undoes it from the Marks list on the phone), so it never
+     * becomes [current] and cannot disturb the mark of a listen in progress. Extension point: a later audio clip would be started here, next to the photo job.
+     */
+    fun onMark(): Long? = take(listen = false, track = false)
+
+    private fun take(listen: Boolean, track: Boolean): Long? {
         if (!enabled()) return null
         val m = try { outbox.record(wallClock(), elapsed(), bootCount(), listen, photo = photoEnabled) } catch (e: Exception) { return null }
-        current = m.seq
+        if (track) current = m.seq
         cue.show(MarkCue.MARKED)
         trySend(m)
         if (photoEnabled) startPhoto(m)

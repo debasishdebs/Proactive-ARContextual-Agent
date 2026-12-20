@@ -147,4 +147,46 @@ class MarkTapPhotoTest {
         t.onTap(true); runCurrent()
         assertEquals(1, o.size); assertTrue(o.all().single().photo); assertEquals(1, r.takes.size)
     }
+
+    /** v1.27 MARK gesture. Risk: it says it listens, takes no photo, or is bounded differently from a tap. */
+    @Test fun onMarkTakesAMarkAndOnePhotoWithNoListen() = runTest {
+        val r = Runner(); val (t, _, cue) = rig(r)
+        assertEquals(1L, t.onMark()); runCurrent()
+        assertFalse(sent.single().listen); assertTrue(sent.single().photo)
+        assertEquals(listOf("ep:1"), r.takes)
+        assertEquals(MarkCue.PHOTO_OK, cue.text.value)
+    }
+
+    /** Risk: a MARK gesture during a listen steals the listen mark, so cancelling the listen undoes the wrong mark. */
+    @Test fun onMarkNeverDisturbsTheMarkOfAListenInProgress() = runTest {
+        val r = Runner(gate = CompletableDeferred()); val (t, _, _) = rig(r)
+        t.onTap(listen = true)   // seq 1
+        t.onMark()               // seq 2, not tracked
+        t.onUndo(); runCurrent() // the double-tap that cancels the listen undoes ITS mark
+        assertEquals(1L, sent.last { it.undo != null }.undo)
+    }
+
+    /** Risk: a MARK-only mark can be undone by an unrelated cancel. */
+    @Test fun aMarkOnlyMarkIsNeverUndoneByTheGlassesGesture() = runTest {
+        val (t, _, _) = rig(Runner())
+        t.onMark(); runCurrent()
+        t.onUndo(); runCurrent()
+        assertTrue(sent.none { it.undo != null })
+    }
+
+    /** Risk: rapid MARK gestures hold the camera. */
+    @Test fun rapidMarksAreBoundedToThreePhotosInFlight() = runTest {
+        val r = Runner(gate = CompletableDeferred()); val (t, _, _) = rig(r)
+        repeat(4) { t.onMark(); runCurrent() }
+        assertEquals(3, r.takes.size)
+        assertEquals(listOf(MarkPhotoResult(epoch = "ep", seq = 4, reason = MarkPhotoReason.CAMERA_BUSY)), reports)
+        assertEquals(4, sent.size)
+    }
+
+    /** Risk: the marks setting off still marks. */
+    @Test fun onMarkRespectsTheMarksSetting() = runTest {
+        val r = Runner(); val (t, _, _) = rig(r, enabled = false)
+        assertNull(t.onMark()); runCurrent()
+        assertTrue(sent.isEmpty()); assertTrue(r.takes.isEmpty())
+    }
 }

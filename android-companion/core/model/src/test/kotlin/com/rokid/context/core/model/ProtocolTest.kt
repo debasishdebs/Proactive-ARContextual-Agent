@@ -130,6 +130,29 @@ class ProtocolTest {
         assertTrue(assertIs<Decoded.Ok<HudSettings>>(Wire.decode<HudSettings>("""{"v":1}""")).value.wakeForCards)
     }
 
+    /** v1.27: MARK is on the wire as its name and round-trips; the default map is exactly today's. */
+    @Test fun markGestureRoundTripsAndDefaultsAreUnchanged() {
+        assertEquals(mapOf(Gesture.TAP to GestureAction.ASK, Gesture.DOUBLE_TAP to GestureAction.PAUSE_RESUME, Gesture.SWIPE_FORWARD to GestureAction.NEXT_PAGE, Gesture.SWIPE_BACK to GestureAction.PREV_PAGE), GestureDefaults.map)
+        val s = HudSettings(gestures = GestureDefaults.map + (Gesture.TAP to GestureAction.MARK))
+        assertTrue(Wire.encode(s).contains("\"TAP\":\"MARK\""))
+        assertEquals(Decoded.Ok(s), Wire.decode<HudSettings>(Wire.encode(s)))
+    }
+
+    /** v1.27 protocol safety: an action this build does not know (a newer phone or glasses) decodes to NONE and the rest of the settings message still applies (an "old-style" decoder gets the same from the same text). */
+    @Test fun anUnknownGestureActionDecodesToNoneAndKeepsTheRest() {
+        val text = """{"v":1,"verbosity":"MAX","gestures":{"TAP":"TELEPORT","DOUBLE_TAP":"PAUSE_RESUME","SWIPE_FORWARD":"MARK"}}"""
+        val s = assertIs<Decoded.Ok<HudSettings>>(Wire.decode<HudSettings>(text)).value
+        assertEquals(GestureAction.NONE, s.gestures[Gesture.TAP])
+        assertEquals(GestureAction.PAUSE_RESUME, s.gestures[Gesture.DOUBLE_TAP])
+        assertEquals(GestureAction.MARK, s.gestures[Gesture.SWIPE_FORWARD])
+        assertEquals(Verbosity.MAX, s.verbosity)
+        // an older build's map with a gesture key this build does not know: the key is ignored, the rest applies
+        val future = assertIs<Decoded.Ok<HudSettings>>(Wire.decode<HudSettings>("""{"v":1,"gestures":{"TRIPLE_TAP":"ASK","TAP":"MARK","SWIPE_BACK_LONG":"DISMISS"}}""")).value
+        assertEquals(mapOf(Gesture.TAP to GestureAction.MARK, Gesture.SWIPE_BACK_LONG to GestureAction.DISMISS), future.gestures)
+        // the older map without MARK still reads
+        assertEquals(GestureAction.ASK, assertIs<Decoded.Ok<HudSettings>>(Wire.decode<HudSettings>("""{"v":1,"gestures":{"TAP":"ASK"}}""")).value.gestures[Gesture.TAP])
+    }
+
     /** Fix wave H3: `captureCue` is additive, default on; old phones' settings (no field) keep the blink on. */
     @Test fun captureCueIsAdditiveDefaultOn() {
         assertTrue(assertIs<Decoded.Ok<HudSettings>>(Wire.decode<HudSettings>("""{"v":1}""")).value.captureCue)

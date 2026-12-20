@@ -18,6 +18,9 @@ import com.rokid.context.core.model.Channels
 import com.rokid.context.core.model.Command
 import com.rokid.context.core.model.CommandEnvelope
 import com.rokid.context.core.model.Decoded
+import com.rokid.context.core.model.Gesture
+import com.rokid.context.core.model.GestureAction
+import com.rokid.context.core.model.GestureDefaults
 import com.rokid.context.core.model.Health
 import com.rokid.context.core.model.Hello
 import com.rokid.context.core.model.MotionState
@@ -186,6 +189,32 @@ class MainActivityTest {
             s.onActivity { tap(it) }
             mic.permits.release(1)
             waitUntil { sentOn(Channels.LISTEN_END) == 1 && !runtime.listening.value }
+        }
+    }
+
+    /** v1.27: a gesture assigned to Mark takes a mark with no push-to-talk: the mic never starts. Risk: MARK still listens, or the mark is not sent. */
+    @Test fun aTapAssignedToMarkTakesAMarkAndNeverOpensTheMic() {
+        ActivityScenario.launch(MainActivity::class.java).use { s ->
+            bridge.phone(Channels.SETTINGS, Wire.encode(HudSettings(gestures = GestureDefaults.map + (Gesture.TAP to GestureAction.MARK))))
+            phoneState()
+            s.onActivity { tap(it) }
+            waitUntil { sentOn(Channels.MARK) == 1 }
+            assertFalse(Command.ListenStart in commands())
+            assertFalse(runtime.listening.value)
+            assertEquals(0, sentOn(Channels.AUDIO))
+            val m = (Wire.decode<com.rokid.context.core.model.MarkMessage>(bridge.sent.first { it.first == Channels.MARK }.second.single()) as Decoded.Ok).value
+            assertFalse(m.listen, "a mark with no listen behind it")
+        }
+    }
+
+    /** Risk: the default map changed behaviour (the tap must still mark AND listen). */
+    @Test fun withTheDefaultMapATapStillMarksAndListens() {
+        ActivityScenario.launch(MainActivity::class.java).use { s ->
+            phoneState()
+            s.onActivity { tap(it) }
+            waitUntil { Command.ListenStart in commands() && sentOn(Channels.MARK) == 1 }
+            val m = (Wire.decode<com.rokid.context.core.model.MarkMessage>(bridge.sent.first { it.first == Channels.MARK }.second.single()) as Decoded.Ok).value
+            assertTrue(m.listen)
         }
     }
 

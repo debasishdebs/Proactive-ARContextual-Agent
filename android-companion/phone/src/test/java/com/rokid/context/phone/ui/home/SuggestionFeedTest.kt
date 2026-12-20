@@ -180,6 +180,7 @@ class SuggestionFeedTest {
         compose.onNodeWithTag("home_list").performScrollToNode(hasTestTag("suggestion_why_sg_1"))
         compose.onNodeWithTag("suggestion_why_sg_1").assertIsDisplayed()
         compose.onNodeWithTag("suggestion_dismiss_sg_1").performClick(); compose.onNodeWithTag("suggestion_snooze_sg_1").performClick()
+        compose.onNodeWithTag("home_list").performScrollToNode(hasTestTag("suggestion_down_sg_1"))
         compose.onNodeWithTag("suggestion_up_sg_1").performClick(); compose.onNodeWithTag("suggestion_down_sg_1").performClick()
         compose.onNodeWithTag("suggestion_why_sg_1").performClick()
         compose.onNodeWithTag("why_family").assertIsDisplayed()

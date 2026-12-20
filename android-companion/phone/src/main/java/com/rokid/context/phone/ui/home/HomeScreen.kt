@@ -112,6 +112,10 @@ fun HomeScreen(
     onSuggestion: SuggestionActionsUi = SuggestionActionsUi.None,
     /** B2: the "Last place card" row opens the Place Guide list. */
     onOpenPlaceCards: () -> Unit = {},
+    /** v1.27: "Mark a moment" (Now / 3 s / 5 s) under the Ask card; the default shows the idle card with inert buttons. */
+    markState: com.rokid.context.phone.mark.PhoneMarkState = com.rokid.context.phone.mark.PhoneMarkState.Idle,
+    markDelaySeconds: Int = 0,
+    markActions: MarkMomentActions = MarkMomentActions.None,
 ) {
     var whyId by remember { mutableStateOf<String?>(null) }
     val leave by rememberUpdatedState(onLeave)
@@ -152,6 +156,7 @@ fun HomeScreen(
             )
         }
         item { AskHero(state, onQuestionChange, onAsk, onOpenAsk, onMic, onRequestMic, onOpenAppSettings) }
+        item { MarkMomentCard(markState, markDelaySeconds, markActions) }
         state.lastPlaceCard?.let { p ->
             item(key = "last_place_card") {
                 Column(Modifier.testTag("last_place_card")) {

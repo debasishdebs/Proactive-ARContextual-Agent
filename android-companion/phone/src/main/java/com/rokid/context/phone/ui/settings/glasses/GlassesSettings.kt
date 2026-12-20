@@ -36,6 +36,7 @@ import com.rokid.context.core.hud.Hud
 import com.rokid.context.core.hud.clampHudScale
 import com.rokid.context.core.model.Gesture
 import com.rokid.context.core.model.GestureAction
+import com.rokid.context.core.model.GestureDefaults
 import com.rokid.context.core.model.GlassesStatusSource
 import com.rokid.context.core.model.HudPosition
 import com.rokid.context.core.model.HudSettings
@@ -83,7 +84,9 @@ class GlassesSettingsViewModel(
     fun setVerbosity(v: Verbosity) = hud.update { it.copy(verbosity = v) }
     fun setScale(s: Float) = hud.update { it.copy(scale = clampHudScale(s)) }
     fun setPosition(p: HudPosition) = hud.update { it.copy(position = p) }
+    /** Any gesture may be given any action, NONE included; the screen only warns (see [GestureRules]). */
     fun setGesture(g: Gesture, a: GestureAction) = hud.update { it.copy(gestures = it.gestures + (g to a)) }
+    fun resetGestures() = hud.update { it.copy(gestures = GestureDefaults.map) }
     fun setIconCorner(c: IconCorner) = hud.update { it.copy(iconCorner = c) }
     fun setPopupSeconds(s: Int) = hud.update { it.copy(popupSeconds = clampPopupSeconds(s)) }
     fun setWakeForCards(on: Boolean) = hud.update { it.copy(wakeForCards = on) }
@@ -94,11 +97,24 @@ object GlassesLabels {
     /** "Top left", "Bottom center", … for TalkBack. */
     fun position(p: HudPosition): String = p.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
     val VERBOSITY = listOf("Silent", "Medium", "Max")
-    val GESTURES = mapOf(Gesture.TAP to "Tap", Gesture.DOUBLE_TAP to "Double-tap", Gesture.SWIPE_FORWARD to "Swipe forward", Gesture.SWIPE_BACK to "Swipe back")
+    val GESTURES = mapOf(
+        Gesture.TAP to "Tap", Gesture.DOUBLE_TAP to "Double-tap", Gesture.SWIPE_FORWARD to "Swipe forward", Gesture.SWIPE_BACK to "Swipe back",
+        Gesture.SWIPE_FORWARD_LONG to "Long swipe forward", Gesture.SWIPE_BACK_LONG to "Long swipe back",
+    )
     val ACTIONS = mapOf(
-        GestureAction.ASK to "Ask", GestureAction.PAUSE_RESUME to "Pause / resume", GestureAction.NEXT_PAGE to "Next page",
+        GestureAction.ASK to "Ask", GestureAction.MARK to "Mark a moment", GestureAction.PAUSE_RESUME to "Pause / resume", GestureAction.NEXT_PAGE to "Next page",
         GestureAction.PREV_PAGE to "Previous page", GestureAction.DISMISS to "Dismiss", GestureAction.NONE to "Nothing",
     )
+    /** What each action does, in plain words (shown under the gesture rows). */
+    val ACTION_HELP = mapOf(
+        GestureAction.ASK to "Ask: starts listening for a question (tap again to send). It also takes a mark, as a tap always has.",
+        GestureAction.MARK to "Mark a moment: takes a mark and one photo at once. The microphone stays closed. Undo it from the Marks list on the phone.",
+        GestureAction.PAUSE_RESUME to "Pause / resume: pauses or resumes capture.",
+        GestureAction.NEXT_PAGE to "Next page / Previous page: move between the glasses pages.",
+        GestureAction.DISMISS to "Dismiss: closes the card or answer on screen.",
+        GestureAction.NONE to "Nothing: the gesture does nothing.",
+    )
+    const val EXIT_WARNING = "Double-tap is not Pause / resume. The page exit (double-tap, then double-tap again to minimise) only works while Double-tap is Pause / resume. To leave the app, set Double-tap back or use Hi Rokid (long-press)."
     val ICON_CORNERS = mapOf(
         IconCorner.TOP_LEFT to "Top left", IconCorner.TOP_RIGHT to "Top right",
         IconCorner.BOTTOM_LEFT to "Bottom left", IconCorner.BOTTOM_RIGHT to "Bottom right",
@@ -114,6 +130,25 @@ object GlassesLabels {
     fun askUnavailable(c: VoiceCapabilities): String? = c.glasses.takeUnless { it == VoiceStatus.SUPPORTED }?.let(VoiceStatusText::glasses)
 }
 
+/** The checks behind the gesture rows: warnings only, the wearer decides. A long swipe with no entry of its own follows its short swipe. */
+object GestureRules {
+    const val NO_ASK = "No gesture is on Ask: you will not be able to ask from the glasses."
+    const val LONG_FOLLOWS = "A long swipe (two or more steps) does what its short swipe does until you give it its own action."
+
+    fun effective(map: Map<Gesture, GestureAction>): Map<Gesture, GestureAction> {
+        val base = Gesture.entries.filter { it != Gesture.SWIPE_FORWARD_LONG && it != Gesture.SWIPE_BACK_LONG }.associateWith { map[it] ?: GestureDefaults.map.getValue(it) }
+        return base + mapOf(
+            Gesture.SWIPE_FORWARD_LONG to (map[Gesture.SWIPE_FORWARD_LONG] ?: base.getValue(Gesture.SWIPE_FORWARD)),
+            Gesture.SWIPE_BACK_LONG to (map[Gesture.SWIPE_BACK_LONG] ?: base.getValue(Gesture.SWIPE_BACK)),
+        )
+    }
+
+    fun noAsk(map: Map<Gesture, GestureAction>): Boolean = GestureAction.ASK !in effective(map).values
+
+    /** The exit gate exists only while Double-tap is Pause / resume (the default). */
+    fun exitGateGone(map: Map<Gesture, GestureAction>): Boolean = effective(map).getValue(Gesture.DOUBLE_TAP) != GestureAction.PAUSE_RESUME
+}
+
 @Composable
 fun GlassesSettingsScreen(
     state: GlassesSettingsUiState,
@@ -123,6 +158,7 @@ fun GlassesSettingsScreen(
     onPosition: (HudPosition) -> Unit,
     onGesture: (Gesture, GestureAction) -> Unit,
     onReauthorize: () -> Unit,
+    onResetGestures: () -> Unit = {},
     onIconCorner: (IconCorner) -> Unit = {},
     onPopupSeconds: (Int) -> Unit = {},
     onWakeForCards: (Boolean) -> Unit = {},
@@ -181,14 +217,19 @@ fun GlassesSettingsScreen(
         }
         item {
             SettingsCard {
-                Text("Gestures", style = MaterialTheme.typography.titleMedium)
+                Text("Glasses gestures", style = MaterialTheme.typography.titleMedium)
                 val actions = GestureAction.entries
                 val disabled = if (state.askUnavailable != null) setOf(actions.indexOf(GestureAction.ASK)) else emptySet()
                 GlassesLabels.GESTURES.forEach { (g, label) ->
-                    val current = s.gestures[g] ?: GestureAction.NONE
+                    val current = GestureRules.effective(s.gestures).getValue(g)
                     ChoiceRow(label, actions.map { GlassesLabels.ACTIONS.getValue(it) }, actions.indexOf(current), { onGesture(g, actions[it]) }, tag = "gesture_${g.name}", disabled = disabled, disabledReason = state.askUnavailable)
                 }
                 state.askUnavailable?.let { NoticeText("Ask by voice from the glasses: $it — see Phone camera & mic", tag = "ask_unavailable") }
+                if (GestureRules.noAsk(s.gestures)) NoticeText(GestureRules.NO_ASK, error = true, tag = "no_ask_warning")
+                NoticeText(GestureRules.LONG_FOLLOWS, tag = "long_follows")
+                if (GestureRules.exitGateGone(s.gestures)) NoticeText(GlassesLabels.EXIT_WARNING, tag = "exit_warning")
+                GlassesLabels.ACTION_HELP.forEach { (a, text) -> NoticeText(text, tag = "help_${a.name}") }
+                SecondaryAction("Reset to defaults", onResetGestures, tag = "gestures_reset")
                 NoticeText("Long-press stays reserved for \"Hi Rokid\".")
             }
         }
