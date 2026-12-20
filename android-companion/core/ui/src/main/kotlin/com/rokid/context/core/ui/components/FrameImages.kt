@@ -112,15 +112,15 @@ fun FrameThumb(path: String?, modifier: Modifier = Modifier, size: Dp = 56.dp, o
     }
 }
 
-/** Large frame on black (Memory detail, Frame viewer). [maxPx] bounds the decoded size. [boxes] are drawn over the photo as it is shown with [ContentScale.Fit] (ignored for any other scale). */
+/** Large frame on black (Memory detail, Frame viewer). [maxPx] bounds the decoded size. [boxes] are drawn over the photo as it is shown with [ContentScale.Fit] (ignored for any other scale); [onBoxTap] hears a tap on a box (null: no-op). */
 @Composable
-fun FrameImage(path: String?, modifier: Modifier = Modifier, maxPx: Int = 1440, contentScale: ContentScale = ContentScale.Fit, boxes: List<LabelledBox> = emptyList()) {
+fun FrameImage(path: String?, modifier: Modifier = Modifier, maxPx: Int = 1440, contentScale: ContentScale = ContentScale.Fit, boxes: List<LabelledBox> = emptyList(), onBoxTap: ((BoxTap) -> Unit)? = null) {
     val load = rememberFrame(path, maxPx)
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         when (load) {
             is FrameLoad.Loaded -> {
                 Image(load.bitmap, contentDescription = "Photo", contentScale = contentScale, modifier = Modifier.fillMaxSize())
-                if (boxes.isNotEmpty() && contentScale == ContentScale.Fit) FrameBoxLayer(boxes, load.bitmap.width, load.bitmap.height)
+                if (boxes.isNotEmpty() && contentScale == ContentScale.Fit) FrameBoxLayer(boxes, load.bitmap.width, load.bitmap.height, onBoxTap = onBoxTap)
             }
             FrameLoad.Loading -> Unit
             FrameLoad.Missing -> Text("Photo no longer on this phone", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodyMedium)

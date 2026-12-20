@@ -43,6 +43,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.rokid.context.core.ui.components.BoxTap
 import com.rokid.context.core.ui.components.FrameImage
 import com.rokid.context.core.ui.components.LabelledBox
 import com.rokid.context.phone.ui.memory.Zoom
@@ -52,12 +53,12 @@ import com.rokid.context.phone.ui.memory.Zoom
  * edge to edge. The full-screen layer is a Dialog with its own zoom, so closing it returns to the view exactly as it was; its X (top left) and system Back both close it.
  */
 @Composable
-fun MomentPhoto(path: String, boxes: List<LabelledBox>, showBoxes: Boolean, onShowBoxes: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun MomentPhoto(path: String, boxes: List<LabelledBox>, showBoxes: Boolean, onShowBoxes: (Boolean) -> Unit, modifier: Modifier = Modifier, onBoxTap: ((BoxTap) -> Unit)? = null) {
     var full by rememberSaveable(path) { mutableStateOf(false) }
-    ZoomableFrame(path, modifier, boxes, showBoxes, onShowBoxes, onFullScreen = { full = true })
+    ZoomableFrame(path, modifier, boxes, showBoxes, onShowBoxes, onFullScreen = { full = true }, onBoxTap = onBoxTap)
     if (full) Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         ImmersiveWhileShown()
-        ZoomableFrame(path, Modifier.fillMaxSize().testTag("fullscreen_photo"), boxes, showBoxes, onShowBoxes, onClose = { full = false }, rounded = false)
+        ZoomableFrame(path, Modifier.fillMaxSize().testTag("fullscreen_photo"), boxes, showBoxes, onShowBoxes, onClose = { full = false }, rounded = false, onBoxTap = onBoxTap)
     }
 }
 
@@ -79,7 +80,7 @@ private fun ImmersiveWhileShown() {
 @Composable
 fun ZoomableFrame(
     path: String, modifier: Modifier, boxes: List<LabelledBox> = emptyList(), showBoxes: Boolean = true, onShowBoxes: (Boolean) -> Unit = {},
-    onFullScreen: (() -> Unit)? = null, onClose: (() -> Unit)? = null, rounded: Boolean = true,
+    onFullScreen: (() -> Unit)? = null, onClose: (() -> Unit)? = null, rounded: Boolean = true, onBoxTap: ((BoxTap) -> Unit)? = null,
 ) {
     var scale by remember(path) { mutableFloatStateOf(1f) }
     var offset by remember(path) { mutableStateOf(Offset.Zero) }
@@ -96,7 +97,7 @@ fun ZoomableFrame(
             .transformable(transform, canPan = { scale > Zoom.MIN })
             .pointerInput(path) { detectTapGestures(onDoubleTap = { scale = Zoom.MIN; offset = Offset.Zero }) },
     ) {
-        FrameImage(path, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }, boxes = if (showBoxes) boxes else emptyList())
+        FrameImage(path, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }, boxes = if (showBoxes) boxes else emptyList(), onBoxTap = onBoxTap)
         // the controls stay put while the photo zooms
         if (onFullScreen != null) ViewerButton(Icons.Outlined.Fullscreen, "Full screen", Modifier.align(Alignment.TopStart), "fullscreen_open", onFullScreen)
         if (onClose != null) ViewerButton(Icons.Outlined.Close, "Close full screen", Modifier.align(Alignment.TopStart), "fullscreen_close", onClose)

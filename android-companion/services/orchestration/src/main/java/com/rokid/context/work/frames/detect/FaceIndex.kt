@@ -25,6 +25,16 @@ class IndexedFace(val x: Float, val y: Float, val w: Float, val h: Float, val sc
 /** The faces of one photo and the size of the decoded image their boxes are measured in (the tag writer turns them into 0..1 boxes). */
 class IndexedPhoto(val imgW: Int, val imgH: Int, val faces: List<IndexedFace>)
 
+/** One indexed face as geometry only (fractions 0..1 of the decoded photo, the detector's score): the viewer's view of the index. It has no fingerprint field, so none can leave through it. */
+class FaceGeometry(val x: Float, val y: Float, val w: Float, val h: Float, val score: Float)
+
+/** What [FaceIndex.boxes] knows of one photo: [Faces] (at least one), [None] (the photo is not in the readable index), or [Unavailable] (naming is not in force, a wipe is owed, the bucket cannot be read or the photo is pending Forget: nothing is known, so nothing is drawn). */
+sealed class FaceBoxesRead {
+    class Faces(val faces: List<FaceGeometry>) : FaceBoxesRead()
+    object None : FaceBoxesRead()
+    object Unavailable : FaceBoxesRead()
+}
+
 /** Whether naming is in force: [ON]; [OFF] (switch off, recogniser missing, or the roster is DEFINITELY empty: the index must go); [UNKNOWN] (the roster could not be read just now: nothing is stored or wiped, dirty data waits). */
 enum class NamingState { ON, OFF, UNKNOWN }
 
@@ -112,6 +122,23 @@ class FaceIndex(
     }
 
     suspend fun get(frameId: String): IndexedPhoto? = lock.withLock { checkStart(); if (wipeUnfinished) return@withLock null; ensurePending(); if (frameId in pending) null else load(bucket(frameId))?.get(frameId) }
+
+    /**
+     * The boxes of one photo for the viewer, geometry only (never a fingerprint). Read-only: nothing is stored, repaired or wiped here, and a bucket is decrypted at most once per process like [get]. Unavailable (never "no faces")
+     * whenever the index cannot be trusted right now: naming not definitely in force, a wipe owed, the pending-Forget list or the bucket unreadable, or the photo pending Forget. The naming check comes after the index lock, as in [put].
+     */
+    suspend fun boxes(frameId: String): FaceBoxesRead = lock.withLock {
+        checkStart(); if (wipeUnfinished) return@withLock FaceBoxesRead.Unavailable
+        ensurePending(); if (!pendingLoaded || frameId in pending) return@withLock FaceBoxesRead.Unavailable
+        if (naming() != NamingState.ON) return@withLock FaceBoxesRead.Unavailable
+        val photo = (load(bucket(frameId)) ?: return@withLock FaceBoxesRead.Unavailable)[frameId] ?: return@withLock FaceBoxesRead.None
+        val faces = photo.faces.mapNotNull { f ->
+            val x = (f.x / photo.imgW).coerceIn(0f, 1f); val y = (f.y / photo.imgH).coerceIn(0f, 1f)
+            val w = (f.w / photo.imgW).coerceAtMost(1f - x); val h = (f.h / photo.imgH).coerceAtMost(1f - y)
+            if (w > 0f && h > 0f) FaceGeometry(x, y, w, h, f.score) else null
+        }
+        if (faces.isEmpty()) FaceBoxesRead.None else FaceBoxesRead.Faces(faces)
+    }
 
     /** Keeps [photo] for [frameId] in memory until [flush]. Refused (false) when the fence says the photo was forgotten, gone or Delete all ran since [generation] was captured, when a Forget of it is still pending, when its bucket cannot be read, or when there is nothing usable to keep. */
     suspend fun put(frameId: String, photo: IndexedPhoto, generation: Long): Boolean = lock.withLock {
@@ -267,6 +294,14 @@ object FaceIndexes {
             RosterRead.Unreadable -> NamingState.UNKNOWN
             is RosterRead.Roster -> if (r.people.isEmpty()) NamingState.UNKNOWN else NamingState.ON     // only corrupt entries left: not provably empty
         }
+    }
+
+    /** The viewer's read of one photo's face boxes (geometry only). Unavailable while naming is off (nothing is opened then); a cheap prefs check says when nothing is stored at all. Call off the main thread. */
+    suspend fun boxes(context: Context, frameId: String): FaceBoxesRead {
+        val app = context.applicationContext
+        if (!FaceNames.enabled(app)) return FaceBoxesRead.Unavailable
+        if (!mayExist(app)) return FaceBoxesRead.None
+        return runCatching { get(app).boxes(frameId) }.getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; FaceBoxesRead.Unavailable }
     }
 
     /** True when something may be stored (a cheap check, so "naming is off, wipe whatever is left" does not open the Keystore every time). */

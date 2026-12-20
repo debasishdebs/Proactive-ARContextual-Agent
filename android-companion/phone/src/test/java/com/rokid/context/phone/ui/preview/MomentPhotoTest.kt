@@ -25,6 +25,7 @@ import com.rokid.context.core.ui.components.BoxFraction
 import com.rokid.context.core.ui.components.BoxKind
 import com.rokid.context.core.ui.components.LabelledBox
 import com.rokid.context.core.ui.theme.PcTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -99,5 +100,47 @@ class MomentPhotoTest {
         live.value = emptyList()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().isEmpty() }
         compose.onAllNodesWithText("Ravi").assertCountEquals(0)
+    }
+
+    private val withUnnamed = MomentBoxes.merge(
+        "f1", boxes, com.rokid.context.work.frames.detect.FaceBoxesRead.Faces(listOf(com.rokid.context.work.frames.detect.FaceGeometry(0.1f, 0.6f, 0.2f, 0.2f, 0.9f), com.rokid.context.work.frames.detect.FaceGeometry(0.12f, 0.1f, 0.3f, 0.3f, 0.9f))),
+    )
+
+    @Test fun namedAndUnnamedBoxesAreDrawnTheOverlappingIndexFaceOnlyOnce() {
+        show(withUnnamed)
+        compose.onAllNodesWithTag("frame_box").assertCountEquals(3)
+        compose.onAllNodesWithText("Face").assertCountEquals(1)
+    }
+
+    @Test fun theEyeHidesTheUnnamedBoxesToo() {
+        show(withUnnamed)
+        compose.onNodeWithContentDescription("Hide boxes").performClick()
+        compose.onAllNodesWithTag("frame_box").assertCountEquals(0)
+    }
+
+    @Test fun fullScreenDrawsTheUnnamedBoxesAsWell() {
+        show(withUnnamed)
+        compose.onNodeWithTag("fullscreen_open").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().size == 6 }
+    }
+
+    @Test fun anUnavailableIndexDrawsNothingExtra() {
+        show(MomentBoxes.merge("f1", boxes, com.rokid.context.work.frames.detect.FaceBoxesRead.Unavailable))
+        compose.onAllNodesWithTag("frame_box").assertCountEquals(2); compose.onAllNodesWithText("Face").assertCountEquals(0)
+    }
+
+    @Test fun aTapOnABoxReportsItsKindAndKey() {
+        val path = photo(); val taps = mutableListOf<com.rokid.context.core.ui.components.BoxTap>()
+        val list = MomentBoxes.merge("f1", emptyList(), com.rokid.context.work.frames.detect.FaceBoxesRead.Faces(listOf(com.rokid.context.work.frames.detect.FaceGeometry(0.1f, 0.1f, 0.4f, 0.4f, 0.9f))))
+        compose.setContent { PcTheme { Box { MomentPhoto(path, list, true, {}, Modifier.fillMaxWidth().height(260.dp), onBoxTap = { taps += it }) } } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("frame_box").fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithTag("frame_box").performClick()
+        assertEquals(1, taps.size); assertEquals(com.rokid.context.core.ui.components.BoxTapKind.UNNAMED, taps[0].kind); assertEquals("f1:0.100,0.100,0.400,0.400", taps[0].faceKey)
+    }
+
+    @Test fun withoutACallbackABoxTapDoesNothing() {
+        show(withUnnamed)
+        compose.onAllNodesWithTag("frame_box")[2].performClick()
+        compose.onAllNodesWithTag("frame_box").assertCountEquals(3)
     }
 }

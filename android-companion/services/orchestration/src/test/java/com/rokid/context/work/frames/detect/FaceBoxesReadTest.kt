@@ -1,0 +1,91 @@
+package com.rokid.context.work.frames.detect
+
+import com.rokid.context.memory.forget.ForgetListeners
+import com.rokid.context.work.mydetails.InMemorySecureStore
+import com.rokid.context.work.mydetails.SecureStore
+import com.rokid.context.work.mydetails.StoreRead
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** v1.25: the viewer's read of one photo's face boxes: tri-state, geometry only, read-only. */
+class FaceBoxesReadTest {
+    private val photo = IndexedPhoto(80, 40, listOf(IndexedFace(8f, 10f, 40f, 30f, 0.9f, floatArrayOf(1f, 0f)), IndexedFace(60f, 0f, 40f, 20f, 0.7f, floatArrayOf(0f, 1f))))
+    @After fun tearDown() = ForgetListeners.clearForTests()
+
+    private fun index(store: SecureStore = InMemorySecureStore(), naming: NamingState = NamingState.ON, flag: () -> Boolean = { false }) =
+        FaceIndex(store, naming = { naming }, wipeFlagLoad = flag)
+
+    @Test fun anIndexedPhotoGivesItsBoxesAsFractionsWithTheScoreAndNothingElse() = runBlocking {
+        val i = index(); i.put("f1", photo, 0); i.flush()
+        val r = i.boxes("f1") as FaceBoxesRead.Faces
+        assertEquals(2, r.faces.size)
+        assertEquals(0.1f, r.faces[0].x, 0.0001f); assertEquals(0.25f, r.faces[0].y, 0.0001f); assertEquals(0.5f, r.faces[0].w, 0.0001f); assertEquals(0.75f, r.faces[0].h, 0.0001f); assertEquals(0.9f, r.faces[0].score, 0.0001f)
+        assertEquals("the second box is clipped to the photo", 0.25f, r.faces[1].w, 0.0001f)
+        // the result type has no fingerprint member
+        assertTrue(FaceGeometry::class.java.declaredFields.none { it.type.isArray || it.name.contains("embedding", true) })
+    }
+
+    @Test fun aPhotoNotInTheIndexIsNoneAndNothingIsWritten() = runBlocking {
+        val store = InMemorySecureStore(); val i = index(store)
+        assertTrue(i.boxes("f9") === FaceBoxesRead.None)
+        assertEquals(emptyList<String>(), store.names(""))
+    }
+
+    @Test fun namingOffOrUnknownIsUnavailableAndStoresAreUntouched() = runBlocking {
+        val store = InMemorySecureStore(); index(store).apply { put("f1", photo, 0); flush() }
+        for (n in listOf(NamingState.OFF, NamingState.UNKNOWN)) assertTrue(n.name, index(store, n).boxes("f1") === FaceBoxesRead.Unavailable)
+        assertTrue("nothing was wiped by a read", store.names(FaceIndex.PREFIX).isNotEmpty())
+    }
+
+    @Test fun aWipeOwedIsUnavailable() = runBlocking {
+        val store = InMemorySecureStore(); index(store).apply { put("f1", photo, 0); flush() }
+        assertTrue(index(store, flag = { true }).boxes("f1") === FaceBoxesRead.Unavailable)
+    }
+
+    @Test fun anUnreadableBucketIsUnavailableNeverNoFacesAndIsNotCachedOrOverwritten() = runBlocking {
+        val inner = InMemorySecureStore(); index(inner).apply { put("f1", photo, 0); flush() }
+        var broken = true
+        val store = object : SecureStore by inner {
+            override suspend fun getChecked(name: String): StoreRead = if (broken && name.startsWith("faceindex/") && !name.endsWith("pending") && !name.endsWith("wipeowed")) StoreRead.Unreadable else inner.getChecked(name)
+        }
+        val i = index(store)
+        assertTrue(i.boxes("f1") === FaceBoxesRead.Unavailable)
+        broken = false
+        assertTrue("the next read tries again", i.boxes("f1") is FaceBoxesRead.Faces)
+    }
+
+    @Test fun anUnreadablePendingListIsUnavailable() = runBlocking {
+        val inner = InMemorySecureStore(); index(inner).apply { put("f1", photo, 0); flush() }
+        val store = object : SecureStore by inner {
+            override suspend fun getChecked(name: String): StoreRead = if (name == "faceindex/pending") StoreRead.Unreadable else inner.getChecked(name)
+        }
+        assertTrue(index(store).boxes("f1") === FaceBoxesRead.Unavailable)
+    }
+
+    @Test fun aForgottenPhotoHasNoBoxesAtOnceAndAfterARestart() = runBlocking {
+        val store = InMemorySecureStore(); val i = index(store); ForgetListeners.register(i.listener())
+        i.put("f1", photo, 0); i.put("f2", photo, 0); i.flush()
+        assertTrue(i.boxes("f1") is FaceBoxesRead.Faces)
+        ForgetListeners.framesForgotten(listOf("f1"))
+        assertTrue(i.boxes("f1") !is FaceBoxesRead.Faces)
+        assertTrue("another photo is untouched", i.boxes("f2") is FaceBoxesRead.Faces)
+        assertTrue("a fresh process no longer has it", index(store).boxes("f1") === FaceBoxesRead.None)
+    }
+
+    @Test fun aForgetThatCouldNotRewriteItsBucketStillHidesTheBoxes() = runBlocking {
+        val store = InMemorySecureStore(); val i = index(store)
+        val mate = (0..1000).map { "m$it" }.first { (it.hashCode() and 0x7fffffff) % FaceIndex.BUCKETS == ("f1".hashCode() and 0x7fffffff) % FaceIndex.BUCKETS }
+        i.put("f1", photo, 0); i.put(mate, photo, 0); i.flush()     // a neighbour keeps the bucket non-empty, so the rewrite needs a put
+        store.putsBeforeFailure = 1; i.remove(listOf("f1"))
+        assertTrue(i.boxes("f1") === FaceBoxesRead.Unavailable)
+        assertTrue(index(store).boxes("f1") === FaceBoxesRead.Unavailable)     // a restart reads the persistent pending marker
+    }
+
+    @Test fun deleteAllLeavesNothingToRead() = runBlocking {
+        val store = InMemorySecureStore(); val i = index(store); i.put("f1", photo, 0); i.flush(); i.wipe()
+        assertTrue(i.boxes("f1") === FaceBoxesRead.None)
+    }
+}
