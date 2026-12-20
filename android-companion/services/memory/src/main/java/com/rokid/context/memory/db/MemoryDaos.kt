@@ -74,6 +74,10 @@ interface MemoryDao {
     /** Rows whose id starts with [prefix] (no wildcard characters: a plain substring compare), for write-once checks. */
     @Query("SELECT COUNT(*) FROM memory WHERE substr(id, 1, length(:prefix)) = :prefix") suspend fun existsWithPrefix(prefix: String): Int
 
+    /** Ids of the live PERSON notes whose id starts with [prefix] (a plain substring compare: `_` is no wildcard here), at most [limit]: a person's name notes are found by their OPAQUE id, never by the name slug two people can share. */
+    @Query("SELECT m.id FROM memory m WHERE m.type = 'PERSON' AND substr(m.id, 1, length(:prefix)) = :prefix AND ${ProvenanceSql.LIVE_DERIVED} LIMIT :limit")
+    suspend fun idsWithPrefix(prefix: String, limit: Int): List<String>
+
     /** Rows of ONE frame whose id starts with [prefix]: the frame is constrained too, so `f1_alt`'s rows never count for `f1`. */
     @Query("SELECT COUNT(*) FROM memory WHERE frameId = :frameId AND substr(id, 1, length(:prefix)) = :prefix") suspend fun existsFor(frameId: String, prefix: String): Int
 

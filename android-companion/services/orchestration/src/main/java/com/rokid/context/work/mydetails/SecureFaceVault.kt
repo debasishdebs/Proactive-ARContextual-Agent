@@ -11,11 +11,14 @@ import java.io.IOException
 import kotlinx.coroutines.sync.withLock
 
 /** What a roster read found: the people ([Roster], possibly none left readable), DEFINITELY nobody ([Empty]), or a failure that may pass ([Unreadable]: nothing can be concluded). */
-sealed class RosterRead { /** [unknown]: ids that have template or thumbnail entries but whose meta could not be read (an enrolment that is there but cannot be listed right now), and people whose negatives entry is corrupt (listed in [people] too, so the owner can reset them): never swept, and a names pass must not run past photos while any exists. */
+sealed class RosterRead { /** [unknown]: ids that have template or thumbnail entries but whose meta could not be read (an enrolment that is there but cannot be listed right now), and never swept, and a names pass must not run past photos while any exists. */
     class Roster(val people: List<EnrolledPerson>, val unknown: Set<String> = emptySet()) : RosterRead(); object Empty : RosterRead(); object Unreadable : RosterRead() }
 
 /** The roster of any vault with its certainty (only the encrypted vault can be unreadable). */
 suspend fun FaceVault.roster(): RosterRead = if (this is SecureFaceVault) peopleChecked() else people().let { if (it.isEmpty()) RosterRead.Empty else RosterRead.Roster(it) }
+
+/** [roster] read afresh, never from the cache (an owner action that deletes data decides on what is stored NOW). */
+suspend fun FaceVault.rosterFresh(): RosterRead = if (this is SecureFaceVault) peopleChecked(fresh = true) else roster()
 
 /**
  * The face vault kept in the encrypted [SecureStore] (v1.4.1): per person `faces/<id>/meta` (JSON name and, optionally, relation), `faces/<id>/templates` (a small binary float table) and, optionally, `faces/<id>/thumb` (JPEG) and `faces/<id>/negatives` (v1.26: the "Not them" faces, the same table format, at most 32). Everything is sealed
@@ -41,9 +44,9 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
      * The roster with its certainty, from ONE classified pass over `faces/`: [RosterRead.Empty] when the listing succeeded and no readable person is there and nothing failed transiently; [RosterRead.Unreadable] when the listing
      * or a person's entries failed in a way that may pass (the Keystore, the disk). A corrupt or half-saved person is definitely not a person: it never blocks Empty and is deleted best-effort. Entries outside `faces/` never count.
      */
-    suspend fun peopleChecked(): RosterRead {
+    suspend fun peopleChecked(fresh: Boolean = false): RosterRead {
         val hit = cached
-        if (hit != null && clock() - cachedAt < (if (hit === RosterRead.Unreadable) UNREADABLE_MS else CACHE_MS)) return hit
+        if (!fresh && hit != null && clock() - cachedAt < (if (hit === RosterRead.Unreadable) UNREADABLE_MS else CACHE_MS)) return hit
         val v = version.get()
         fun remember(r: RosterRead): RosterRead { if (version.get() == v) { cached = r; cachedAt = clock() }; return r }
         val listed = try { store.listChecked(PREFIX) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { return remember(RosterRead.Unreadable) }
@@ -75,12 +78,13 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
         if (read.isEmpty() && overlapped) return RosterRead.Unreadable
         if (notPeople.isNotEmpty() && overlapped) return RosterRead.Unreadable
         if (!clean && metaless.isNotEmpty() && read.isEmpty()) return remember(RosterRead.Unreadable)
-        val result = remember(if (read.isEmpty()) RosterRead.Empty else RosterRead.Roster(read, (if (clean) emptySet() else metaless.toSet()) + badNegatives))
+        val result = remember(if (read.isEmpty()) RosterRead.Empty else RosterRead.Roster(read, if (clean) emptySet() else metaless.toSet()))
         if (clean && notPeople.isNotEmpty() && saving.get() == 0 && version.get() == v) for (id in notPeople) runCatching { removeEntries(id) }     // a save writes the templates LAST: never sweep while one runs
+        if (clean && badNegatives.isNotEmpty() && saving.get() == 0 && version.get() == v) for (id in badNegatives) resetCorruptNegatives(id)
         return result
     }
 
-    /** [Person.negativesBad]: the negatives entry exists but is corrupt or malformed: the person is real, but what they must NOT be named for is unknown, so they are not named until the owner resets it. */
+    /** [Person.negativesBad]: the negatives entry is DEFINITELY corrupt (failed authentication or malformed): it counts as no negatives and is deleted (see [resetCorruptNegatives]); a merely unreadable one is never this. */
     private sealed class Read { class Person(val person: EnrolledPerson, val negativesBad: Boolean = false) : Read(); object Skipped : Read(); object Unreadable : Read() }
 
     private suspend fun readChecked(id: String): Read {
@@ -99,6 +103,16 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
         val name = m.optString("name", "").takeIf { it.isNotBlank() } ?: return Read.Skipped
         val templates = decode(tpl, MAX_TEMPLATES) ?: return Read.Skipped
         return Read.Person(EnrolledPerson(id, name, templates, thumb, m.optString("relation", "").takeIf { it.isNotBlank() }, negatives), negativesBad)
+    }
+
+    private val corrReset = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    override suspend fun takeCorrectionsReset(): Set<String> = HashSet(corrReset).also { corrReset.removeAll(it) }
+
+    /** A DEFINITELY corrupt negatives entry (the read said Corrupt, or the bytes are malformed) is deleted under the lock after a fresh look; only when the delete succeeded is the one-time "corrections reset" note kept. A failed delete leaves it for the next read. */
+    private suspend fun resetCorruptNegatives(id: String) = mutate.withLock {
+        val name = "$PREFIX$id$NEGATIVES"
+        val bad = when (val r = store.getChecked(name)) { is StoreRead.Data -> decode(r.bytes, MAX_NEGATIVES) == null; StoreRead.Corrupt -> true; else -> false }
+        if (bad) { drop(); try { store.delete(name); corrReset += id } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { } finally { drop() } }
     }
 
     /** Replaces the person's entries. Throws [IOException] when anything could not be stored; then no part of this person remains. */
@@ -150,42 +164,66 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
             when (store.getChecked("$PREFIX$personId$META")) {
                 is StoreRead.Data -> {}
                 // a remove or Delete all ran between the check and the write: no orphaned template may stay. Only a DEFINITE absence deletes anything
-                StoreRead.Absent, StoreRead.Corrupt -> { runCatching { store.delete("$PREFIX$personId$TEMPLATES") }; return false }
+                StoreRead.Absent, StoreRead.Corrupt -> { orphanGone("$PREFIX$personId$TEMPLATES"); return false }
                 StoreRead.Unreadable -> {}     // inconclusive (the Keystore, the disk): the new templates are stored and stay; the next roster read verifies the person
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { return false } finally { saving.decrementAndGet(); drop() }
         return true
     }
 
-    /** Adds one reference face (v1.26): the read of the current templates and the one atomic write happen under the vault lock, so a concurrent reference change is never lost. True without a write when the face is already a template; false when full, unreadable or corrupt (never written over what cannot be read). */
-    override suspend fun addTemplate(personId: String, embedding: FloatArray): Boolean = mutate.withLock {
+    /** The negatives as stored: Unreadable (a read that may pass) is null and must stop the caller; Absent is none; a DEFINITELY corrupt or malformed entry is none too (and [corrupt] says so, so the caller's write replaces it). */
+    private class Negs(val list: List<FloatArray>, val corrupt: Boolean)
+    private suspend fun readNegatives(personId: String): Negs? = when (val r = store.getChecked("$PREFIX$personId$NEGATIVES")) {
+        is StoreRead.Data -> decode(r.bytes, MAX_NEGATIVES)?.let { Negs(it, false) } ?: Negs(emptyList(), true)
+        StoreRead.Absent -> Negs(emptyList(), false)
+        StoreRead.Corrupt -> Negs(emptyList(), true)
+        StoreRead.Unreadable -> null
+    }
+
+    /**
+     * Adds one reference face (v1.26): the reads and the writes happen under the vault lock, so a concurrent change is never lost. The person's "Not them" faces that are this same face go first (one write; a crash between the two leaves the face
+     * unvetoed and not yet a template, and the repeat finishes), then the template. True without a write when nothing needs changing; false when full, unreadable (never written over what cannot be read), [guard] says no, or the store fails.
+     */
+    override suspend fun addTemplate(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean = mutate.withLock {
         if (!ID.matches(personId) || embedding.isEmpty() || embedding.size > MAX_DIM || !embedding.all { it.isFinite() }) return@withLock false
         if (store.getChecked("$PREFIX$personId$META") !is StoreRead.Data) return@withLock false
         val current = (store.getChecked("$PREFIX$personId$TEMPLATES") as? StoreRead.Data)?.let { decode(it.bytes, MAX_TEMPLATES) } ?: return@withLock false
-        if (current.any { it.contentEquals(embedding) }) return@withLock true
-        if (current.size >= MAX_TEMPLATES || current[0].size != embedding.size) return@withLock false
-        setTemplatesLocked(personId, current + embedding)
+        val negs = readNegatives(personId) ?: return@withLock false
+        val kept = negs.list.filter { !com.rokid.context.ai.detect.FaceMatcher.sameFace(it, embedding) }; val has = current.any { it.contentEquals(embedding) }
+        val negChanged = negs.corrupt || kept.size != negs.list.size
+        if (has && !negChanged) return@withLock true
+        if (!has && (current.size >= MAX_TEMPLATES || current[0].size != embedding.size)) return@withLock false
+        if (!guard()) return@withLock false
+        if (negChanged && !writeNegativesLocked(personId, kept)) return@withLock false
+        has || setTemplatesLocked(personId, current + embedding)
     }
 
-    /** Adds one "not this person" face (v1.26): the read of the current entry and the one atomic write happen under the vault lock, so two corrections never lose one another. An entry that cannot be read or is corrupt is never overwritten from an empty list (false: reset it first). */
-    override suspend fun addNegative(personId: String, embedding: FloatArray): Boolean = mutate.withLock {
+    /** Saves a person made from a face: [guard] is asked inside the lock right before the first write (Delete all or naming off since the photo was read refuses it). */
+    override suspend fun create(person: EnrolledPerson, guard: suspend () -> Boolean): Boolean = mutate.withLock {
+        if (!guard()) return@withLock false
+        try { saveLocked(person); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: IOException) { false }
+    }
+
+    /** Adds one "not this person" face (v1.26): the read of the current entry and the one atomic write happen under the vault lock, so two corrections never lose one another. An entry that cannot be READ right now is never overwritten; a definitely corrupt one is replaced. */
+    override suspend fun addNegative(personId: String, embedding: FloatArray, guard: suspend () -> Boolean): Boolean = mutate.withLock {
         if (!ID.matches(personId) || embedding.isEmpty() || embedding.size > MAX_DIM || !embedding.all { it.isFinite() }) return@withLock false
         if (store.getChecked("$PREFIX$personId$META") !is StoreRead.Data) return@withLock false
-        val current = when (val r = store.getChecked("$PREFIX$personId$NEGATIVES")) {
-            is StoreRead.Data -> decode(r.bytes, MAX_NEGATIVES) ?: return@withLock false
-            StoreRead.Absent -> emptyList()
-            else -> return@withLock false
-        }
+        val current = (readNegatives(personId) ?: return@withLock false).list
         if (current.isNotEmpty() && current[0].size != embedding.size) return@withLock false
+        if (!guard()) return@withLock false
         writeNegativesLocked(personId, (current.filter { !it.contentEquals(embedding) } + embedding).takeLast(MAX_NEGATIVES))
     }
 
-    /** Replaces the person's negatives; an empty list deletes the entry ("Reset corrections", which also clears a corrupt entry). */
+    /** Replaces the person's negatives; an empty list deletes the entry ("Reset corrections"): only after a definite read of it (present, corrupt or absent), never while it is merely unreadable. */
     override suspend fun setNegatives(personId: String, negatives: List<FloatArray>): Boolean = mutate.withLock {
         if (!ID.matches(personId) || negatives.size > MAX_NEGATIVES || negatives.any { it.isEmpty() || it.size > MAX_DIM || it.size != negatives[0].size || !it.all { x -> x.isFinite() } }) return@withLock false
         if (store.getChecked("$PREFIX$personId$META") !is StoreRead.Data) return@withLock false
+        if (negatives.isEmpty()) { val n = readNegatives(personId) ?: return@withLock false; if (n.list.isEmpty() && !n.corrupt) return@withLock true }
         writeNegativesLocked(personId, negatives)
     }
+
+    /** Deletes an entry the person's removal raced past. A failed delete is not hidden: the entry stays listed without a meta, and the next clean roster read sweeps it (that listing is the retry). */
+    private suspend fun orphanGone(name: String) { try { store.delete(name) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { drop() } }
 
     private suspend fun writeNegativesLocked(personId: String, negatives: List<FloatArray>): Boolean {
         val name = "$PREFIX$personId$NEGATIVES"
@@ -195,7 +233,7 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
             when (store.getChecked("$PREFIX$personId$META")) {
                 is StoreRead.Data -> {}
                 // a remove or Delete all ran between the check and the write: no orphaned negatives may stay. Only a DEFINITE absence deletes anything
-                StoreRead.Absent, StoreRead.Corrupt -> { runCatching { store.delete(name) }; return false }
+                StoreRead.Absent, StoreRead.Corrupt -> { orphanGone(name); return false }
                 StoreRead.Unreadable -> {}
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { return false } finally { saving.decrementAndGet(); drop() }
@@ -204,7 +242,19 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
 
     override suspend fun remove(personId: String) = mutate.withLock { drop(); try { if (ID.matches(personId)) removeEntries(personId) } finally { drop() } }
 
-    override suspend fun wipe() = mutate.withLock { drop(); try { deleteAll(store.names(PREFIX).sortedBy { if (it.endsWith(META)) 0 else 1 }) } finally { drop() } }     // meta first: a person is gone from the roster before any template goes
+    /**
+     * Removes every `faces/` entry, meta first (a person is gone from the roster before any template goes). The CHECKED listing is used: an entry whose header cannot be read is not in a plain names() listing, so a transient header failure must
+     * not look like "nothing there". Done only when the listing had no failure and a second listing shows nothing left; otherwise this throws and the caller keeps its wipe owed.
+     */
+    override suspend fun wipe() = mutate.withLock {
+        drop()
+        try {
+            val listed = store.listChecked(PREFIX)
+            deleteAll(listed.names.sortedBy { if (it.endsWith(META)) 0 else 1 })
+            val after = store.listChecked(PREFIX)
+            if (listed.transientFailures > 0 || after.transientFailures > 0 || after.names.isNotEmpty()) throw IOException("faces not all removed")
+        } finally { drop() }
+    }
 
     /** The meta goes FIRST (the roster lists by meta, and [setTemplates] re-checks it after its write), then the templates and the thumbnail. */
     private suspend fun removeEntries(id: String) = deleteAll(listOf(META, TEMPLATES, THUMB, NEGATIVES).map { "$PREFIX$id$it" })

@@ -33,24 +33,39 @@ interface FaceVault {
         return runCatching { save(p.withTemplates(templates)) }.isSuccess
     }
 
-    /** Adds one reference face (v1.26, "Who is this?") to the person's templates, in one step: false when the person is not there, the set is full ([FaceEnrolment.MAX_TEMPLATES]) or it could not be stored; true without a change when the same face is already one of them. The encrypted vault reads and writes under its lock, so it never loses a change made by someone else meanwhile. */
-    suspend fun addTemplate(personId: String, embedding: FloatArray): Boolean {
+    /**
+     * Adds one reference face (v1.26, "Who is this?") to the person's templates, in one step: it also drops the person's "Not them" faces that are this same face (else the face would stay vetoed). False when the person is not there, the set is
+     * full ([FaceEnrolment.MAX_TEMPLATES]), [guard] says no (asked inside the vault's lock right before the write: Delete all or naming off since the caller read the photo) or it could not be stored; true without a change when nothing needs changing. The encrypted vault reads and writes under its lock.
+     */
+    suspend fun addTemplate(personId: String, embedding: FloatArray, guard: suspend () -> Boolean = { true }): Boolean {
         val p = people().firstOrNull { it.id == personId } ?: return false
-        if (p.templates.any { it.contentEquals(embedding) }) return true
-        if (p.templates.size >= FaceEnrolment.MAX_TEMPLATES) return false
-        return runCatching { save(p.withTemplates(p.templates + embedding)) }.isSuccess
+        val kept = p.negatives.filter { !FaceMatcher.sameFace(it, embedding) }; val has = p.templates.any { it.contentEquals(embedding) }
+        if (has && kept.size == p.negatives.size) return true
+        if (!has && p.templates.size >= FaceEnrolment.MAX_TEMPLATES) return false
+        if (!guard()) return false
+        return try { save(p.withTemplates(if (has) p.templates else p.templates + embedding).withNegatives(kept)); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
     }
 
-    /** Adds one "not this person" face (v1.26) to the person's negatives, newest wins when [FaceEnrolment.MAX_NEGATIVES] are kept; false when the person is not there or it could not be stored. The encrypted vault does the read and the write in one step under its lock. */
-    suspend fun addNegative(personId: String, embedding: FloatArray): Boolean {
+    /** Saves a person made from a face ("Who is this?"): false when [guard] says no (asked inside the vault's lock right before the write) or it could not be stored; a failed save leaves no half person. */
+    suspend fun create(person: EnrolledPerson, guard: suspend () -> Boolean = { true }): Boolean {
+        if (!guard()) return false
+        return try { save(person); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
+    }
+
+    /** Ids whose unreadable-for-good "Not them" entry was found corrupt and reset since the last call (a one-time note the UI may show); the default has none. */
+    suspend fun takeCorrectionsReset(): Set<String> = emptySet()
+
+    /** Adds one "not this person" face (v1.26) to the person's negatives, newest wins when [FaceEnrolment.MAX_NEGATIVES] are kept; false when the person is not there, [guard] says no or it could not be stored. The encrypted vault does the read and the write in one step under its lock. */
+    suspend fun addNegative(personId: String, embedding: FloatArray, guard: suspend () -> Boolean = { true }): Boolean {
         val p = people().firstOrNull { it.id == personId } ?: return false
-        return runCatching { save(p.withNegatives((p.negatives.filter { !it.contentEquals(embedding) } + embedding).takeLast(FaceEnrolment.MAX_NEGATIVES))) }.isSuccess
+        if (!guard()) return false
+        return try { save(p.withNegatives((p.negatives.filter { !it.contentEquals(embedding) } + embedding).takeLast(FaceEnrolment.MAX_NEGATIVES))); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
     }
 
     /** Replaces the person's negatives (empty clears them: "Reset corrections"); false when the person is not there or it could not be stored. */
     suspend fun setNegatives(personId: String, negatives: List<FloatArray>): Boolean {
         val p = people().firstOrNull { it.id == personId } ?: return false
-        return runCatching { save(p.withNegatives(negatives)) }.isSuccess
+        return try { save(p.withNegatives(negatives)); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
     }
 }
 

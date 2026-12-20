@@ -109,4 +109,20 @@ class FaceMatcherTest {
         val odd = asha.withNegatives(listOf(floatArrayOf(1f, 0f, 0f)))
         assertEquals("p1", FaceMatcher.match(listOf(face(5.0)), listOf(odd)).single().person.id)
     }
+
+    // the margin is over the people who stay eligible: a person the owner ruled out is no competitor, in either order
+    private fun at(cos: Double) = Math.toDegrees(Math.acos(cos))
+    @Test fun aRuledOutPersonBelowTheWinnerDoesNotBlockItsMargin() {
+        val bob = person("b", "Bob", at(0.80)); val carol = withNegatives(person("c", "Carol", at(0.78)), 0.0); val dave = person("d", "Dave", at(0.60))
+        assertEquals("b", FaceMatcher.match(listOf(face(0.0)), listOf(bob, carol, dave)).single().person.id)
+        val notRuledOut = person("c", "Carol", at(0.78))
+        assertEquals("without the veto Carol is a real competitor", emptyList<Any>(), FaceMatcher.match(listOf(face(0.0)), listOf(bob, notRuledOut, dave)))
+    }
+    @Test fun aRuledOutPersonAboveTheWinnerIsNotACompetitorEither() {
+        val bob = person("b", "Bob", at(0.80)); val carol = withNegatives(person("c", "Carol", at(0.90)), 0.0); val dave = person("d", "Dave", at(0.60))
+        assertEquals("b", FaceMatcher.match(listOf(face(0.0)), listOf(carol, bob, dave)).single().person.id)
+    }
+    @Test fun sameFaceIsTheIdenticalOrNearlyIdenticalFingerprint() {
+        assertTrue(FaceMatcher.sameFace(vec(0.0), vec(0.0))); assertTrue(FaceMatcher.sameFace(vec(0.0), vec(5.0))); assertTrue(!FaceMatcher.sameFace(vec(0.0), vec(20.0)))
+    }
 }

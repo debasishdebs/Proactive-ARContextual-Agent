@@ -89,7 +89,7 @@ class FaceIndex(
     /** The bucket, or null when it could not be read (not cached: the next call tries again). */
     private suspend fun load(n: Int): MutableMap<String, IndexedPhoto>? {
         loaded[n]?.let { return it }
-        val m = when (val r = runCatching { store.getChecked("$PREFIX$n") }.getOrDefault(StoreRead.Unreadable)) {
+        val m = when (val r = try { store.getChecked("$PREFIX$n") } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { StoreRead.Unreadable }) {
             is StoreRead.Data -> decode(r.bytes)?.toMutableMap() ?: HashMap()
             StoreRead.Absent, StoreRead.Corrupt -> HashMap()
             StoreRead.Unreadable -> return null
@@ -100,7 +100,7 @@ class FaceIndex(
 
     private suspend fun ensurePending() {
         if (pendingLoaded) return
-        when (val r = runCatching { store.getChecked(PENDING) }.getOrDefault(StoreRead.Unreadable)) {
+        when (val r = try { store.getChecked(PENDING) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { StoreRead.Unreadable }) {
             is StoreRead.Data -> { pending += String(r.bytes, Charsets.UTF_8).lines().filter { it.isNotEmpty() }; pendingLoaded = true }
             StoreRead.Absent, StoreRead.Corrupt -> pendingLoaded = true
             StoreRead.Unreadable -> {}

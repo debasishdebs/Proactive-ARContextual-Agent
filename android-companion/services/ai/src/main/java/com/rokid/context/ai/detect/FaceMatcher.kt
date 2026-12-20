@@ -12,6 +12,10 @@ object FaceMatcher {
      */
     const val NEG_MARGIN = 0.02f
 
+    /** Two fingerprints at least this alike are the same face (a face given to a person again removes the identical "Not them" face). */
+    const val SAME_FACE = 0.98f
+    fun sameFace(a: FloatArray, b: FloatArray): Boolean = a.size == b.size && (a.contentEquals(b) || FaceDetection.cosine(a, b) >= SAME_FACE)
+
     /** [faceIndex] is the face's position in the list given to [match]. */
     class Match(val faceIndex: Int, val person: EnrolledPerson, val tier: FaceThresholds.Tier, val score: Float, val box: FaceBox)
 
@@ -22,9 +26,9 @@ object FaceMatcher {
         val best = HashMap<String, Match>()
         faces.forEachIndexed { i, f ->
             val e = f.embedding ?: return@forEachIndexed
-            // a person the owner said "not them" for this face is dropped from the top (so the runner-up's margin is over the people that remain); a vetoed person lower down stays a runner-up
+            // A person the owner said "not them" for this face is no candidate at all: the owner already ruled them out, so they neither win nor count as the runner-up (the margin is over the people who remain eligible).
             val scored = refs.map { (p, r) -> Triple(p, FaceDetection.cosine(e, r!!), if (p.templates.size > 1) FaceThresholds.Template.MULTI_PHOTO else FaceThresholds.Template.AVATAR_ONLY) }.sortedByDescending { it.second }
-                .let { all -> all.dropWhile { (p, score, _) -> vetoed(e, p, score) } }
+                .filterNot { (p, score, _) -> vetoed(e, p, score) }
             if (scored.isEmpty()) return@forEachIndexed
             val (p, score, kind) = scored.first()
             val second = scored.getOrNull(1)?.second ?: 0f
