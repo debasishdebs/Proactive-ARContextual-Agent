@@ -536,4 +536,43 @@ class FaceIndexPassTest {
         val j = FaceIndex(InMemorySecureStore().also { it.put("faceindex/5", byteArrayOf(1)) }, naming = { NamingState.OFF }, wipeFlagSave = { saved += it; true })
         assertTrue("buckets left with naming off", j.wipeOwedChecked()); assertEquals(listOf(true, true), saved)
     }
+
+    // ---- Codex P2 round: marker deletion, backoff ----
+    private class MarkerStore(val inner: InMemorySecureStore) : com.rokid.context.work.mydetails.SecureStore by inner {
+        @Volatile var failMarkerDelete = false; @Volatile var markerUnreadable = false
+        override suspend fun delete(name: String) { if (failMarkerDelete && name == "faceindex/wipeowed" && inner.get(name) != null) throw java.io.IOException("not deleted"); inner.delete(name) }
+        override suspend fun getChecked(name: String) = if (markerUnreadable && name == "faceindex/wipeowed") com.rokid.context.work.mydetails.StoreRead.Unreadable else inner.getChecked(name)
+    }
+
+    @Test fun theDurableFlagIsClearedOnlyAfterTheMarkerIsReallyDeleted() = runBlocking {
+        val store = MarkerStore(InMemorySecureStore()); val saved = mutableListOf<Boolean>()
+        store.put("faceindex/wipeowed", byteArrayOf(1)); store.put("faceindex/3", byteArrayOf(9))
+        store.failMarkerDelete = true
+        val i = FaceIndex(store, wipeFlagLoad = { true }, wipeFlagSave = { saved += it; true })
+        i.flush()
+        assertTrue("the marker is still there: a wipe is still owed", i.wipeOwed()); assertFalse("the flag was not cleared", false in saved)
+        assertEquals(listOf("faceindex/wipeowed"), store.names(FaceIndex.PREFIX))
+        assertTrue("a restart still sees it owed", FaceIndex(store).wipeOwedChecked())
+        store.failMarkerDelete = false; i.flush()
+        assertFalse(i.wipeOwed()); assertEquals(listOf(false), saved.filter { !it }); assertEquals(emptyList<String>(), store.names(FaceIndex.PREFIX))
+    }
+
+    @Test fun aSuccessfulWipeRetryEndsTheStartBackoffSoPutsWorkAtOnce() = runBlocking {
+        val store = MarkerStore(InMemorySecureStore()); store.put("faceindex/3", byteArrayOf(9))
+        store.markerUnreadable = true
+        val i = FaceIndex(store, wipeFlagLoad = { true }, clock = { 0L })
+        assertFalse(i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get())); assertTrue(i.notReady())     // the check failed: backoff starts
+        i.flush()     // the durable flag retries the wipe: buckets gone, marker deleted
+        store.markerUnreadable = false
+        assertTrue("no second wait for the backoff", i.put("f1", photo(floatArrayOf(1f, 0f)), MemoryWipe.generation.get()))
+    }
+
+    @Test fun aPhotoRefusedOnlyByTheBackoffMakesTheNamesPassBusyInsteadOfAdvancing() = runBlocking {
+        val store = MarkerStore(InMemorySecureStore()); store.markerUnreadable = true
+        val i = FaceIndex(store, clock = { 0L })
+        val frame = db.frameDao().byIds(listOf("f1")).first()
+        val run = FaceNamesPass.analyser(i, { listOf(asha) }, { Rgb(ByteArray(80 * 40 * 3), 80, 40) }, { listOf(ashaFace) }, StageTimes())
+        val refused = try { run(frame); null } catch (e: com.rokid.context.ai.detect.DetectionRefused) { e.reason }
+        assertEquals(com.rokid.context.ai.detect.DetectionRefused.Reason.BUSY, refused)
+    }
 }

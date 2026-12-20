@@ -99,4 +99,19 @@ class MomentBoxesTest {
         kotlinx.coroutines.withTimeout(2_000) { while (seen.last().isNotEmpty()) kotlinx.coroutines.delay(10) }
         writes.cancel(); job.cancel()
     }
+
+    // H1: a read slower than the debounce (Room or the index lock busy) must not be cancelled by unrelated signals
+    @Test fun aSlowReadIsNotCancelledByUnrelatedBumpsAndTheRemovalOfTheOpenPhotoStillEndsTheBoxes() = kotlinx.coroutines.runBlocking {
+        val version = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        val read = java.util.concurrent.atomic.AtomicReference<FaceBoxesRead>(FaceBoxesRead.Faces(listOf(geo(0.6f, 0.5f, 0.2f, 0.2f))))
+        val seen = java.util.concurrent.CopyOnWriteArrayList<List<com.rokid.context.core.ui.components.LabelledBox>>()
+        val job = kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            MomentBoxes.live("f1", kotlinx.coroutines.flow.flowOf(Unit), version, { emptyList() }, { kotlinx.coroutines.delay(250); read.get() }, debounceMs = 20).collect { seen += it }
+        }
+        val writes = kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Default) { while (true) { version.value += 1; kotlinx.coroutines.delay(10) } }
+        kotlinx.coroutines.withTimeout(5_000) { while (seen.isEmpty()) kotlinx.coroutines.delay(10) }
+        read.set(FaceBoxesRead.Unavailable)     // the open photo's entry is cleared while reads are slow and the backfill keeps signalling
+        kotlinx.coroutines.withTimeout(5_000) { while (seen.last().isNotEmpty()) kotlinx.coroutines.delay(10) }
+        writes.cancel(); job.cancel()
+    }
 }

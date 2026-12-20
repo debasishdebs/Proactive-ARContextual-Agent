@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.merge
 import com.rokid.context.work.frames.detect.FaceBoxesRead
 
@@ -44,12 +43,11 @@ object MomentBoxes {
 
     /**
      * The live boxes of one photo: re-read whenever the notes change AND whenever the face index changes ([indexChanges], at most once per window), so a Forget, Delete all, naming-off or wipe makes the unnamed boxes go even when no note
-     * changed. A newer trigger cancels a read in flight, and the result is for [frameId] only (the caller collects one flow per photo).
+     * changed. A read in flight is never cancelled by a newer trigger (slow Room or index reads would starve under a backfill's constant signals): triggers conflate to at most one pending refresh, which re-reads the open photo after the running one finishes, so a signal is never lost. The result is for [frameId] only (the caller collects one flow per photo).
      */
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun live(
         frameId: String, noteChanges: Flow<Unit>, indexChanges: Flow<Long>, notes: suspend () -> List<MemoryEntity>, index: suspend () -> FaceBoxesRead, debounceMs: Long = INDEX_DEBOUNCE_MS,
-    ): Flow<List<LabelledBox>> = merge(noteChanges, indexChanges.conflate().transform { emit(Unit); delay(debounceMs) }).mapLatest { merge(frameId, of(frameId, notes()), index()) }.distinctUntilChanged()
+    ): Flow<List<LabelledBox>> = merge(noteChanges, indexChanges.conflate().transform { emit(Unit); delay(debounceMs) }).conflate().map { merge(frameId, of(frameId, notes()), index()) }.distinctUntilChanged()
 
     private const val INDEX_DEBOUNCE_MS = 300L
 

@@ -49,7 +49,7 @@ object FaceNamesPass {
         else times.time(StageTimes.Stage.DECODE) { decode(f.path) }?.let { rgb ->
             val found = times.time(StageTimes.Stage.FACE) { faces(rgb) }.filter { it.embedding != null && it.box.w >= FaceThresholds.MIN_FACE_WIDTH_PX }
             if (!active()) throw DetectionRefused(DetectionRefused.Reason.SWITCHED_OFF)
-            index.put(f.id, IndexedPhoto(rgb.w, rgb.h, found.map { IndexedFace(it.box.x, it.box.y, it.box.w, it.box.h, it.box.score, it.embedding!!) }), generation)
+            if (!index.put(f.id, IndexedPhoto(rgb.w, rgb.h, found.map { IndexedFace(it.box.x, it.box.y, it.box.w, it.box.h, it.box.score, it.embedding!!) }), generation) && index.notReady()) throw DetectionRefused(DetectionRefused.Reason.BUSY)     // refused only because the index is not ready yet: the photo is tried again, not passed
             named(found, rgb.w, rgb.h, enrolled, times, epochs)
         }
     }

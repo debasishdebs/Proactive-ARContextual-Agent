@@ -71,7 +71,7 @@ class FaceIndex(
     private var pendingLoaded = false
     /** True from the start of a wipe until it is confirmed complete: nothing is read or stored meanwhile (a surviving bucket must never be served again), and every flush retries the wipe. */
     @Volatile private var wipeUnfinished = wipeFlagLoad()
-    private var startChecked = false
+    @Volatile private var startChecked = false
     private var startFailedAt: Long? = null
     private val _version = MutableStateFlow(0L)
     /** Bumped whenever what [boxes] would answer may have changed (a photo put, a Forget, a wipe, a flush): the viewer re-reads on it, so a Forget makes its boxes go without a notes change. In-process only; carries no data. */
@@ -79,13 +79,25 @@ class FaceIndex(
     private fun changed() { _version.value += 1 }
 
     /**
-     * Stored in two places (the prefs, and an entry in the encrypted store itself), so that one failing does not lose it; kept in memory regardless. At the first use the disk is also asked: buckets on disk while naming is
+     * Marks a wipe as owed, in two places (the prefs, and an entry in the encrypted store itself), so that one failing does not lose it; kept in memory regardless. At the first use the disk is also asked: buckets on disk while naming is
      * definitely out of force mean a wipe never finished (a flag that could not be stored anywhere).
      */
-    private suspend fun setWipeUnfinished(on: Boolean) {
-        wipeUnfinished = on
-        runCatching { wipeFlagSave(on) }
-        try { if (on) store.put(WIPE_OWED, byteArrayOf(1)) else store.delete(WIPE_OWED) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }     // either copy is enough; both failing leaves the in-memory flag
+    private suspend fun setWipeOwed() {
+        wipeUnfinished = true
+        runCatching { wipeFlagSave(true) }
+        try { store.put(WIPE_OWED, byteArrayOf(1)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }     // either copy is enough; both failing leaves the in-memory flag
+    }
+
+    /**
+     * Clears the owed-wipe flag, but ONLY once the marker in the store is definitely gone (the delete returned, which also means it was absent): a marker that could not be deleted keeps the flag, so the next flush retries.
+     * A successful delete also ends the start check's backoff, so the index is usable again at once.
+     */
+    private suspend fun clearWipeOwed(): Boolean {
+        try { store.delete(WIPE_OWED) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { return false }
+        wipeUnfinished = false
+        runCatching { wipeFlagSave(false) }
+        startFailedAt = null
+        return true
     }
 
     /**
@@ -109,6 +121,9 @@ class FaceIndex(
         changed()
         return true
     }
+    /** True while [put] is refused for a reason that passes (the start check is incomplete or a wipe is owed), so a caller must try the photo again later, not skip it. */
+    fun notReady(): Boolean = !startChecked || wipeUnfinished
+
     /** Whether a wipe is still owed (fingerprints may remain on disk). */
     fun wipeOwed(): Boolean = wipeUnfinished
 
@@ -221,7 +236,7 @@ class FaceIndex(
     private suspend fun wipeLocked() { try { wipeBody() } finally { changed() } }     // every wipe, whoever asked, tells the viewer
 
     private suspend fun wipeBody() {
-        setWipeUnfinished(true)
+        setWipeOwed()
         loaded.clear(); dirty.clear()
         var failed = false
         suspend fun drop(name: String) { try { store.delete(name) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed = true } }
@@ -232,7 +247,7 @@ class FaceIndex(
         if (!failed && remaining != null && remaining.isEmpty()) {
             drop(PENDING)
             val pendingLeft = try { store.names(PREFIX).any { it != WIPE_OWED } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
-            if (!failed && !pendingLeft) { pending.clear(); pendingLoaded = true; setWipeUnfinished(false); marker(false); return }
+            if (!failed && !pendingLeft && clearWipeOwed()) { pending.clear(); pendingLoaded = true; marker(false); return }
         }
         pendingLoaded = false     // the pending list on disk is still the truth: read it again
         pending.clear()
