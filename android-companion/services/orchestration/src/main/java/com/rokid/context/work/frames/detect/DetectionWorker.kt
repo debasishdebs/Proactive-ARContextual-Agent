@@ -103,10 +103,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         // a reference change whose old notes could not all be deleted is finished first (it also restarts this pass); both jobs share a bounded part of the budget
         val share = DetectionDrain.housekeepingShareMs(budgetMs)
         val housekeepingOver = { android.os.SystemClock.elapsedRealtime() - started >= share }
-        runCatching { FaceNames.retryPendingSweeps(app, vault, housekeepingOver) }     // an explicit step budget between Forget rounds: a sweep inside NonCancellable cannot be cut by a timeout
-        if (!housekeepingOver()) kotlinx.coroutines.withTimeoutOrNull(share - (android.os.SystemClock.elapsedRealtime() - started)) {
-            runCatching { index.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() } }     // photos forgotten while the index was not listening
-        }
+        namesHousekeeping(app, vault, index, db, scan.unknownPart.isNotEmpty(), housekeepingOver, share, started)
         val prefs = app.getSharedPreferences(PROGRESS_PREFS, Context.MODE_PRIVATE)
         val times = StageTimes()
         val left = deadline - android.os.SystemClock.elapsedRealtime()
@@ -122,7 +119,7 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             personPresent = { id -> FaceNamesPass.present(vault, id) { UnknownFaces.degraded(app, it) } },
             namingOn = { FaceNames.enabled(app) },
             times = times, timeUp = { android.os.SystemClock.elapsedRealtime() >= deadline },
-            analyse = FaceNamesPass.analyser(index, { FaceNamesPass.peopleOrRefuse(vault) { UnknownFaces.degraded(app, it) } }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times, active = { FaceNames.enabled(app) }, confidentOnly = { UnknownFaces.isDegraded(app) }))
+            analyse = FaceNamesPass.analyser(index, { FaceNamesPass.peopleOrRefuse(vault) { UnknownFaces.degraded(app, it) } }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times, active = { FaceNames.enabled(app) }, degraded = { UnknownFaces.isDegraded(app) }, modeOk = { UnknownFaces.modePart(app) == scan.unknownPart }))
         val o = DetectionDrain({ n -> try { runner.runOnce(n) } finally { index.flush() } }, android.os.SystemClock::elapsedRealtime, budgetMs = left, batch = NAMES_BATCH, stopped = { isStopped }).drain()
         val n = o.processed; val saved = o.tagged; val analysed = o.analysed; val state = o.last.name; val stageMs = o.times.logText()
         PcLog.i(TAG, "names run processed=$n tagged=$saved analysed=$analysed stop=$state $stageMs")
@@ -204,5 +201,17 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, req)
             enqueueChain(context, successor = false)     // start draining now; the worker ends at once while the switch is off
         }
+    }
+}
+
+/**
+ * What the names pass does before it matches: finish a pending sweep and prune the index of forgotten photos. While [degraded] (some saved face unreadable for long) it does NOTHING of this: the pass only adds new notes
+ * (no sweep retry, no index prune, no box upgrade, no re-check of old notes), so nothing is deleted while a reference is hidden.
+ */
+internal suspend fun namesHousekeeping(app: Context, vault: com.rokid.context.ai.detect.FaceVault, index: FaceIndex, db: com.rokid.context.memory.db.ContextDatabase, degraded: Boolean, housekeepingOver: () -> Boolean, share: Long, started: Long) {
+    if (degraded) return
+    runCatching { FaceNames.retryPendingSweeps(app, vault, housekeepingOver) }     // an explicit step budget between Forget rounds: a sweep inside NonCancellable cannot be cut by a timeout
+    if (!housekeepingOver()) kotlinx.coroutines.withTimeoutOrNull(share - (android.os.SystemClock.elapsedRealtime() - started)) {
+        runCatching { index.prune { ids -> db.frameDao().byIds(ids).map { it.id }.toSet() } }     // photos forgotten while the index was not listening
     }
 }

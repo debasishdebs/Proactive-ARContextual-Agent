@@ -97,7 +97,12 @@ class DetectionRunner(
                                 DetectionTagWriter.write(context, f.id, DetectionTagWriter.SOURCE_FACE, a.people, generation, model = "yunet")
                         }
                         var namingSkipped = false
-                        for ((personId, named) in a.names.groupBy({ it.personId }, { it.tag })) {
+                        val deg = a.degraded == true
+                        // clean names pass: a note written in degraded mode (deg:1) is re-checked with the full roster, and only those notes: kept when the same person still matches CONFIDENTLY, deleted otherwise
+                        if (a.degraded == false && !recheckDegradedNotes(f.id, a)) return result(Stop.BUSY)
+                        // degraded mode writes only CONFIDENT notes that carry the deg:1 token, whatever the producer handed over
+                        val toName = if (deg) a.names.filter { val t = it.tag.tags.split(' '); FaceNamesPass.DEGRADED_TOKEN in t && "tier:confident" in t } else a.names
+                        for ((personId, named) in toName.groupBy({ it.personId }, { it.tag })) {
                             if (!namingOn()) { namingSkipped = true; break }
                             if (a.epochs[personId]?.let { it != FaceNames.epoch(personId) } == true) { namingSkipped = true; break }     // the templates changed while this photo waited: it is matched again, never named with the old ones
                             if (!personPresent(personId)) { if (FaceNames.isRemoving(personId)) { namingSkipped = true; break } else continue }   // being removed or re-referenced: the photo is NOT passed (the same roster names it afterwards); a person missing from the roster is passed
@@ -107,9 +112,9 @@ class DetectionRunner(
                             // a note written before boxes existed gets its box added IN PLACE (same row); a refused store keeps the frame for the next run
                             val box = named.firstNotNullOfOrNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("box:") } }
                             if (FaceNames.isRemoving(personId)) { namingSkipped = true; break }     // marked while this photo was being written: the gate may have refused the note, so the photo is not passed
-                            if (box != null && namingOn() && addBox(f.id, source, box, generation) == DetectionTagWriter.Upgrade.FAILED) return result(Stop.BUSY)
+                            if (box != null && !deg && namingOn() && addBox(f.id, source, box, generation) == DetectionTagWriter.Upgrade.FAILED) return result(Stop.BUSY)
                             // removed while this photo was being written: sweep the note (Forget of the person ran before it existed)
-                            if (!personPresent(personId)) named.mapNotNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("person:") } }.distinct().forEach { FaceNames.sweep(context, it) }
+                            if (!deg && !personPresent(personId)) named.mapNotNull { t -> t.tags.split(' ').firstOrNull { it.startsWith("person:") } }.distinct().forEach { FaceNames.sweep(context, it) }
                         }
                         // a name was skipped because naming went off: the photo is NOT passed, so the same roster names it when naming is back
                         if (namingSkipped) return result(Stop.NOT_ALLOWED)
@@ -127,6 +132,17 @@ class DetectionRunner(
             }
         }
         return result(if (frames(cursor.get(), 1).isEmpty()) Stop.DONE else Stop.MORE)   // the limit ended the loop: is anything really left?
+    }
+
+    /** True when every degraded-mode note of this photo was settled (nothing to do, or the wrong ones deleted); false = a deletion was refused, the photo is tried again. */
+    private suspend fun recheckDegradedNotes(frameId: String, a: PhotoAnalysis): Boolean {
+        val prefix = "rokid_tag_${DetectionTagWriter.SOURCE_FACE_NAME}-"
+        val rows = com.rokid.context.memory.MemoryGraph.get(context).db.memoryDao().forFrames(listOf(frameId), 500)
+            .filter { it.type == com.rokid.context.ai.detect.DetectionTags.PERSON && it.id.startsWith(prefix) && FaceNamesPass.DEGRADED_TOKEN in it.tags.split(' ') }
+        if (rows.isEmpty()) return true
+        val keep = a.names.filter { "tier:confident" in it.tag.tags.split(' ') }.map { it.personId }.toSet()
+        val drop = rows.filter { it.id.removePrefix(prefix).substringBefore("_${frameId}_") !in keep }.map { it.id }
+        return drop.isEmpty() || com.rokid.context.orchestration.forget.ForgetActions.forgetFactsOutcome(context, drop).committed
     }
 
     companion object { const val MAX_FAILURES = 3; private const val BATCH = 100 }

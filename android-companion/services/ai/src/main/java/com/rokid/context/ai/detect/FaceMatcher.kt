@@ -9,8 +9,11 @@ object FaceMatcher {
     /** [faceIndex] is the face's position in the list given to [match]. */
     class Match(val faceIndex: Int, val person: EnrolledPerson, val tier: FaceThresholds.Tier, val score: Float, val box: FaceBox)
 
-    /** [confidentOnly] (degraded mode: some saved faces are unreadable): a POSSIBLE match writes nothing, so a look-alike of a person who cannot be read is never named "possibly". */
-    fun match(faces: List<FaceResult>, people: List<EnrolledPerson>, confidentOnly: Boolean = false): List<Match> {
+    /** Degraded mode only: the bar while some saved reference cannot be read. A look-alike of the hidden person would otherwise be a plain best match among the readable ones, so a name is written only for a CONFIDENT tier AND a score of at least [DEGRADED_MIN_SCORE] AND a lead of at least [DEGRADED_MIN_MARGIN] over the runner-up among the readable people. A missed name is better than a wrong name while a reference is hidden. */
+    const val DEGRADED_MIN_SCORE = 0.60f
+    const val DEGRADED_MIN_MARGIN = 0.10f
+
+    fun match(faces: List<FaceResult>, people: List<EnrolledPerson>, degraded: Boolean = false): List<Match> {
         if (people.isEmpty()) return emptyList()
         val refs = people.map { it to reference(it) }.filter { it.second != null }
         if (refs.isEmpty()) return emptyList()
@@ -21,7 +24,8 @@ object FaceMatcher {
             val (p, score, kind) = scored.first()
             val second = scored.getOrNull(1)?.second ?: 0f
             val tier = FaceThresholds.tier(score, second, f.box.w.toInt(), kind)
-            if (tier == FaceThresholds.Tier.UNKNOWN || (confidentOnly && tier != FaceThresholds.Tier.CONFIDENT)) return@forEachIndexed
+            if (tier == FaceThresholds.Tier.UNKNOWN) return@forEachIndexed
+            if (degraded && (tier != FaceThresholds.Tier.CONFIDENT || score < DEGRADED_MIN_SCORE || score - second < DEGRADED_MIN_MARGIN)) return@forEachIndexed
             val cur = best[p.id]
             if (cur == null || score > cur.score) best[p.id] = Match(i, p, tier, score, f.box)
         }

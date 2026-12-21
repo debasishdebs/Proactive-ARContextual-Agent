@@ -12,20 +12,20 @@ import com.rokid.context.work.mydetails.roster
  * The enrolled people are NOT part of it (v1.20): they drive the separate names pass, whose [namesSignature] changes when someone is enrolled or removed and restarts only that pass.
  * [faceIndexOn]: fingerprints are kept only while naming is in force (the switch on, the recogniser on the phone, at least one person enrolled): they are biometric. The names signature also holds whether the face detector is present: when it arrives the main scan restarts, and so does the names pass, so photos that got their face tag late are visited.
  */
-class ScanState(val vehicleOn: Boolean, val ocrOn: Boolean, val faceOn: Boolean, val enrolled: List<EnrolledPerson>, registry: Int, val faceIndexOn: Boolean = false, val rosterKnown: Boolean = true, unknownPart: String = "") {
+class ScanState(val vehicleOn: Boolean, val ocrOn: Boolean, val faceOn: Boolean, val enrolled: List<EnrolledPerson>, registry: Int, val faceIndexOn: Boolean = false, val rosterKnown: Boolean = true, val unknownPart: String = "", rosterSig: String? = null) {
     val naming get() = enrolled.isNotEmpty()
     val signature = "v${if (vehicleOn) 1 else 0}o${if (ocrOn) 1 else 0}f${if (faceOn) 1 else 0}r$registry"
-    val namesSignature = FaceNames.signature(enrolled) + "f${if (faceOn) 1 else 0}" + unknownPart
+    val namesSignature = (rosterSig ?: FaceNames.signature(enrolled)) + "f${if (faceOn) 1 else 0}" + unknownPart
 }
 
 /** The one place that works out [ScanState]: the worker runs by it and the progress screens compare the shared cursor with it. */
 object DetectionScan {
     suspend fun state(app: Context): ScanState {
         var rosterKnown = true
-        var unknownPart = ""
-        val enrolled = if (FaceNames.enabled(app) && DetectionEngines.faceNamesReady(app)) when (val r = FaceVaults.get().roster()) { is RosterRead.Roster -> { unknownPart = UnknownFaces.signaturePart(r.unknown, UnknownFaces.degraded(app, r.unknown)); r.people }; RosterRead.Empty -> { UnknownFaces.degraded(app, emptySet()); emptyList() }; RosterRead.Unreadable -> { rosterKnown = false; emptyList() } } else emptyList()
+        var unknownPart = ""; var rosterSig: String? = null
+        val enrolled = if (FaceNames.enabled(app) && DetectionEngines.faceNamesReady(app)) when (val r = FaceVaults.get().roster()) { is RosterRead.Roster -> { val deg = UnknownFaces.degraded(app, r.unknown); unknownPart = UnknownFaces.modePart(app); rosterSig = UnknownFaces.rosterSignature(app, r.people, r.unknown, deg); r.people }; RosterRead.Empty -> { UnknownFaces.degraded(app, emptySet()); unknownPart = UnknownFaces.modePart(app); rosterSig = UnknownFaces.rosterSignature(app, emptyList(), emptySet(), false); emptyList() }; RosterRead.Unreadable -> { rosterKnown = false; emptyList() } } else emptyList()
         val registry = OwnedVehiclesStore(app).all().map { it.type + it.registration }.sorted().hashCode()
-        return ScanState(DetectionEngines.vehicleReady(app), DetectionEngines.ocrReady(app), DetectionEngines.faceReady(app), enrolled, registry, enrolled.isNotEmpty(), rosterKnown, unknownPart)
+        return ScanState(DetectionEngines.vehicleReady(app), DetectionEngines.ocrReady(app), DetectionEngines.faceReady(app), enrolled, registry, enrolled.isNotEmpty(), rosterKnown, unknownPart, rosterSig)
     }
 
     /** How far the names pass may go: the main scan's position (a photo it has not reached has no face tag yet), or 0 when the main scan is restarting under another signature. */
