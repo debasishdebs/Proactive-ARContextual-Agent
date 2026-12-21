@@ -178,10 +178,10 @@ class PhoneMarkTimerTest {
         assertEquals(PhoneMarkText.PAUSED, PhoneMarkText.done(PhoneMarkResult.Marked(MarkPhotoReason.PAUSE_ZONE)))
     }
 
-    private fun TestScope.timerWith(photoState: (suspend (Long) -> String?)?, gates: MutableList<String?> = ArrayList(), recorderDelayMs: Long = 0, onSaving: () -> Unit = {}) = PhoneMarkTimer(
+    private fun TestScope.timerWith(photoState: (suspend (Long) -> String?)?, gates: MutableList<String?> = ArrayList(), recorderDelayMs: Long = 0, onSaving: () -> Unit = {}, gateNow: () -> String? = { null }) = PhoneMarkTimer(
         scope = backgroundScope, wallClock = { 1_000_000L + testScheduler.currentTime }, photoReason = { null },
         record = { _, _, gate -> onSaving(); kotlinx.coroutines.delay(recorderDelayMs); gates += gate() }, // the delay = waiting for the recorder lock; the gate is asked after it, like the recorder does
-        photoState = photoState,
+        photoState = photoState, gateNow = gateNow,
     )
 
     /** C4 risk: zero reached, the save waits on the recorder lock, the screen goes off, and the photo request goes out afterwards. */
@@ -201,6 +201,29 @@ class PhoneMarkTimerTest {
         val t = timerWith(null, gates, recorderDelayMs = 500)
         t.start(0); runCurrent(); advanceTimeBy(600); runCurrent()
         assertEquals(listOf<String?>(null), gates)
+    }
+
+    /** D1 risk: a pause, quiet hours or a screen lock that begins WHILE the save is suspended still lets the photo request go. */
+    @Test fun aGateThatFailsDuringTheSuspendedSaveStopsTheRequestButKeepsTheMark() = runTest {
+        for (token in listOf(MarkPhotoReason.CANCELLED, MarkPhotoReason.CAPTURE_PAUSED, MarkPhotoReason.PAUSE_ZONE)) {
+            var now: String? = null
+            val gates = ArrayList<String?>()
+            val t = timerWith(null, gates, recorderDelayMs = 2_000, gateNow = { now })
+            t.start(0); runCurrent(); advanceTimeBy(500)
+            now = token // begins during the write
+            advanceTimeBy(2_000); runCurrent()
+            assertEquals(listOf<String?>(token), gates)
+            assertEquals(PhoneMarkState.Done(PhoneMarkResult.Marked(token), null), t.state.value)
+        }
+    }
+
+    /** D3 risk: a stalled Room read keeps the card on "Asking the glasses" past the deadline. */
+    @Test fun aStalledPhotoReadStillEndsInNoAnswerAtTheDeadline() = runTest {
+        val t = timerWith({ kotlinx.coroutines.awaitCancellation() })
+        t.start(0); runCurrent(); advanceTimeBy(9_000); runCurrent()
+        assertEquals(PhoneMarkResult.Marked(null, PhotoFollow.WAITING), (t.state.value as PhoneMarkState.Done).result)
+        advanceTimeBy(1_100); runCurrent()
+        assertEquals(PhoneMarkResult.Marked(null, PhotoFollow.NO_ANSWER), (t.state.value as PhoneMarkState.Done).result)
     }
 
     /** C7 risk: the glasses answer the photo request (or do not) and Home says "Asking the glasses" forever. */

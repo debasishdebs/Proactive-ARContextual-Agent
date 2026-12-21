@@ -70,12 +70,12 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 
 /**
  * A countdown must not outlive the wearer's attention. The app-wide background and screen-off watch lives in the ViewModel (armed only while a countdown runs). Here only Home itself: leaving Home (another tab,
- * a screen) starts the 2 s grace after which an unfinished countdown is cancelled, coming back inside it keeps it; a rotation recreates this composition well inside the grace.
+ * a screen) starts its own 2 s grace (independent of the app-background one: reopening the app does not bring Home back) after which an unfinished countdown is cancelled, coming back inside it keeps it; a rotation recreates this composition well inside the grace.
  */
 @Composable
 private fun MarkMomentLifecycle(vm: com.rokid.context.phone.mark.MarkMomentViewModel) {
     androidx.compose.runtime.DisposableEffect(vm) {
-        vm.onForeground()
-        onDispose { vm.onBackground() }
+        vm.onHomeShown()
+        onDispose { vm.onHomeHidden() }
     }
 }

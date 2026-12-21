@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rokid.context.canvas.marks.MarkOrigin
 import com.rokid.context.canvas.marks.VoiceMark
+import com.rokid.context.core.model.MarkPhotoReason
 import com.rokid.context.core.model.zone.ZonePause
 import com.rokid.context.phone.canvas.MarkGraph
 import com.rokid.context.phone.hub.HubGraph
@@ -63,6 +64,8 @@ class MarkMomentViewModel(
     fun dismiss() = timer.dismiss()
     fun onBackground() = timer.onBackground()
     fun onForeground() = timer.onForeground()
+    fun onHomeHidden() = timer.onHomeHidden()
+    fun onHomeShown() = timer.onHomeShown()
     fun onScreenOff() = timer.onScreenOff()
 
     companion object {
@@ -83,11 +86,27 @@ class MarkMomentViewModel(
                         },
                         record = { atMs, reason, gate -> MarkGraph.recorder(app).applyVoice(listOf(VoiceMark.Mark(null)), MarkOrigin.PHONE_CHAT, atMs, reason, gate) },
                         photoState = { atMs -> MarkGraph.recorder(app).phonePhotoState(atMs) },
+                        gateNow = { syncGate(app) },
                     )
                 },
                 MarkDelayStore(app.getSharedPreferences(MarkDelayStore.PREFS, Context.MODE_PRIVATE)),
                 { e -> appGuard(app, e) },
             )
+        }
+
+        /**
+         * Every gate that can change while the save is suspended, read from in-memory state only (no suspension): screen off, a pause zone, an active pause record, quiet hours now.
+         * The database-backed pause read happened at zero; this catches what began after it.
+         */
+        private fun syncGate(app: Context): String? {
+            val now = System.currentTimeMillis()
+            val hub = HubGraph.get(app)
+            if (!(app.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive.let { it != false }) return MarkPhotoReason.CANCELLED
+            if (ZoneHold.held || hub.activePauses.value.any { ZonePause.isZoneRecord(it.pauseId) }) return MarkPhotoReason.PAUSE_ZONE
+            if (hub.activePauses.value.any { it.isActiveAt(now) }) return MarkPhotoReason.CAPTURE_PAUSED
+            val q = hub.hudSettings.value.quietHours
+            if (q != null && com.rokid.context.core.model.QuietWindow.occurrenceAt(q, now, java.time.ZoneId.systemDefault()) != null) return MarkPhotoReason.CAPTURE_PAUSED
+            return null
         }
 
         /** The process leaving the screen (the activity observer would die with Home's composition) and a screen-off broadcast, both registered on the application. */

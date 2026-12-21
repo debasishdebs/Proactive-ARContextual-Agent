@@ -71,6 +71,15 @@ class PhoneOriginMarkTest {
         assertEquals(MarkPhotoReason.CANCELLED, rec.phonePhotoState(t0))
     }
 
+    /** Pfix3 D1: the gate is read AFTER the mark is written (a lock or quiet hours during the write must count), and nothing is requested when it fails. */
+    @Test fun theGateIsReadAfterTheSaveNotBefore() = runBlocking<Unit> {
+        var seenAtGate = 0
+        rec.applyVoice(listOf(VoiceMark.Mark(null)), MarkOrigin.PHONE_CHAT, t0, null) { seenAtGate = runBlocking { dao.labels().size }; MarkPhotoReason.CAPTURE_PAUSED }
+        assertEquals("the mark was already saved when the gate was read", 1, seenAtGate)
+        assertEquals(MarkPhotoReason.CAPTURE_PAUSED, dao.labels().single().photo)
+        assertTrue(requests.isEmpty())
+    }
+
     /** v1.27 C7: the photo state of a phone mark: pending while waiting, the refusal token when the request could not be sent. */
     @Test fun thePhotoStateOfAPhoneMarkIsReadable() = runBlocking<Unit> {
         assertNull(rec.phonePhotoState(t0))

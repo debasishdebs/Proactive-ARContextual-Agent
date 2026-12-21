@@ -240,12 +240,12 @@ class MarkRecorder(
 
     /**
      * The one entry for every surface. A glasses origin joins the tap mark of its listen; a phone origin makes its OWN mark `mk:phone:<start>` (idempotent: the same start never makes a second one) and,
-     * when [phonePhotoDecided] (and then [lateGate], with the lock held) is null, asks the glasses for its photo through [phonePhoto] (one request per new mark; a request that cannot be sent leaves `glasses_not_connected`). [PHONE_CHAT][MarkOrigin.PHONE_CHAT]
-     * never reuses an earlier listen.
+     * when [phonePhotoDecided] is null, asks the glasses for its photo through [phonePhoto] (one request per new mark; a request that cannot be sent leaves `glasses_not_connected`). [lateGate] is the ONE synchronous
+     * check of every gate (screen, cancel, pauses, quiet hours), evaluated AFTER the mark is saved and immediately before the request with no suspension between: a token means the mark stays and no photo is asked for.
+     * [PHONE_CHAT][MarkOrigin.PHONE_CHAT] never reuses an earlier listen.
      */
     suspend fun applyVoice(commands: List<VoiceMark>, origin: MarkOrigin, nowMs: Long, phonePhotoDecided: String?, lateGate: (() -> String?)? = null): Boolean = lock.withLock {
-        // [lateGate] is asked HERE, with the lock held, because a caller may have waited for it: a non-null token (the screen went off meanwhile) means the photo is not requested
-        val phonePhotoReason = phonePhotoDecided ?: lateGate?.invoke()
+        val phonePhotoReason = phonePhotoDecided
         var cleanupLeft = false
         val glasses = origin.glasses
         val l = (if (origin == MarkOrigin.PHONE_CHAT) null else listen?.takeIf { it.glasses == glasses }) ?: Listen(nowMs, glasses = glasses).also { if (origin != MarkOrigin.PHONE_CHAT) listen = it }
@@ -253,8 +253,8 @@ class MarkRecorder(
         val srcVoice = when (origin) { MarkOrigin.GLASSES_VOICE -> SRC_VOICE; MarkOrigin.PHONE_VOICE -> SRC_PHONE_VOICE; MarkOrigin.PHONE_CHAT -> SRC_PHONE_CHAT }
         var momentId: String? = null
         for (c in commands) when (c) {
-            is VoiceMark.Mark -> momentId = ensureMoment(l, f, srcVoice, momentId, c.intent, nowMs, phonePhotoReason)
-            is VoiceMark.Retro -> momentId = ensureMoment(l, f, SRC_RETRO, momentId, c.intent, nowMs, phonePhotoReason)
+            is VoiceMark.Mark -> momentId = ensureMoment(l, f, srcVoice, momentId, c.intent, nowMs, phonePhotoReason, lateGate)
+            is VoiceMark.Retro -> momentId = ensureMoment(l, f, SRC_RETRO, momentId, c.intent, nowMs, phonePhotoReason, lateGate)
             VoiceMark.Undo -> {
                 val target = momentId ?: l.bound ?: newestUndoable(nowMs)
                 if (target != null) {
@@ -276,7 +276,7 @@ class MarkRecorder(
         l.bound?.let { id -> val at = dao.label(id)?.atMs; dao.retagLabel(id, SRC_ASK_TAP); at?.let(onChanged) }
     }
 
-    private suspend fun ensureMoment(l: Listen, f: DaoFence, source: String, already: String?, intent: String?, nowMs: Long, phonePhotoReason: String?): String? {
+    private suspend fun ensureMoment(l: Listen, f: DaoFence, source: String, already: String?, intent: String?, nowMs: Long, phonePhotoReason: String?, lateGate: (() -> String?)?): String? {
         val id = already ?: l.bound ?: if (l.glasses) "vm:${l.startAt}:g" else MarkRef.labelId(MarkRef.of(PHONE_EPOCH, l.startAt))
         if (already == null) {
             if (l.bound != null) { val at = dao.label(id)?.atMs; dao.retagLabel(id, source); at?.let(onChanged) }
@@ -284,7 +284,7 @@ class MarkRecorder(
                 val reason = if (source == SRC_RETRO) MarkPhotoReason.RETRO else if (l.glasses) MarkPhotoReason.NO_PHOTO_SUPPORT else phonePhotoReason ?: MarkPhotoReason.PENDING
                 if (dao.insertLabelFenced(CanvasLabelEntity(id, KIND_MOMENT, source, MOMENT, l.startAt, provenance = "clock:receipt" + callTag(), deletionCounter = f.now().counter, createdAt = wallClock(), photo = reason), f)) {
                     onRecorded(l.startAt)
-                    if (reason == MarkPhotoReason.PENDING) requestPhoto(id, l.startAt)
+                    if (reason == MarkPhotoReason.PENDING) requestPhoto(id, l.startAt, lateGate)
                 }
             }
         }
@@ -298,7 +298,13 @@ class MarkRecorder(
     }
 
     /** The one photo request of a new phone-origin mark. A request that cannot be sent now makes the mark's reason `glasses_not_connected` (the mark itself stays). */
-    private suspend fun requestPhoto(labelId: String, startAt: Long) {
+    private suspend fun requestPhoto(labelId: String, startAt: Long, lateGate: (() -> String?)?) {
+        // the last gate check: synchronous, after the suspending save, and nothing suspends between it and the send (the lock only orders callers)
+        val refused = try { lateGate?.invoke() } catch (e: Exception) { MarkPhotoReason.CANCELLED }
+        if (refused != null) {
+            if (dao.markPhotoFailed(labelId, refused)) { log("mark photo not requested: gate"); onRecorded(startAt) }
+            return
+        }
         val sent = try { phonePhoto?.request(MarkRef.of(PHONE_EPOCH, startAt)) ?: false } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
         if (sent) { log("mark photo requested"); return }
         if (dao.markPhotoFailed(labelId, MarkPhotoReason.GLASSES_NOT_CONNECTED)) { log("mark photo request not sent"); onRecorded(startAt) }

@@ -53,6 +53,26 @@ class MarkMomentViewModelTest {
         assertTrue(v.state.value is PhoneMarkState.Done)
     }
 
+    /** D2 risk: reopening the app clears the Home-hidden condition, so the photo request goes out with Home still hidden. */
+    @Test fun reopeningTheAppDoesNotClearAHiddenHome() = runTest(dispatcher) {
+        val v = vm(); v.chooseDelay(5); v.mark(); runCurrent()
+        advanceTimeBy(500); v.onHomeHidden()
+        advanceTimeBy(500); v.onBackground()
+        advanceTimeBy(500); v.onForeground() // reopened inside 2 s; Home is still on another tab
+        advanceTimeBy(1_100); runCurrent()
+        assertEquals(PhoneMarkState.Idle, v.state.value) // Home-hidden 2 s elapsed
+        advanceTimeBy(10_000); runCurrent()
+        assertTrue(marks.isEmpty())
+    }
+
+    @Test fun backgroundAloneStillCancelsAndHomeBackKeepsTheCountdown() = runTest(dispatcher) {
+        val v = vm(); v.chooseDelay(5); v.mark(); runCurrent()
+        v.onHomeHidden(); advanceTimeBy(500); v.onHomeShown(); advanceTimeBy(3_000)
+        assertTrue(v.state.value is PhoneMarkState.Counting)
+        v.onBackground(); advanceTimeBy(500); v.onForeground(); advanceTimeBy(3_000); runCurrent()
+        assertEquals(1, marks.size)
+    }
+
     @Test fun cancelThroughTheViewModelMarksNothing() = runTest(dispatcher) {
         val v = vm(); v.chooseDelay(5); v.mark(); runCurrent(); v.cancel(); advanceTimeBy(10_000); runCurrent()
         assertTrue(marks.isEmpty()); assertEquals(PhoneMarkState.Idle, v.state.value)
