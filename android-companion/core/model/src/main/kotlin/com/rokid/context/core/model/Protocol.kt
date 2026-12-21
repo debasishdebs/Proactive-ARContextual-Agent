@@ -1,7 +1,14 @@
 package com.rokid.context.core.model
 
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /** Bump on any incompatible change to a message below (spec §1.5). */
 const val PROTOCOL_VERSION = 1
@@ -221,9 +228,43 @@ data class StateFrame(
 @Serializable
 enum class HudPosition { TOP_LEFT, TOP_CENTER, TOP_RIGHT, CENTER_LEFT, CENTER, CENTER_RIGHT, BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT }
 
-/** Long-press is reserved for "Hi Rokid" and vertical swipes are not sensed (spec §3.5), so they are not listed. */
-@Serializable enum class Gesture { TAP, DOUBLE_TAP, SWIPE_FORWARD, SWIPE_BACK }
-@Serializable enum class GestureAction { ASK, PAUSE_RESUME, NEXT_PAGE, PREV_PAGE, DISMISS, NONE }
+/**
+ * Long-press is reserved for "Hi Rokid" and vertical swipes are not sensed (spec §3.5), so they are not listed. v1.27: the two LONG swipes (two or more steps) are assignable;
+ * a long swipe with no entry of its own behaves exactly as its short swipe (see InputRouter), and [GestureDefaults.map] has no entry for them.
+ */
+@Serializable enum class Gesture { TAP, DOUBLE_TAP, SWIPE_FORWARD, SWIPE_BACK, SWIPE_FORWARD_LONG, SWIPE_BACK_LONG }
+/**
+ * What a gesture does. [MARK] (v1.27) takes a mark and its photo at once and never opens the microphone. A phone and glasses on different builds must still read each other's settings: a value this build
+ * does not know (a newer action) decodes to [NONE] ([GestureActionSerializer]; `coerceInputValues` does not reach the values of a map), so the rest of the settings message is never dropped.
+ * An OLDER build without [MARK] would reject the whole `pc_settings` that names it, so the wire's legacy `gestures` field never carries it (see [GestureDefaults.legacy]); the full map travels in
+ * [HudSettings.gesturesV2] as plain strings that an old build ignores as an unknown key.
+ */
+@Serializable(with = GestureActionSerializer::class)
+enum class GestureAction { ASK, MARK, PAUSE_RESUME, NEXT_PAGE, PREV_PAGE, DISMISS, NONE }
+
+/**
+ * The gesture map on the wire: names as before. A key this build does not know (a newer gesture) is skipped and an action it does not know is [GestureAction.NONE], so a settings message
+ * from a build with more gestures or actions is never dropped as a whole.
+ */
+object GestureMapSerializer : KSerializer<Map<Gesture, GestureAction>> {
+    private val raw = kotlinx.serialization.builtins.MapSerializer(String.serializer(), String.serializer())
+    override val descriptor: SerialDescriptor = raw.descriptor
+    /** Only what an old build can decode (see [GestureDefaults.legacy]): an old decoder rejects the whole message on one unknown gesture or action. */
+    override fun serialize(encoder: Encoder, value: Map<Gesture, GestureAction>) = encoder.encodeSerializableValue(raw, GestureDefaults.legacy(value).entries.associate { it.key.name to it.value.name })
+    override fun deserialize(decoder: Decoder): Map<Gesture, GestureAction> = buildMap {
+        for ((k, v) in decoder.decodeSerializableValue(raw)) {
+            val g = Gesture.entries.firstOrNull { it.name == k } ?: continue
+            put(g, GestureAction.entries.firstOrNull { it.name == v } ?: GestureAction.NONE)
+        }
+    }
+}
+
+/** The name on the wire, as before; an unknown name is [GestureAction.NONE]. */
+object GestureActionSerializer : KSerializer<GestureAction> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("GestureAction", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: GestureAction) = encoder.encodeString(value.name)
+    override fun deserialize(decoder: Decoder): GestureAction = decoder.decodeString().let { n -> GestureAction.entries.firstOrNull { it.name == n } ?: GestureAction.NONE }
+}
 
 object GestureDefaults {
     val map: Map<Gesture, GestureAction> = mapOf(
@@ -232,6 +273,24 @@ object GestureDefaults {
         Gesture.SWIPE_FORWARD to GestureAction.NEXT_PAGE,
         Gesture.SWIPE_BACK to GestureAction.PREV_PAGE,
     )
+
+    private val LEGACY_GESTURES = setOf(Gesture.TAP, Gesture.DOUBLE_TAP, Gesture.SWIPE_FORWARD, Gesture.SWIPE_BACK)
+
+    /** The part of [map] a build from before v1.27 understands: its four gestures, with [GestureAction.MARK] (unknown to it) as [GestureAction.NONE]. */
+    fun legacy(map: Map<Gesture, GestureAction>): Map<Gesture, GestureAction> =
+        map.filterKeys { it in LEGACY_GESTURES }.mapValues { if (it.value == GestureAction.MARK) GestureAction.NONE else it.value }
+
+    /** [HudSettings.gesturesV2] read leniently: a gesture or action name this build does not know is ignored (that gesture then keeps its default). */
+    fun parse(raw: Map<String, String>): Map<Gesture, GestureAction> = buildMap {
+        for ((k, v) in raw) {
+            val g = Gesture.entries.firstOrNull { it.name == k } ?: continue
+            put(g, GestureAction.entries.firstOrNull { it.name == v } ?: continue)
+        }
+    }
+
+    /** Double-tap is the exit gesture as well as pause / resume: it is never reassigned, whatever a (old, hand-edited or buggy) map says, so the wearer cannot be trapped on a page. */
+    fun fixed(map: Map<Gesture, GestureAction>): Map<Gesture, GestureAction> =
+        if (map[Gesture.DOUBLE_TAP].let { it == null || it == GestureAction.PAUSE_RESUME }) map else map + (Gesture.DOUBLE_TAP to GestureAction.PAUSE_RESUME)
 }
 
 /** Local-time window in minutes after midnight; wraps past midnight when start > end; start == end = none. */
@@ -254,7 +313,10 @@ data class HudSettings(
     val verbosity: Verbosity = Verbosity.MEDIUM,
     val scale: Float = 0.4f,
     val position: HudPosition = HudPosition.BOTTOM_CENTER,
-    val gestures: Map<Gesture, GestureAction> = GestureDefaults.map,
+    /** The gesture map as a build from before v1.27 can read it (see [GestureDefaults.legacy]); read the real one with [gestureMap] and write it with [withGestures]. */
+    @Serializable(with = GestureMapSerializer::class) val gestures: Map<Gesture, GestureAction> = GestureDefaults.map,
+    /** v1.27, additive: the full gesture map as plain strings (newer gestures and [GestureAction.MARK] included); empty = [gestures] is the whole map. Old builds ignore the key. */
+    val gesturesV2: Map<String, String> = emptyMap(),
     val captureIntervalSec: Int = 300,
     /** Ignored since keyframe capture ([captureMode] supersedes it); kept for wire compatibility. */
     val burstOnChange: Boolean = true,
@@ -370,7 +432,16 @@ data class HudSettings(
     val hudHost: HudHost = HudHost.PCA,
     /** Card wake-up, additive: the glasses may switch their screen on (briefly, rate limited) when the phone auto-opens a place card while the screen is off. Absent (an old phone) = true. */
     val wakeForCards: Boolean = true,
-)
+) {
+    /** The wearer's gesture map: [gesturesV2] when it is present (new phone), else the legacy [gestures] (old phone). Double-tap is always Pause / resume ([GestureDefaults.fixed]). */
+    fun gestureMap(): Map<Gesture, GestureAction> = GestureDefaults.fixed(if (gesturesV2.isEmpty()) gestures else GestureDefaults.parse(gesturesV2))
+
+    /** Writes [map] both ways: the legacy field an old build can read, and the full map in [gesturesV2] (omitted when it is just the defaults). */
+    fun withGestures(map: Map<Gesture, GestureAction>): HudSettings {
+        val full = GestureDefaults.fixed(map)
+        return copy(gestures = GestureDefaults.legacy(full), gesturesV2 = if (full == GestureDefaults.map) emptyMap() else full.entries.associate { it.key.name to it.value.name })
+    }
+}
 
 /** Who draws the HUD popups and cards: PCA's own glasses app (default) or the Rokid Nexus bridge (opt-in, one host at a time). */
 @Serializable enum class HudHost { PCA, NEXUS }
@@ -625,6 +696,8 @@ object MarkPhotoReason {
     const val UNKNOWN_SESSION = "unknown_session"
     /** Pause zones: a mark photo is refused while a `zone:` pause record is active (photographing is not allowed there). */
     const val PAUSE_ZONE = "pause_zone"
+    /** v1.27: the owner paused capture (manual pause or quiet hours); a phone countdown then marks without asking for a photo. */
+    const val CAPTURE_PAUSED = "capture_paused"
     /** Only a short token is ever stored: a wild value from the wire is cut and cleaned. */
     fun clean(raw: String): String = raw.filter { it.isLetterOrDigit() || it == '_' }.take(32).ifEmpty { NO_FRAME }
 }

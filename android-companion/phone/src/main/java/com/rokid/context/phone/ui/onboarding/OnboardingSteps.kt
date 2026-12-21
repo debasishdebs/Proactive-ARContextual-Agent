@@ -29,6 +29,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import com.rokid.context.core.model.Gesture
 import com.rokid.context.core.model.GestureAction
 import com.rokid.context.core.model.GestureDefaults
+import com.rokid.context.phone.ui.settings.glasses.GlassesLabels
 import com.rokid.context.core.model.LinkState
 import com.rokid.context.core.ui.components.SegmentedSwitch
 import com.rokid.context.prompt.ReplyLanguage
@@ -210,12 +211,17 @@ private fun PersonaBody(p: PersonaState, cb: StepCallbacks) {
     }
 }
 
-/** Read-only, from the same defaults the glasses use. */
+/** Read-only, from the same defaults the glasses use (or the wearer's own map). Long-press is always Hi Rokid. */
 fun gestureLines(map: Map<Gesture, GestureAction> = GestureDefaults.map): List<String> = buildList {
-    fun a(g: Gesture) = map[g]
-    a(Gesture.TAP)?.takeIf { it == GestureAction.ASK }?.let { add("Tap \u2014 Ask") }
-    a(Gesture.DOUBLE_TAP)?.takeIf { it == GestureAction.PAUSE_RESUME }?.let { add("Double-tap \u2014 Pause / resume") }
-    if (a(Gesture.SWIPE_FORWARD) == GestureAction.NEXT_PAGE || a(Gesture.SWIPE_BACK) == GestureAction.PREV_PAGE) add("Swipe \u2014 Next / previous page")
+    fun a(g: Gesture) = map[g] ?: GestureDefaults.map.getValue(g)
+    fun words(x: GestureAction) = GlassesLabels.ACTIONS.getValue(x)
+    if (a(Gesture.TAP) != GestureAction.NONE) add("Tap \u2014 ${words(a(Gesture.TAP))}")
+    if (a(Gesture.DOUBLE_TAP) != GestureAction.NONE) add("Double-tap \u2014 ${words(a(Gesture.DOUBLE_TAP))}")
+    if (a(Gesture.SWIPE_FORWARD) == GestureAction.NEXT_PAGE && a(Gesture.SWIPE_BACK) == GestureAction.PREV_PAGE) add("Swipe \u2014 Next / previous page")
+    else {
+        if (a(Gesture.SWIPE_FORWARD) != GestureAction.NONE) add("Swipe forward \u2014 ${words(a(Gesture.SWIPE_FORWARD))}")
+        if (a(Gesture.SWIPE_BACK) != GestureAction.NONE) add("Swipe back \u2014 ${words(a(Gesture.SWIPE_BACK))}")
+    }
     add("Long-press \u2014 Hi Rokid (reserved)")
 }
 

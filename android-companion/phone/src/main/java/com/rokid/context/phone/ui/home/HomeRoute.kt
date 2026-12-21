@@ -30,6 +30,10 @@ fun HomeRoute(deps: PhoneDeps, nav: NavController, onBanner: (BannerAction, (Ban
     val appContext = LocalContext.current.applicationContext
     val vm = viewModel { HomeViewModel(deps.glasses, deps.pipeline, deps.memory.timeline, deps.memory.asks, deps.memory.nudges, deps.askService, deps.clock, deps.storagePct, deps.zone, index = deps.index, voice = deps.voice, batterySaver = deps.batterySaver, retentionNotice = deps.retentionNotice.pending, limitedMode = deps.limitedMode, utterance = deps.utterance, askAgainOf = deps.askAgain, suggestions = deps.suggestionFeed, placeCards = com.rokid.context.phone.place.AndroidPlaceCardHomeSource(appContext, zone = deps.zone), warmPhotoSearch = { com.rokid.context.ai.embed.siglip.PhotoSearch.get(appContext).warm() }) }
     androidx.lifecycle.compose.LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.onResume() }
+    val markVm = viewModel { com.rokid.context.phone.mark.MarkMomentViewModel.create(appContext) }
+    val markState by markVm.state.collectAsStateWithLifecycle()
+    val markDelay by markVm.delaySeconds.collectAsStateWithLifecycle()
+    MarkMomentLifecycle(markVm)
     val state by vm.state.collectAsStateWithLifecycle()
     val activity = LocalContext.current.findActivity()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -53,6 +57,8 @@ fun HomeRoute(deps: PhoneDeps, nav: NavController, onBanner: (BannerAction, (Ban
         onDismissLimited = vm::dismissLimited,
         onSuggestion = SuggestionActionsUi(vm::suggestionDismiss, vm::suggestionSnooze, vm::suggestionNever, vm::suggestionThumb),
         onOpenPlaceCards = { nav.navigate(com.rokid.context.phone.ui.shell.Routes.SETTINGS_PLACE_GUIDE) },
+        markState = markState, markDelaySeconds = markDelay,
+        markActions = MarkMomentActions(markVm::chooseDelay, markVm::mark, markVm::cancel, markVm::markAnyway, markVm::dismiss),
     )
 }
 
@@ -60,4 +66,16 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/**
+ * A countdown must not outlive the wearer's attention. The app-wide background and screen-off watch lives in the ViewModel (armed only while a countdown runs). Here only Home itself: leaving Home (another tab,
+ * a screen) starts its own 2 s grace (independent of the app-background one: reopening the app does not bring Home back) after which an unfinished countdown is cancelled, coming back inside it keeps it; a rotation recreates this composition well inside the grace.
+ */
+@Composable
+private fun MarkMomentLifecycle(vm: com.rokid.context.phone.mark.MarkMomentViewModel) {
+    androidx.compose.runtime.DisposableEffect(vm) {
+        vm.onHomeShown()
+        onDispose { vm.onHomeHidden() }
+    }
 }

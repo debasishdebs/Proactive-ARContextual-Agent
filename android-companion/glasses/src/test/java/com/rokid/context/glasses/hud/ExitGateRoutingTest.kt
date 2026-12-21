@@ -19,13 +19,15 @@ class ExitGateRoutingTest {
         assertEquals(Routed.Mapped(GestureAction.ASK), InputRouter.route(PadInput.Tapped, null, defaults, gate = true))
     }
 
-    @Test fun remappedDoubleTapBypassesGate() {
-        for (a in listOf(GestureAction.NONE, GestureAction.ASK, GestureAction.NEXT_PAGE, GestureAction.DISMISS)) {
+    /** v1.27 C5 risk: a received (old or hand-edited) map moves Double-tap off Pause / resume and the wearer loses the exit gate, trapped on the page. The glasses ignore that part of the map. */
+    @Test fun aMapThatMovesDoubleTapIsIgnoredSoTheExitGateAlwaysWorks() {
+        for (a in listOf(GestureAction.NONE, GestureAction.ASK, GestureAction.MARK, GestureAction.NEXT_PAGE, GestureAction.DISMISS)) {
             val custom = defaults + (Gesture.DOUBLE_TAP to a)
-            assertEquals(Routed.Mapped(a), InputRouter.route(PadInput.DoubleTapped, null, custom, gate = true), "$a")
+            assertEquals(Routed.ExitGate, InputRouter.route(PadInput.DoubleTapped, null, custom, gate = true), "$a")
+            assertEquals(Routed.Mapped(GestureAction.PAUSE_RESUME), InputRouter.route(PadInput.DoubleTapped, null, custom), "$a, no page")
         }
-        // Pause moved to the tap: the tap pauses at once, the gate is not involved.
-        val tapPauses = defaults + (Gesture.TAP to GestureAction.PAUSE_RESUME) + (Gesture.DOUBLE_TAP to GestureAction.NONE)
+        // The other gestures stay free, Pause on the tap included.
+        val tapPauses = defaults + (Gesture.TAP to GestureAction.PAUSE_RESUME)
         assertEquals(Routed.Mapped(GestureAction.PAUSE_RESUME), InputRouter.route(PadInput.Tapped, null, tapPauses, gate = true))
     }
 

@@ -63,6 +63,32 @@ class PhoneOriginMarkTest {
         assertEquals(listOf("phone:$t0"), requests)
     }
 
+    /** v1.27 C4: the late gate is asked with the lock held; a token from it means the mark is kept and the glasses are NOT asked. */
+    @Test fun aLateGateTokenSavesTheMarkWithoutTheRequest() = runBlocking<Unit> {
+        rec.applyVoice(listOf(VoiceMark.Mark(null)), MarkOrigin.PHONE_CHAT, t0, null) { MarkPhotoReason.CANCELLED }
+        assertEquals(MarkPhotoReason.CANCELLED, dao.labels().single().photo)
+        assertTrue(requests.isEmpty())
+        assertEquals(MarkPhotoReason.CANCELLED, rec.phonePhotoState(t0))
+    }
+
+    /** Pfix3 D1: the gate is read AFTER the mark is written (a lock or quiet hours during the write must count), and nothing is requested when it fails. */
+    @Test fun theGateIsReadAfterTheSaveNotBefore() = runBlocking<Unit> {
+        var seenAtGate = 0
+        rec.applyVoice(listOf(VoiceMark.Mark(null)), MarkOrigin.PHONE_CHAT, t0, null) { seenAtGate = runBlocking { dao.labels().size }; MarkPhotoReason.CAPTURE_PAUSED }
+        assertEquals("the mark was already saved when the gate was read", 1, seenAtGate)
+        assertEquals(MarkPhotoReason.CAPTURE_PAUSED, dao.labels().single().photo)
+        assertTrue(requests.isEmpty())
+    }
+
+    /** v1.27 C7: the photo state of a phone mark: pending while waiting, the refusal token when the request could not be sent. */
+    @Test fun thePhotoStateOfAPhoneMarkIsReadable() = runBlocking<Unit> {
+        assertNull(rec.phonePhotoState(t0))
+        chat(VoiceMark.Mark(null))
+        assertEquals(MarkPhotoReason.PENDING, rec.phonePhotoState(t0))
+        sendOk = false; chat(VoiceMark.Mark(null), at = t0 + 5_000)
+        assertEquals(MarkPhotoReason.GLASSES_NOT_CONNECTED, rec.phonePhotoState(t0 + 5_000))
+    }
+
     @Test fun theSameMarkTwiceIsOneMarkAndOneRequest() = runBlocking<Unit> {
         chat(VoiceMark.Mark("driving")); chat(VoiceMark.Mark("driving"))
         assertEquals(setOf("mk:phone:$t0", "mk:phone:$t0:i"), dao.labels().map { it.labelId }.toSet())

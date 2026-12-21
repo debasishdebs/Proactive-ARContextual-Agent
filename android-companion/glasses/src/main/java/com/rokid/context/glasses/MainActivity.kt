@@ -381,7 +381,7 @@ class MainActivity : ComponentActivity() {
             val shown = view.overlay
             confirm.onConfirm(shown as? Overlay.Confirm)
             highlightYes = confirm.highlightYes
-            val r = InputRouter.route(input, shown, controller.settings.value.gestures, recording, gate = view.page != null)
+            val r = InputRouter.route(input, shown, controller.settings.value.gestureMap(), recording, gate = view.page != null)
             if (r != Routed.ExitGate) cancelGate()
             when (r) {
                 Routed.ExitGate -> onGateDoubleTap()
@@ -516,6 +516,7 @@ class MainActivity : ComponentActivity() {
                 nav = next
             }
             GestureAction.ASK -> onAsk(now)
+            GestureAction.MARK -> runtime.markTap.onMark() // a mark and its photo at once; the microphone stays closed
             GestureAction.PAUSE_RESUME -> lifecycleScope.launch {
                 val t = try {
                     runtime.togglePause()
