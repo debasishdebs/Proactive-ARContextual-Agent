@@ -23,6 +23,13 @@ class FaceMatcherTest {
         assertEquals(FaceThresholds.Tier.POSSIBLE, m.tier)
     }
 
+    @Test fun confidentOnlyWritesNothingForThePossibleTierAndKeepsTheConfidentOne() {
+        val possible = face(Math.toDegrees(Math.acos(0.47)))
+        assertEquals(FaceThresholds.Tier.POSSIBLE, FaceMatcher.match(listOf(possible), listOf(asha)).single().tier)
+        assertEquals(emptyList<Any>(), FaceMatcher.match(listOf(possible), listOf(asha), confidentOnly = true))
+        assertEquals(FaceThresholds.Tier.CONFIDENT, FaceMatcher.match(listOf(possible, face(30.0)), listOf(asha), confidentOnly = true).single().tier)
+    }
+
     @Test fun theSameScoreIsOnlyUnknownForOneReferenceAndPossibleForSeveral() {
         val f = face(Math.toDegrees(Math.acos(0.42)))
         assertEquals(emptyList<Any>(), FaceMatcher.match(listOf(f), listOf(asha)))                       // 0.42 < 0.45

@@ -75,6 +75,8 @@ data class PeopleUiState(
     val reference: ReferenceReport? = null,
     /** v1.21: saved faces that cannot be read right now (their entries exist but fail): naming is paused until they can. A count only: never a name or an id. */
     val unreadableFaces: Int = 0,
+    /** v1.29: the unreadable faces have stayed so long that naming goes on for the others (confident matches only). */
+    val unreadableLong: Boolean = false,
 ) { val canEnrolFromDetails get() = pendingFromDetails > 0 && switchOn && masterOn && modelsReady }
 
 /** All the screen's words, pure so a JVM test pins them. Nothing here names anybody. */
@@ -91,7 +93,8 @@ object PeopleModel {
     const val ADD_NOTE = "Type a name, then choose 1 to 8 photos where the face is clear. Naming a person here is what enrols them."
     const val CHOOSE = "Choose photos and add"
     const val BUSY = "Working on the photos…"
-    fun unreadable(n: Int) = "$n saved face${if (n == 1) "" else "s"} cannot be read right now; naming is paused until ${if (n == 1) "it" else "they"} can be. If this stays, use Delete all in Settings or contact support."
+    fun unreadable(n: Int, long: Boolean = false) = if (long) "$n saved face${if (n == 1) "" else "s"} cannot be read. Naming continues for the others (confident matches only). If this stays, use Delete all in Settings or contact support."
+        else "$n saved face${if (n == 1) "" else "s"} cannot be read right now; naming is paused until ${if (n == 1) "it" else "they"} can be."
 
     fun fromDetailsButton(n: Int) = "Enrol the $n ${if (n == 1) "person" else "people"} from My details"
 
@@ -157,10 +160,12 @@ class AndroidPeopleControl(private val app: Context, private val details: MyDeta
     private suspend fun reload(message: PeopleMessage? = null, keep: Boolean = false) {
         val pendingSweeps = FaceNames.sweepPending(app)
         val roster = FaceVaults.get().let { v -> (v as? com.rokid.context.work.mydetails.SecureFaceVault)?.peopleChecked() }
-        val unreadable = (roster as? com.rokid.context.work.mydetails.RosterRead.Roster)?.unknown?.size ?: 0
+        val unknown = (roster as? com.rokid.context.work.mydetails.RosterRead.Roster)?.unknown.orEmpty()
+        val unreadable = unknown.size
+        val unreadableLong = com.rokid.context.work.frames.detect.UnknownFaces.degraded(app, unknown)
         val rows = FaceVaults.get().people().map { PersonRow(it.id, it.name, it.thumbnail, it.relation, it.templates.size, it.id in pendingSweeps) }
         val pending = runCatching { fromDetails().pending() }.getOrDefault(0)
-        flow.update { it.copy(switchOn = FaceNames.switchOn(app), masterOn = OnDeviceModels.enabled(app), people = rows, busy = false, message = if (keep) it.message else message, pendingFromDetails = pending, unreadableFaces = unreadable, modelsReady = DetectionEngines.faceNamesReady(app)) }
+        flow.update { it.copy(switchOn = FaceNames.switchOn(app), masterOn = OnDeviceModels.enabled(app), people = rows, busy = false, message = if (keep) it.message else message, pendingFromDetails = pending, unreadableFaces = unreadable, unreadableLong = unreadableLong, modelsReady = DetectionEngines.faceNamesReady(app)) }
     }
 
     override fun setSwitch(on: Boolean) { FaceNames.setSwitch(app, on); flow.update { it.copy(switchOn = on) } }   // in force at once: the worker asks before every run
@@ -337,7 +342,7 @@ fun PeopleScreen(state: PeopleUiState, back: () -> Unit, onSwitch: (Boolean) -> 
                 TextFieldRow("Name", name, { name = it }, tag = "person_name", placeholder = "Asha")
                 PrimaryAction(PeopleModel.CHOOSE, { onChoosePhotos(name) }, tag = "person_add", enabled = !state.busy)
                 if (state.busy) NoticeText(PeopleModel.BUSY, tag = "people_busy")
-                if (state.unreadableFaces > 0) NoticeText(PeopleModel.unreadable(state.unreadableFaces), error = true, tag = "people_unreadable")
+                if (state.unreadableFaces > 0) NoticeText(PeopleModel.unreadable(state.unreadableFaces, state.unreadableLong), error = true, tag = "people_unreadable")
                 state.message?.let { NoticeText(PeopleModel.message(it), error = it != PeopleMessage.ADDED && it != PeopleMessage.REMOVED && it != PeopleMessage.NOTES_CLEARED && it != PeopleMessage.REMOVED_PARTLY, tag = "people_message") }
             }
         }

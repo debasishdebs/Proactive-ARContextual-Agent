@@ -189,7 +189,13 @@ class PeopleScreenTest {
     @Test fun unreadableSavedFacesAreSaidInPlainWordsWithoutAnyNameOrId() {
         compose.setContent { PcTheme { PeopleScreen(PeopleUiState(unreadableFaces = 2), {}, {}, {}, {}, {}) } }
         compose.onNodeWithTag("people_unreadable").performScrollTo().assertTextContains("2 saved faces cannot be read right now; naming is paused", substring = true)
-        assertEquals("1 saved face cannot be read right now; naming is paused until it can be. If this stays, use Delete all in Settings or contact support.", PeopleModel.unreadable(1))
+        assertEquals("1 saved face cannot be read right now; naming is paused until it can be.", PeopleModel.unreadable(1))
+    }
+
+    @Test fun longUnreadableFacesSayNamingContinuesWithConfidentMatchesOnly() {
+        assertEquals("2 saved faces cannot be read. Naming continues for the others (confident matches only). If this stays, use Delete all in Settings or contact support.", PeopleModel.unreadable(2, long = true))
+        compose.setContent { PcTheme { PeopleScreen(PeopleUiState(unreadableFaces = 2, unreadableLong = true), {}, {}, {}, {}, {}) } }
+        compose.onNodeWithTag("people_unreadable").performScrollTo().assertTextContains("Naming continues for the others", substring = true)
     }
 
     @Test fun noUnreadableFacesNoLine() {

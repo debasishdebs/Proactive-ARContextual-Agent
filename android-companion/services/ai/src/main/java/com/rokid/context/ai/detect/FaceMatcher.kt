@@ -9,7 +9,8 @@ object FaceMatcher {
     /** [faceIndex] is the face's position in the list given to [match]. */
     class Match(val faceIndex: Int, val person: EnrolledPerson, val tier: FaceThresholds.Tier, val score: Float, val box: FaceBox)
 
-    fun match(faces: List<FaceResult>, people: List<EnrolledPerson>): List<Match> {
+    /** [confidentOnly] (degraded mode: some saved faces are unreadable): a POSSIBLE match writes nothing, so a look-alike of a person who cannot be read is never named "possibly". */
+    fun match(faces: List<FaceResult>, people: List<EnrolledPerson>, confidentOnly: Boolean = false): List<Match> {
         if (people.isEmpty()) return emptyList()
         val refs = people.map { it to reference(it) }.filter { it.second != null }
         if (refs.isEmpty()) return emptyList()
@@ -20,7 +21,7 @@ object FaceMatcher {
             val (p, score, kind) = scored.first()
             val second = scored.getOrNull(1)?.second ?: 0f
             val tier = FaceThresholds.tier(score, second, f.box.w.toInt(), kind)
-            if (tier == FaceThresholds.Tier.UNKNOWN) return@forEachIndexed
+            if (tier == FaceThresholds.Tier.UNKNOWN || (confidentOnly && tier != FaceThresholds.Tier.CONFIDENT)) return@forEachIndexed
             val cur = best[p.id]
             if (cur == null || score > cur.score) best[p.id] = Match(i, p, tier, score, f.box)
         }

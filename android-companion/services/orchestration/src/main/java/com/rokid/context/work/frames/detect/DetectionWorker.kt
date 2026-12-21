@@ -119,10 +119,10 @@ class DetectionWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val runner = DetectionRunner(app, capped, ::decode, dummy, { allowed() && FaceNames.enabled(app) }, PrefsCursor(app, NAMES), scan.namesSignature,
             done = { f -> !FaceNamesPass.hasFaceTag(db.memoryDao(), f.id) },
             idAt = { row -> db.frameDao().idAt(row) },
-            personPresent = { id -> FaceNamesPass.present(vault, id) },
+            personPresent = { id -> FaceNamesPass.present(vault, id) { UnknownFaces.degraded(app, it) } },
             namingOn = { FaceNames.enabled(app) },
             times = times, timeUp = { android.os.SystemClock.elapsedRealtime() >= deadline },
-            analyse = FaceNamesPass.analyser(index, { FaceNamesPass.peopleOrRefuse(vault) }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times, active = { FaceNames.enabled(app) }))
+            analyse = FaceNamesPass.analyser(index, { FaceNamesPass.peopleOrRefuse(vault) { UnknownFaces.degraded(app, it) } }, ::decode, { rgb -> DetectionEngines.face(app).faces(rgb.bytes, rgb.w, rgb.h, withEmbeddings = true) }, times, active = { FaceNames.enabled(app) }, confidentOnly = { UnknownFaces.isDegraded(app) }))
         val o = DetectionDrain({ n -> try { runner.runOnce(n) } finally { index.flush() } }, android.os.SystemClock::elapsedRealtime, budgetMs = left, batch = NAMES_BATCH, stopped = { isStopped }).drain()
         val n = o.processed; val saved = o.tagged; val analysed = o.analysed; val state = o.last.name; val stageMs = o.times.logText()
         PcLog.i(TAG, "names run processed=$n tagged=$saved analysed=$analysed stop=$state $stageMs")
