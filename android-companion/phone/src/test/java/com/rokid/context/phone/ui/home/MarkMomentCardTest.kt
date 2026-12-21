@@ -47,7 +47,7 @@ class MarkMomentCardTest {
 
     @Test fun theResultIsShownInPlainWordsAndDismissed() {
         show(PhoneMarkState.Done(PhoneMarkResult.Marked("pause_zone"), null))
-        compose.onNodeWithText("Marked, no photo: photos are not allowed in a pause zone.").assertExists()
+        compose.onNodeWithText("Capture is paused: marked without a photo.").assertExists()
         compose.onNodeWithTag("mark_ok").performClick()
         assertEquals(listOf("dismiss"), calls)
     }

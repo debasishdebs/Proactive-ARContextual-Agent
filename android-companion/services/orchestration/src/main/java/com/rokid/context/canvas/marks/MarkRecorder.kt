@@ -228,6 +228,9 @@ class MarkRecorder(
     /** Deletes every settled `mark_cleanup_owed:` key (see [pruneSettledOwed] in the companion). Never throws. */
     private suspend fun pruneSettledOwed() { cleanupOwed?.let { check -> try { pruneSettledOwed(dao, check) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { log("owed prune failed") } } }
 
+    /** The state of the photo of the phone mark made at [atMs]: [MarkPhotoReason.OK] once its photo is linked, else the stored token (pending, a refusal); null = no such mark. */
+    suspend fun phonePhotoState(atMs: Long): String? = dao.label(MarkRef.labelId(MarkRef.of(PHONE_EPOCH, atMs)))?.let { if (it.frameId != null) MarkPhotoReason.OK else it.photo }
+
     /** What a phone-origin mark would do about its photo right now: null = ask the glasses, else the reason token. Instant and pure; the caller uses it for the reply and passes it to [applyVoice]. */
     fun phonePhotoDecision(): String? = phonePhoto?.reasonNow() ?: if (phonePhoto == null) MarkPhotoReason.PHONE_MARK else null
 
@@ -237,10 +240,12 @@ class MarkRecorder(
 
     /**
      * The one entry for every surface. A glasses origin joins the tap mark of its listen; a phone origin makes its OWN mark `mk:phone:<start>` (idempotent: the same start never makes a second one) and,
-     * when [phonePhotoReason] is null, asks the glasses for its photo through [phonePhoto] (one request per new mark; a request that cannot be sent leaves `glasses_not_connected`). [PHONE_CHAT][MarkOrigin.PHONE_CHAT]
+     * when [phonePhotoDecided] (and then [lateGate], with the lock held) is null, asks the glasses for its photo through [phonePhoto] (one request per new mark; a request that cannot be sent leaves `glasses_not_connected`). [PHONE_CHAT][MarkOrigin.PHONE_CHAT]
      * never reuses an earlier listen.
      */
-    suspend fun applyVoice(commands: List<VoiceMark>, origin: MarkOrigin, nowMs: Long, phonePhotoReason: String?): Boolean = lock.withLock {
+    suspend fun applyVoice(commands: List<VoiceMark>, origin: MarkOrigin, nowMs: Long, phonePhotoDecided: String?, lateGate: (() -> String?)? = null): Boolean = lock.withLock {
+        // [lateGate] is asked HERE, with the lock held, because a caller may have waited for it: a non-null token (the screen went off meanwhile) means the photo is not requested
+        val phonePhotoReason = phonePhotoDecided ?: lateGate?.invoke()
         var cleanupLeft = false
         val glasses = origin.glasses
         val l = (if (origin == MarkOrigin.PHONE_CHAT) null else listen?.takeIf { it.glasses == glasses }) ?: Listen(nowMs, glasses = glasses).also { if (origin != MarkOrigin.PHONE_CHAT) listen = it }

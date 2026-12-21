@@ -66,7 +66,7 @@ class GlassesSettingsTest {
         var reauth = 0
         val vm = GlassesSettingsViewModel(FakeGlassesStatusSource(FakeGlassesStatusSource.connected(Fixtures.stateFrame())), hud) { reauth++ }
         vm.setVerbosity(Verbosity.MAX); vm.setScale(5f); vm.setPosition(HudPosition.TOP_RIGHT); vm.setGesture(Gesture.SWIPE_BACK, GestureAction.NONE); vm.reauthorize()
-        assertEquals(HudSettings(verbosity = Verbosity.MAX, scale = 1f, position = HudPosition.TOP_RIGHT, gestures = HudSettings().gestures + (Gesture.SWIPE_BACK to GestureAction.NONE)), hud.settings.value)
+        assertEquals(HudSettings(verbosity = Verbosity.MAX, scale = 1f, position = HudPosition.TOP_RIGHT).withGestures(HudSettings().gestureMap() + (Gesture.SWIPE_BACK to GestureAction.NONE)), hud.settings.value)
         vm.setScale(Float.NaN)
         assertEquals(0.4f, hud.settings.value.scale)
         assertEquals(1, reauth)
@@ -162,7 +162,7 @@ class GlassesSettingsTest {
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Bottom center")))
         compose.onNodeWithTag("pos_BOTTOM_CENTER").performClick()
         assertEquals(HudPosition.BOTTOM_CENTER, picked)
-        val tap = GlassesLabels.ACTIONS.getValue(HudSettings().gestures.getValue(Gesture.TAP))
+        val tap = GlassesLabels.ACTIONS.getValue(HudSettings().gestureMap().getValue(Gesture.TAP))
         page.performScrollToNode(hasTestTag("gesture_TAP"))
         compose.onNodeWithContentDescription("Tap: $tap").assertExists()
     }
@@ -243,22 +243,33 @@ class GlassesSettingsTest {
 
     private fun vm(hud: FakeHudSettings) = GlassesSettingsViewModel(FakeGlassesStatusSource(FakeGlassesStatusSource.connected(Fixtures.stateFrame())), hud) {}
 
-    /** v1.27: MARK can be assigned to any of the four gestures and is written like any other action. */
-    @Test fun markCanBeAssignedToEveryGesture() {
-        for (g in Gesture.entries) {
+    /** v1.27: MARK can be assigned to every gesture except Double-tap (the exit gesture, fixed), and is written like any other action. */
+    @Test fun markCanBeAssignedToEveryGestureButDoubleTap() {
+        for (g in Gesture.entries - Gesture.DOUBLE_TAP) {
             val hud = FakeHudSettings(); val vm = vm(hud)
             vm.setGesture(g, GestureAction.MARK)
-            assertEquals("$g", GestureAction.MARK, hud.settings.value.gestures[g]); vm.cancelScope()
+            assertEquals("$g", GestureAction.MARK, hud.settings.value.gestureMap()[g]); vm.cancelScope()
         }
+    }
+
+    /** C5 risk: assigning Double-tap removes the exit gate. The phone refuses to write it, and what it would send keeps Double-tap on Pause / resume. */
+    @Test fun doubleTapCannotBeReassigned() {
+        val hud = FakeHudSettings(); val vm = vm(hud)
+        val before = hud.settings.value
+        vm.setGesture(Gesture.DOUBLE_TAP, GestureAction.MARK)
+        assertEquals(before, hud.settings.value)
+        assertEquals(GestureAction.PAUSE_RESUME, GestureRules.effective(mapOf(Gesture.DOUBLE_TAP to GestureAction.MARK))[Gesture.DOUBLE_TAP])
+        assertEquals(GestureAction.PAUSE_RESUME, HudSettings(gestures = GestureDefaults.map + (Gesture.DOUBLE_TAP to GestureAction.MARK)).gestureMap()[Gesture.DOUBLE_TAP])
+        vm.cancelScope()
     }
 
     /** Any gesture may be given any action, NONE included, even the last Ask (the screen warns, it never blocks). */
     @Test fun nothingIsRefusedNotEvenTheLastAsk() {
         val hud = FakeHudSettings(); val vm = vm(hud)
         vm.setGesture(Gesture.TAP, GestureAction.NONE)
-        assertEquals(GestureAction.NONE, hud.settings.value.gestures[Gesture.TAP])
+        assertEquals(GestureAction.NONE, hud.settings.value.gestureMap()[Gesture.TAP])
         vm.setGesture(Gesture.SWIPE_FORWARD_LONG, GestureAction.MARK)
-        assertEquals(GestureAction.MARK, hud.settings.value.gestures[Gesture.SWIPE_FORWARD_LONG])
+        assertEquals(GestureAction.MARK, hud.settings.value.gestureMap()[Gesture.SWIPE_FORWARD_LONG])
         vm.cancelScope()
     }
 
@@ -266,7 +277,6 @@ class GlassesSettingsTest {
         assertEquals(false, GestureRules.noAsk(GestureDefaults.map))
         assertTrue(GestureRules.noAsk(GestureDefaults.map + (Gesture.TAP to GestureAction.MARK)))
         assertEquals(false, GestureRules.noAsk(GestureDefaults.map + (Gesture.TAP to GestureAction.MARK) + (Gesture.SWIPE_BACK_LONG to GestureAction.ASK)))
-        assertEquals(false, GestureRules.exitGateGone(GestureDefaults.map)); assertTrue(GestureRules.exitGateGone(GestureDefaults.map + (Gesture.DOUBLE_TAP to GestureAction.MARK)))
         val e = GestureRules.effective(GestureDefaults.map)
         assertEquals(GestureAction.NEXT_PAGE, e[Gesture.SWIPE_FORWARD_LONG]); assertEquals(GestureAction.PREV_PAGE, e[Gesture.SWIPE_BACK_LONG])
         assertEquals(6, e.size)
@@ -274,28 +284,31 @@ class GlassesSettingsTest {
 
     /** Reset to defaults writes the default map exactly. */
     @Test fun resetGoesBackToTheDefaults() {
-        val hud = FakeHudSettings(HudSettings(gestures = GestureDefaults.map + (Gesture.SWIPE_FORWARD to GestureAction.MARK))); val vm = vm(hud)
+        val hud = FakeHudSettings(HudSettings().withGestures(GestureDefaults.map + (Gesture.SWIPE_FORWARD to GestureAction.MARK))); val vm = vm(hud)
         vm.resetGestures()
-        assertEquals(GestureDefaults.map, hud.settings.value.gestures)
+        assertEquals(GestureDefaults.map, hud.settings.value.gestureMap())
+        assertEquals(HudSettings(), hud.settings.value)
         vm.cancelScope()
     }
 
-    /** The screen: MARK is a choice, every action is explained, the exit warning shows only once Double-tap is remapped, Reset is wired. */
+    /** The screen: MARK is a choice, every action is explained, the Double-tap shows as fixed with its reason, Reset is wired. */
     @Test fun gestureCardListsMarkExplainsEachActionAndWarnsAboutTheExit() {
         var reset = 0; var picked: Pair<Gesture, GestureAction>? = null
         var settings by mutableStateOf(HudSettings())
         compose.setContent { PcTheme { GlassesSettingsScreen(GlassesSettingsUiState("Linked", settings), onBack = {}, onVerbosity = {}, onScale = {}, onPosition = {}, onGesture = { g, a -> picked = g to a }, onReauthorize = {}, onResetGestures = { reset++ }) } }
         val page = compose.onNodeWithTag("glasses_settings")
         page.performScrollToNode(hasTestTag("gesture_DOUBLE_TAP"))
-        compose.onNodeWithTag("gesture_DOUBLE_TAP").performClick()
-        compose.onNodeWithTag("gesture_DOUBLE_TAP_${GestureAction.entries.indexOf(GestureAction.MARK)}").performClick()
-        assertEquals(Gesture.DOUBLE_TAP to GestureAction.MARK, picked)
+        compose.onNodeWithTag("gesture_DOUBLE_TAP").assertExists().performClick() // fixed: a plain row, no menu
+        assertEquals(0, compose.onAllNodes(hasTestTag("gesture_DOUBLE_TAP_${GestureAction.entries.indexOf(GestureAction.MARK)}")).fetchSemanticsNodes().size)
+        page.performScrollToNode(hasTestTag("double_tap_fixed")); compose.onNodeWithTag("double_tap_fixed").assertExists()
+        page.performScrollToNode(hasTestTag("gesture_SWIPE_BACK_LONG"))
+        compose.onNodeWithTag("gesture_SWIPE_BACK_LONG").performClick()
+        compose.onNodeWithTag("gesture_SWIPE_BACK_LONG_${GestureAction.entries.indexOf(GestureAction.MARK)}").performClick()
+        assertEquals(Gesture.SWIPE_BACK_LONG to GestureAction.MARK, picked)
         for (a in GlassesLabels.ACTION_HELP.keys) { page.performScrollToNode(hasTestTag("help_${a.name}")); compose.onNodeWithTag("help_${a.name}").assertExists() }
-        assertEquals(0, compose.onAllNodes(hasTestTag("exit_warning")).fetchSemanticsNodes().size)
-        settings = HudSettings(gestures = GestureDefaults.map + (Gesture.DOUBLE_TAP to GestureAction.MARK)); compose.waitForIdle()
-        page.performScrollToNode(hasTestTag("exit_warning")); compose.onNodeWithTag("exit_warning").assertExists()
+        settings = HudSettings().withGestures(GestureDefaults.map + (Gesture.SWIPE_FORWARD to GestureAction.MARK)); compose.waitForIdle()
         assertEquals(0, compose.onAllNodes(hasTestTag("no_ask_warning")).fetchSemanticsNodes().size) // ASK is still mapped
-        settings = HudSettings(gestures = Gesture.entries.associateWith { GestureAction.MARK }); compose.waitForIdle()
+        settings = HudSettings().withGestures(Gesture.entries.associateWith { GestureAction.MARK }); compose.waitForIdle()
         page.performScrollToNode(hasTestTag("no_ask_warning")); compose.onNodeWithTag("no_ask_warning").assertExists()
         for (g in Gesture.entries) { page.performScrollToNode(hasTestTag("gesture_${g.name}")); compose.onNodeWithTag("gesture_${g.name}").assertExists() }
         page.performScrollToNode(hasTestTag("gestures_reset")); compose.onNodeWithTag("gestures_reset").performClick()

@@ -174,6 +174,7 @@ object MarkRows {
         MarkPhotoReason.SESSION_CLOSED -> "the glasses link had closed"
         MarkPhotoReason.UNKNOWN_SESSION -> "the glasses link was not ready"
         MarkPhotoReason.PAUSE_ZONE -> "photos are not allowed in a pause zone"
+        MarkPhotoReason.CAPTURE_PAUSED -> "capture was paused"
         else -> token
     }
 

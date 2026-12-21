@@ -21,9 +21,10 @@ class InputRouterTest {
     }
 
     @Test fun remappedGesturesUseTheUsersTable() {
-        val custom = defaults + (Gesture.TAP to GestureAction.PAUSE_RESUME) + (Gesture.DOUBLE_TAP to GestureAction.NONE)
+        val custom = defaults + (Gesture.TAP to GestureAction.PAUSE_RESUME) + (Gesture.SWIPE_BACK to GestureAction.NONE) + (Gesture.DOUBLE_TAP to GestureAction.NONE)
         assertEquals(Routed.Mapped(GestureAction.PAUSE_RESUME), InputRouter.route(PadInput.Tapped, null, custom))
-        assertEquals(Routed.Mapped(GestureAction.NONE), InputRouter.route(PadInput.DoubleTapped, null, custom))
+        assertEquals(Routed.Mapped(GestureAction.NONE, long = true), InputRouter.route(back, null, custom))
+        assertEquals(Routed.Mapped(GestureAction.PAUSE_RESUME), InputRouter.route(PadInput.DoubleTapped, null, custom), "Double-tap is fixed")
         assertEquals(Routed.Mapped(GestureAction.ASK), InputRouter.route(PadInput.Tapped, null, emptyMap()), "unmapped = default")
         val partial = mapOf(Gesture.TAP to GestureAction.NONE)
         assertEquals(Routed.Mapped(GestureAction.NONE), InputRouter.route(PadInput.Tapped, null, partial), "explicit NONE = none")

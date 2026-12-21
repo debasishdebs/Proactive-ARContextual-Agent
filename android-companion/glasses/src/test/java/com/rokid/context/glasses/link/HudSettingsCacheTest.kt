@@ -54,9 +54,9 @@ class HudSettingsCacheTest {
 
     /** v1.27: a gesture map with MARK survives a restart (a new cache over the same prefs); the defaults stay the defaults. */
     @Test fun aMarkGestureMapSurvivesARestart() {
-        assertEquals(com.rokid.context.core.model.GestureDefaults.map, cache("hud-gest-new").read().gestures)
+        assertEquals(com.rokid.context.core.model.GestureDefaults.map, cache("hud-gest-new").read().gestureMap())
         val map = com.rokid.context.core.model.GestureDefaults.map + (com.rokid.context.core.model.Gesture.SWIPE_FORWARD to com.rokid.context.core.model.GestureAction.MARK)
-        cache("hud-gest").write(HudSettings(gestures = map))
-        assertEquals(map, cache("hud-gest").read().gestures)
+        cache("hud-gest").write(HudSettings().withGestures(map))
+        assertEquals(map, cache("hud-gest").read().gestureMap())
     }
 }

@@ -13,6 +13,9 @@ import com.rokid.context.phone.zone.ZoneHold
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /** The last delay the wearer chose on Home (0, 3 or 5 seconds), kept across restarts. Not personal data. */
 class MarkDelayStore(private val prefs: SharedPreferences) {
@@ -21,13 +24,37 @@ class MarkDelayStore(private val prefs: SharedPreferences) {
     companion object { const val PREFS = "mark_delay"; private const val KEY = "seconds" }
 }
 
-/** Home's "Mark a moment" control. The countdown lives here, so a rotation keeps it; [timerOf] gets this ViewModel's scope, so clearing it ends any countdown. */
-class MarkMomentViewModel(timerOf: (CoroutineScope) -> PhoneMarkTimer, private val store: MarkDelayStore) : ViewModel() {
+/** What the app-wide guard tells the ViewModel while a countdown runs: the app left the screen, came back, or the screen turned off. */
+class MarkGuardEvents(val onBackground: () -> Unit, val onForeground: () -> Unit, val onScreenOff: () -> Unit)
+
+/**
+ * Home's "Mark a moment" control. The countdown lives here, so a rotation keeps it; [timerOf] gets this ViewModel's scope, so clearing it ends any countdown.
+ * [guard] arms the app-wide background / screen-off watch ONLY while a countdown (or its save) is running and is closed when it ends or this ViewModel is cleared, so a trip to another tab or a locked phone
+ * cannot leave a countdown that would ask the glasses for a photo with the screen off (the watch does not depend on Home being on screen).
+ */
+class MarkMomentViewModel(
+    timerOf: (CoroutineScope) -> PhoneMarkTimer,
+    private val store: MarkDelayStore,
+    private val guard: (MarkGuardEvents) -> AutoCloseable = { AutoCloseable { } },
+) : ViewModel() {
     private val timer = timerOf(viewModelScope)
     val state: StateFlow<PhoneMarkState> = timer.state
     private val _delay = MutableStateFlow(store.read())
     /** The chosen delay in seconds (0 = now). */
     val delaySeconds: StateFlow<Int> = _delay
+    private var armed: AutoCloseable? = null
+
+    init {
+        viewModelScope.launch {
+            state.map { it is PhoneMarkState.Counting || it is PhoneMarkState.LinkDown || it is PhoneMarkState.Saving }.distinctUntilChanged().collect { running ->
+                if (running && armed == null) armed = guard(MarkGuardEvents(::onBackground, ::onForeground, ::onScreenOff))
+                else if (!running) disarm()
+            }
+        }
+    }
+
+    private fun disarm() { armed?.let { try { it.close() } catch (e: Exception) { /* already gone */ } }; armed = null }
+    override fun onCleared() { disarm() }
 
     fun chooseDelay(seconds: Int) { if (seconds in PhoneMarkTimer.DELAYS) { _delay.value = seconds; store.write(seconds) } }
     fun mark() { timer.start(_delay.value) }
@@ -50,14 +77,29 @@ class MarkMomentViewModel(timerOf: (CoroutineScope) -> PhoneMarkTimer, private v
                         photoReason = {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { // the first use opens the database
                                 val zone = ZoneHold.held || HubGraph.get(app).activePauses.value.any { ZonePause.isZoneRecord(it.pauseId) }
-                                PhoneMarkText.decide(zone, MarkGraph.recorder(app).phonePhotoDecision())
+                                val paused = zone || com.rokid.context.phone.capture.PhoneCaptureControl.storedPauses({ com.rokid.context.memory.MemoryGraph.get(app).db.pauseDao() }, quietHours = { HubGraph.get(app).hudSettings.value.quietHours })()
+                                PhoneMarkText.decide(zone, paused, MarkGraph.recorder(app).phonePhotoDecision())
                             }
                         },
-                        record = { atMs, reason -> MarkGraph.recorder(app).applyVoice(listOf(VoiceMark.Mark(null)), MarkOrigin.PHONE_CHAT, atMs, reason) },
+                        record = { atMs, reason, gate -> MarkGraph.recorder(app).applyVoice(listOf(VoiceMark.Mark(null)), MarkOrigin.PHONE_CHAT, atMs, reason, gate) },
+                        photoState = { atMs -> MarkGraph.recorder(app).phonePhotoState(atMs) },
                     )
                 },
                 MarkDelayStore(app.getSharedPreferences(MarkDelayStore.PREFS, Context.MODE_PRIVATE)),
+                { e -> appGuard(app, e) },
             )
+        }
+
+        /** The process leaving the screen (the activity observer would die with Home's composition) and a screen-off broadcast, both registered on the application. */
+        private fun appGuard(app: Context, e: MarkGuardEvents): AutoCloseable {
+            val owner = androidx.lifecycle.ProcessLifecycleOwner.get()
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+                if (ev == androidx.lifecycle.Lifecycle.Event.ON_STOP) e.onBackground() else if (ev == androidx.lifecycle.Lifecycle.Event.ON_START) e.onForeground()
+            }
+            owner.lifecycle.addObserver(observer)
+            val off = object : android.content.BroadcastReceiver() { override fun onReceive(c: Context, i: android.content.Intent) { e.onScreenOff() } }
+            androidx.core.content.ContextCompat.registerReceiver(app, off, android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            return AutoCloseable { owner.lifecycle.removeObserver(observer); runCatching { app.unregisterReceiver(off) } }
         }
     }
 }

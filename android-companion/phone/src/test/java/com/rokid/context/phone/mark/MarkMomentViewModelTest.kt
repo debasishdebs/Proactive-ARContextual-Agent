@@ -30,7 +30,7 @@ class MarkMomentViewModelTest {
     @After fun tearDown() = kotlinx.coroutines.Dispatchers.resetMain()
 
     private val marks = ArrayList<Long>()
-    private fun vm() = MarkMomentViewModel({ scope -> PhoneMarkTimer(scope, { dispatcher.scheduler.currentTime }, { null }, { at, _ -> marks += at }) }, MarkDelayStore(ctx.getSharedPreferences(MarkDelayStore.PREFS, Context.MODE_PRIVATE)))
+    private fun vm() = MarkMomentViewModel({ scope -> PhoneMarkTimer(scope, { dispatcher.scheduler.currentTime }, { null }, { at, _, _ -> marks += at }) }, MarkDelayStore(ctx.getSharedPreferences(MarkDelayStore.PREFS, Context.MODE_PRIVATE)))
 
     /** Risk: the last delay is forgotten, or a wild stored value is trusted. */
     @Test fun theLastDelayIsRememberedAndOnlyKnownValuesAreKept() {
@@ -56,5 +56,39 @@ class MarkMomentViewModelTest {
     @Test fun cancelThroughTheViewModelMarksNothing() = runTest(dispatcher) {
         val v = vm(); v.chooseDelay(5); v.mark(); runCurrent(); v.cancel(); advanceTimeBy(10_000); runCurrent()
         assertTrue(marks.isEmpty()); assertEquals(PhoneMarkState.Idle, v.state.value)
+    }
+
+    private var armed = 0; private var closed = 0; private var events: MarkGuardEvents? = null
+    private fun guardedVm() = MarkMomentViewModel(
+        { scope -> PhoneMarkTimer(scope, { dispatcher.scheduler.currentTime }, { null }, { at, _, _ -> marks += at }) },
+        MarkDelayStore(ctx.getSharedPreferences(MarkDelayStore.PREFS, Context.MODE_PRIVATE)),
+        { e -> armed++; events = e; AutoCloseable { closed++ } },
+    )
+
+    /** C3 risk: the screen-off watch lived in Home's composition, so a countdown that survived a tab switch had none. Now the ViewModel arms it only while a countdown runs, whatever Home shows. */
+    @Test fun theScreenOffWatchIsArmedWhileCountingAndCancelsEvenWithHomeGone() = runTest(dispatcher) {
+        val v = guardedVm(); runCurrent(); assertEquals(0, armed)
+        v.chooseDelay(5); v.mark(); runCurrent(); assertEquals(1, armed)
+        v.onBackground() // Home left composition (a tab switch); nothing else is watching
+        events!!.onScreenOff(); runCurrent()
+        assertEquals(PhoneMarkState.Idle, v.state.value)
+        advanceTimeBy(10_000); runCurrent()
+        assertTrue("no mark and so no photo request", marks.isEmpty())
+        assertEquals("the watch is closed once idle", 1, closed)
+    }
+
+    /** C3: leaving Home for more than 2 s cancels the countdown; coming back inside it keeps it. */
+    @Test fun leavingHomeForMoreThanTwoSecondsCancelsTheCountdown() = runTest(dispatcher) {
+        val v = guardedVm(); v.chooseDelay(5); v.mark(); runCurrent()
+        v.onBackground(); advanceTimeBy(1_500); v.onForeground(); advanceTimeBy(1_000)
+        assertTrue("back in time", v.state.value is PhoneMarkState.Counting)
+        v.onBackground(); advanceTimeBy(2_100); runCurrent()
+        assertEquals(PhoneMarkState.Idle, v.state.value); assertTrue(marks.isEmpty()); assertEquals(1, closed)
+    }
+
+    /** C3: a finished mark releases the watch too (no receiver left registered). */
+    @Test fun theWatchIsClosedWhenTheMarkIsDone() = runTest(dispatcher) {
+        val v = guardedVm(); v.mark(); runCurrent(); advanceTimeBy(100); runCurrent()
+        assertTrue(v.state.value is PhoneMarkState.Done); assertEquals(armed, closed)
     }
 }

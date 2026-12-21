@@ -30,8 +30,8 @@ object InputRouter {
     /**
      * While [recording] (the glasses' own push-to-talk), a double-tap is Cancel and a tap is send whatever is shown: a
      * tap meant as "send" can never vote on a Confirm (final review I1).
-     * [gate]: a page is showing, so a double-tap that would be the default pause/resume goes to the exit gate instead
-     * ([Routed.ExitGate]); a remapped DOUBLE_TAP, and every overlay's own double-tap, are unchanged.
+     * [gate]: a page is showing, so a double-tap that would be pause/resume goes to the exit gate instead
+     * ([Routed.ExitGate]); every overlay's own double-tap is unchanged. DOUBLE_TAP cannot be remapped (see [action]).
      */
     fun route(input: PadInput, overlay: Overlay?, gestures: Map<Gesture, GestureAction>, recording: Boolean = false, gate: Boolean = false): Routed {
         val r = when {
@@ -39,8 +39,7 @@ object InputRouter {
             recording && input == PadInput.Tapped -> Routed.FinishListening
             else -> routeShown(input, overlay, gestures)
         }
-        val isDefault = action(gestures, Gesture.DOUBLE_TAP) == GestureDefaults.map[Gesture.DOUBLE_TAP]
-        return if (gate && input == PadInput.DoubleTapped && isDefault && r == Routed.Mapped(GestureAction.PAUSE_RESUME)) Routed.ExitGate else r
+        return if (gate && input == PadInput.DoubleTapped && r == Routed.Mapped(GestureAction.PAUSE_RESUME)) Routed.ExitGate else r
     }
 
     private fun routeShown(input: PadInput, overlay: Overlay?, gestures: Map<Gesture, GestureAction>): Routed = when (overlay) {
@@ -64,7 +63,9 @@ object InputRouter {
     }
 
     /** An unmapped gesture uses its default (a partial table must not disable navigation); only an explicit NONE is none. */
-    private fun action(g: Map<Gesture, GestureAction>, k: Gesture): GestureAction = g[k] ?: GestureDefaults.map[k] ?: GestureAction.NONE
+    private fun action(g: Map<Gesture, GestureAction>, k: Gesture): GestureAction =
+        if (k == Gesture.DOUBLE_TAP) GestureAction.PAUSE_RESUME // fixed: it is also the exit gesture, so an old or hand-edited map cannot trap the wearer (v1.27)
+        else g[k] ?: GestureDefaults.map[k] ?: GestureAction.NONE
 
     private fun mapped(input: PadInput, g: Map<Gesture, GestureAction>): Routed = when (input) {
         is PadInput.Swiped -> {

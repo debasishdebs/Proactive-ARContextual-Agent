@@ -133,9 +133,46 @@ class ProtocolTest {
     /** v1.27: MARK is on the wire as its name and round-trips; the default map is exactly today's. */
     @Test fun markGestureRoundTripsAndDefaultsAreUnchanged() {
         assertEquals(mapOf(Gesture.TAP to GestureAction.ASK, Gesture.DOUBLE_TAP to GestureAction.PAUSE_RESUME, Gesture.SWIPE_FORWARD to GestureAction.NEXT_PAGE, Gesture.SWIPE_BACK to GestureAction.PREV_PAGE), GestureDefaults.map)
-        val s = HudSettings(gestures = GestureDefaults.map + (Gesture.TAP to GestureAction.MARK))
-        assertTrue(Wire.encode(s).contains("\"TAP\":\"MARK\""))
+        val s = HudSettings().withGestures(GestureDefaults.map + (Gesture.TAP to GestureAction.MARK) + (Gesture.SWIPE_BACK_LONG to GestureAction.DISMISS))
+        assertTrue(Wire.encode(s).contains("\"gesturesV2\":{") && Wire.encode(s).contains("\"TAP\":\"MARK\""))
         assertEquals(Decoded.Ok(s), Wire.decode<HudSettings>(Wire.encode(s)))
+        assertEquals(GestureDefaults.map + (Gesture.TAP to GestureAction.MARK) + (Gesture.SWIPE_BACK_LONG to GestureAction.DISMISS), s.gestureMap())
+        assertEquals(HudSettings(), HudSettings().withGestures(GestureDefaults.map), "the defaults add nothing to the wire")
+    }
+
+    /** What a build from before v1.27 decodes: strict enums for four gestures and six actions (kotlinx rejects the whole message on an unknown map key or value). */
+    @Serializable enum class OldGesture { TAP, DOUBLE_TAP, SWIPE_FORWARD, SWIPE_BACK }
+    @Serializable enum class OldAction { ASK, PAUSE_RESUME, NEXT_PAGE, PREV_PAGE, DISMISS, NONE }
+    @Serializable data class OldSettings(val v: Int = 1, val gestures: Map<OldGesture, OldAction> = emptyMap(), val verbosity: Verbosity = Verbosity.MEDIUM, val zoneApproach: Boolean = false, val zoneEnforce: Boolean = false)
+
+    /** C2 risk: a NEW phone with MARK or a long swipe makes OLD glasses reject the whole pc_settings, losing zoneApproach / zoneEnforce (safety). Failure injection: the naive text is rejected by the old decoder, the real one is not. */
+    @Test fun aNewPhonesSettingsStillDecodeOnOldGlassesWithTheSafetyFlags() {
+        val naive = """{"v":1,"gestures":{"TAP":"MARK","SWIPE_BACK_LONG":"ASK"},"zoneApproach":true,"zoneEnforce":true}"""
+        assertTrue(runCatching { Wire.json.decodeFromString<OldSettings>(naive) }.isFailure, "the old decoder really rejects an unknown action or gesture")
+        val s = HudSettings(verbosity = Verbosity.MAX, zoneApproach = true, zoneEnforce = true).withGestures(GestureDefaults.map + (Gesture.TAP to GestureAction.MARK) + (Gesture.SWIPE_BACK_LONG to GestureAction.ASK) + (Gesture.SWIPE_FORWARD to GestureAction.DISMISS))
+        val old = Wire.json.decodeFromString<OldSettings>(Wire.encode(s))
+        assertTrue(old.zoneApproach && old.zoneEnforce, "the safety flags survive")
+        assertEquals(Verbosity.MAX, old.verbosity)
+        assertEquals(mapOf(OldGesture.TAP to OldAction.NONE, OldGesture.DOUBLE_TAP to OldAction.PAUSE_RESUME, OldGesture.SWIPE_FORWARD to OldAction.DISMISS, OldGesture.SWIPE_BACK to OldAction.PREV_PAGE), old.gestures, "MARK is NONE and the long keys are omitted")
+        // a map built directly with MARK (a caller that skipped withGestures) is still made safe on the wire
+        assertTrue(runCatching { Wire.json.decodeFromString<OldSettings>(Wire.encode(HudSettings(gestures = mapOf(Gesture.TAP to GestureAction.MARK, Gesture.SWIPE_BACK_LONG to GestureAction.NONE)))) }.isSuccess)
+    }
+
+    /** C2: an old phone's message (no gesturesV2) reads as before; unknown strings in either field are ignored and never drop the rest. */
+    @Test fun anOldMessageAndUnknownStringsDecodeLeniently() {
+        val old = assertIs<Decoded.Ok<HudSettings>>(Wire.decode<HudSettings>("""{"v":1,"gestures":{"TAP":"NONE","SWIPE_BACK":"DISMISS"},"zoneApproach":true}""")).value
+        assertEquals(mapOf(Gesture.TAP to GestureAction.NONE, Gesture.SWIPE_BACK to GestureAction.DISMISS), old.gestureMap())
+        assertTrue(old.zoneApproach)
+        val v2 = assertIs<Decoded.Ok<HudSettings>>(Wire.decode<HudSettings>("""{"v":1,"gesturesV2":{"TRIPLE_TAP":"ASK","TAP":"TELEPORT","SWIPE_BACK":"MARK","SWIPE_FORWARD_LONG":"DISMISS"},"gestures":{"TAP":"WARP"},"zoneEnforce":true}""")).value
+        assertEquals(mapOf(Gesture.SWIPE_BACK to GestureAction.MARK, Gesture.SWIPE_FORWARD_LONG to GestureAction.DISMISS), v2.gestureMap())
+        assertTrue(v2.zoneEnforce)
+    }
+
+    /** C5: Double-tap is fixed on the glasses' side of the model: whatever a map says it reads as Pause / resume. */
+    @Test fun doubleTapIsAlwaysPauseResumeWhenRead() {
+        val bad = assertIs<Decoded.Ok<HudSettings>>(Wire.decode<HudSettings>("""{"v":1,"gesturesV2":{"DOUBLE_TAP":"MARK","TAP":"ASK"}}""")).value
+        assertEquals(GestureAction.PAUSE_RESUME, bad.gestureMap()[Gesture.DOUBLE_TAP])
+        assertEquals(GestureAction.PAUSE_RESUME, HudSettings().withGestures(mapOf(Gesture.DOUBLE_TAP to GestureAction.NONE)).gestureMap()[Gesture.DOUBLE_TAP])
     }
 
     /** v1.27 protocol safety: an action this build does not know (a newer phone or glasses) decodes to NONE and the rest of the settings message still applies (an "old-style" decoder gets the same from the same text). */

@@ -69,6 +69,16 @@ class MarkTap(
     @Volatile private var current: Long? = null
     private val jobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
     private val photoEnabled get() = photo != null && scope != null
+    /** Photo jobs holding a slot (a wearer mark and a phone request share it). A slot is reserved atomically BEFORE the job exists and released when the job completes, however it ends, so two entry points can never both see "one free". */
+    private val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun reserveSlot(): Boolean {
+        while (true) {
+            val n = inFlight.get()
+            if (n >= MAX_IN_FLIGHT) return false
+            if (inFlight.compareAndSet(n, n + 1)) return true
+        }
+    }
 
     /** Takes the mark now; [listen] = a push-to-talk is about to start. Returns its seq, or null (setting off). Never throws. */
     fun onTap(listen: Boolean): Long? = take(listen, track = true)
@@ -132,7 +142,7 @@ class MarkTap(
             when {
                 limited -> Verdict.RATE
                 consumed.containsKey(ref) -> Verdict.IGNORE
-                jobs.size + remote.size >= MAX_IN_FLIGHT -> Verdict.BUSY
+                !reserveSlot() -> Verdict.BUSY
                 else -> { consumed[ref] = now; while (consumed.size > MAX_CONSUMED) consumed.remove(consumed.keys.first()); Verdict.RUN }
             }
         }
@@ -142,14 +152,15 @@ class MarkTap(
             Verdict.BUSY -> { fail(m, MarkPhotoReason.CAMERA_BUSY); return }
             Verdict.RUN -> Unit
         }
-        val job = sc.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+        val job = try { sc.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val out = try { runner.take(ref) } catch (e: CancellationException) { throw e } catch (e: Exception) { MarkPhotoOutcome.Failed(MarkPhotoReason.NO_FRAME) }
             remote.remove(ref)
             when (out) {
                 is MarkPhotoOutcome.Taken -> cue.show(MarkCue.PHOTO_OK)
                 is MarkPhotoOutcome.Failed -> fail(m, out.reason)
             }
-        }
+        } } catch (e: Exception) { inFlight.decrementAndGet(); throw e }
+        job.invokeOnCompletion { inFlight.decrementAndGet() }
         remote[ref] = job
         job.start()
     }
@@ -159,16 +170,17 @@ class MarkTap(
     private fun startPhoto(m: MarkMessage) {
         val runner = photo ?: return; val sc = scope ?: return
         val ref = MarkRef.of(m.epoch, m.seq)
-        if (jobs.size + remote.size >= MAX_IN_FLIGHT) { fail(m, MarkPhotoReason.CAMERA_BUSY); return }
+        if (!reserveSlot()) { fail(m, MarkPhotoReason.CAMERA_BUSY); return }
         // registered BEFORE it starts: a photo that ends at once (on another thread) must find its entry to remove
-        val job = sc.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+        val job = try { sc.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val r = try { runner.take(ref) } catch (e: CancellationException) { throw e } catch (e: Exception) { MarkPhotoOutcome.Failed(MarkPhotoReason.NO_FRAME) }
             jobs.remove(m.seq)
             when (r) {
                 is MarkPhotoOutcome.Taken -> cue.show(MarkCue.PHOTO_OK)
                 is MarkPhotoOutcome.Failed -> fail(m, r.reason)
             }
-        }
+        } } catch (e: Exception) { inFlight.decrementAndGet(); throw e }
+        job.invokeOnCompletion { inFlight.decrementAndGet() }
         jobs[m.seq] = job
         job.start()
     }

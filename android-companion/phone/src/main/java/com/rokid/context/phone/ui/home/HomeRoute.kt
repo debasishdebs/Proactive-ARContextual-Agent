@@ -69,20 +69,13 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
- * A countdown must not outlive the wearer's attention: the APP (the activity, not this screen: a trip to another screen keeps it) going to the background starts the 2 s grace, and a screen-off cancels at once.
- * A rotation recreates the activity well inside the grace and the ViewModel keeps the countdown.
+ * A countdown must not outlive the wearer's attention. The app-wide background and screen-off watch lives in the ViewModel (armed only while a countdown runs). Here only Home itself: leaving Home (another tab,
+ * a screen) starts the 2 s grace after which an unfinished countdown is cancelled, coming back inside it keeps it; a rotation recreates this composition well inside the grace.
  */
 @Composable
 private fun MarkMomentLifecycle(vm: com.rokid.context.phone.mark.MarkMomentViewModel) {
-    val context = LocalContext.current
-    val owner = context.findActivity() as? androidx.lifecycle.LifecycleOwner
-    androidx.compose.runtime.DisposableEffect(owner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_STOP) vm.onBackground() else if (e == Lifecycle.Event.ON_START) vm.onForeground()
-        }
-        owner?.lifecycle?.addObserver(observer)
-        val off = object : android.content.BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { vm.onScreenOff() } }
-        androidx.core.content.ContextCompat.registerReceiver(context, off, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
-        onDispose { owner?.lifecycle?.removeObserver(observer); runCatching { context.unregisterReceiver(off) } }
+    androidx.compose.runtime.DisposableEffect(vm) {
+        vm.onForeground()
+        onDispose { vm.onBackground() }
     }
 }

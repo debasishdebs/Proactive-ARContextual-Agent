@@ -20,7 +20,7 @@ class PhoneMarkTimerTest {
             scope = scope.backgroundScope,
             wallClock = { 1_000_000L + scope.testScheduler.currentTime },
             photoReason = { reason },
-            record = { at, r -> if (fail) error("db"); marks += at to r },
+            record = { at, r, _ -> if (fail) error("db"); marks += at to r },
         )
     }
 
@@ -128,7 +128,6 @@ class PhoneMarkTimerTest {
     /** Risk: a gate refusal fails silently or still asks for a photo: each reason is kept with the mark and worded plainly. */
     @Test fun everyGateRefusalSavesWithItsReasonAndSaysWhy() = runTest {
         for ((reason, words) in listOf(
-            MarkPhotoReason.PAUSE_ZONE to "photos are not allowed in a pause zone",
             MarkPhotoReason.GLASSES_NOT_WORN to "the glasses are not worn",
             MarkPhotoReason.CAMERA_BUSY to "the camera is busy",
             MarkPhotoReason.NO_PHOTO_SUPPORT to "these glasses cannot take a photo for a mark",
@@ -139,6 +138,9 @@ class PhoneMarkTimerTest {
             assertEquals(reason, "Marked, no photo: $words.", PhoneMarkText.done((r.timer.state.value as PhoneMarkState.Done).result))
         }
         assertEquals(PhoneMarkText.MARKED_ASKING, PhoneMarkText.done(PhoneMarkResult.Marked(null)))
+        // a zone pause reads like any other pause (plain, same words)
+        val z = Rig(this, reason = MarkPhotoReason.PAUSE_ZONE); z.timer.start(0); runCurrent()
+        assertEquals(PhoneMarkText.PAUSED, PhoneMarkText.done((z.timer.state.value as PhoneMarkState.Done).result))
     }
 
     @Test fun aSaveThatFailsSaysSo() = runTest {
@@ -150,10 +152,10 @@ class PhoneMarkTimerTest {
 
     /** Risk: the production gate order (a pause zone comes before the link and wear decision). */
     @Test fun aPauseZoneOutranksTheRecordersDecision() {
-        assertEquals(MarkPhotoReason.PAUSE_ZONE, PhoneMarkText.decide(true, null))
-        assertEquals(MarkPhotoReason.PAUSE_ZONE, PhoneMarkText.decide(true, MarkPhotoReason.GLASSES_NOT_CONNECTED))
-        assertEquals(MarkPhotoReason.GLASSES_NOT_WORN, PhoneMarkText.decide(false, MarkPhotoReason.GLASSES_NOT_WORN))
-        assertEquals(null, PhoneMarkText.decide(false, null))
+        assertEquals(MarkPhotoReason.PAUSE_ZONE, PhoneMarkText.decide(true, false, null))
+        assertEquals(MarkPhotoReason.PAUSE_ZONE, PhoneMarkText.decide(true, false, MarkPhotoReason.GLASSES_NOT_CONNECTED))
+        assertEquals(MarkPhotoReason.GLASSES_NOT_WORN, PhoneMarkText.decide(false, false, MarkPhotoReason.GLASSES_NOT_WORN))
+        assertEquals(null, PhoneMarkText.decide(false, false, null))
     }
 
     /** Risk: a crazy delay from a reusing screen. */
@@ -161,5 +163,72 @@ class PhoneMarkTimerTest {
         val r = Rig(this)
         r.timer.start(999); runCurrent()
         assertEquals(PhoneMarkState.Counting(PhoneMarkTimer.MAX_DELAY_SECONDS, null), r.timer.state.value)
+    }
+
+    /** C1 risk: capture paused by the owner (manual pause or quiet hours, not a zone) and a countdown still asks the glasses for a photo. */
+    @Test fun aPausedCaptureMarksWithoutAPhotoAndSaysSo() = runTest {
+        assertEquals(MarkPhotoReason.PAUSE_ZONE, PhoneMarkText.decide(zone = true, paused = true, recorderDecision = null))
+        assertEquals(MarkPhotoReason.CAPTURE_PAUSED, PhoneMarkText.decide(zone = false, paused = true, recorderDecision = null))
+        assertEquals("a pause beats a worn glasses decision", MarkPhotoReason.CAPTURE_PAUSED, PhoneMarkText.decide(false, true, MarkPhotoReason.GLASSES_NOT_WORN))
+        assertEquals(null, PhoneMarkText.decide(false, false, null))
+        val r = Rig(this, reason = PhoneMarkText.decide(false, true, null))
+        r.timer.start(3); runCurrent(); advanceTimeBy(3_001); runCurrent()
+        assertEquals(listOf(1_000_000L + 3_000L to MarkPhotoReason.CAPTURE_PAUSED), r.marks)
+        assertEquals("Capture is paused: marked without a photo.", PhoneMarkText.done((r.timer.state.value as PhoneMarkState.Done).result))
+        assertEquals(PhoneMarkText.PAUSED, PhoneMarkText.done(PhoneMarkResult.Marked(MarkPhotoReason.PAUSE_ZONE)))
+    }
+
+    private fun TestScope.timerWith(photoState: (suspend (Long) -> String?)?, gates: MutableList<String?> = ArrayList(), recorderDelayMs: Long = 0, onSaving: () -> Unit = {}) = PhoneMarkTimer(
+        scope = backgroundScope, wallClock = { 1_000_000L + testScheduler.currentTime }, photoReason = { null },
+        record = { _, _, gate -> onSaving(); kotlinx.coroutines.delay(recorderDelayMs); gates += gate() }, // the delay = waiting for the recorder lock; the gate is asked after it, like the recorder does
+        photoState = photoState,
+    )
+
+    /** C4 risk: zero reached, the save waits on the recorder lock, the screen goes off, and the photo request goes out afterwards. */
+    @Test fun screenOffWhileTheSaveWaitsStopsThePhotoRequest() = runTest {
+        val gates = ArrayList<String?>()
+        val t = timerWith(null, gates, recorderDelayMs = 2_000)
+        t.start(3); runCurrent(); advanceTimeBy(3_001); runCurrent()
+        assertTrue(t.state.value is PhoneMarkState.Saving)
+        t.onScreenOff(); advanceTimeBy(2_100); runCurrent()
+        assertEquals("the recorder was told not to ask", listOf<String?>(MarkPhotoReason.CANCELLED), gates)
+        assertEquals(PhoneMarkState.Done(PhoneMarkResult.Marked(MarkPhotoReason.CANCELLED), null), t.state.value)
+    }
+
+    /** C4 control: the screen stays on, the gate lets the request go. */
+    @Test fun withTheScreenOnTheGateAllowsThePhotoRequest() = runTest {
+        val gates = ArrayList<String?>()
+        val t = timerWith(null, gates, recorderDelayMs = 500)
+        t.start(0); runCurrent(); advanceTimeBy(600); runCurrent()
+        assertEquals(listOf<String?>(null), gates)
+    }
+
+    /** C7 risk: the glasses answer the photo request (or do not) and Home says "Asking the glasses" forever. */
+    @Test fun theCardEndsInTheFinalPhotoState() = runTest {
+        suspend fun outcome(state: suspend (Long) -> String?): PhoneMarkState {
+            val t = timerWith(state); t.start(0); runCurrent(); advanceTimeBy(12_000); runCurrent(); return t.state.value
+        }
+        assertEquals(PhoneMarkResult.Marked(null, PhotoFollow.TAKEN), (outcome { MarkPhotoReason.OK } as PhoneMarkState.Done).result)
+        assertEquals(PhoneMarkResult.Marked(MarkPhotoReason.HEAT), (outcome { MarkPhotoReason.HEAT } as PhoneMarkState.Done).result)
+        assertEquals(PhoneMarkResult.Marked(MarkPhotoReason.CAMERA_BUSY), (outcome { MarkPhotoReason.CAMERA_BUSY } as PhoneMarkState.Done).result)
+        assertEquals(PhoneMarkResult.Marked(MarkPhotoReason.GLASSES_NOT_CONNECTED), (outcome { MarkPhotoReason.GLASSES_NOT_CONNECTED } as PhoneMarkState.Done).result)
+        assertEquals("no report in time", PhoneMarkResult.Marked(null, PhotoFollow.NO_ANSWER), (outcome { MarkPhotoReason.PENDING } as PhoneMarkState.Done).result)
+        assertEquals("an unreadable state is also no answer", PhoneMarkResult.Marked(null, PhotoFollow.NO_ANSWER), (outcome { error("db") } as PhoneMarkState.Done).result)
+        assertEquals("Marked. Photo taken.", PhoneMarkText.done(PhoneMarkResult.Marked(null, PhotoFollow.TAKEN)))
+        assertEquals("Marked. No answer from the glasses about the photo.", PhoneMarkText.done(PhoneMarkResult.Marked(null, PhotoFollow.NO_ANSWER)))
+        assertEquals("Marked, no photo: the glasses were too warm.", PhoneMarkText.done(PhoneMarkResult.Marked(MarkPhotoReason.HEAT)))
+    }
+
+    /** C7: a late answer arrives after the wait began; and a dismissed card is not brought back. */
+    @Test fun aLateAnswerUpdatesTheCardButADismissedCardStaysDismissed() = runTest {
+        var s: String? = MarkPhotoReason.PENDING
+        val t = timerWith({ s })
+        t.start(0); runCurrent(); advanceTimeBy(2_000)
+        assertEquals(PhoneMarkResult.Marked(null), (t.state.value as PhoneMarkState.Done).result)
+        s = MarkPhotoReason.OK; advanceTimeBy(1_000); runCurrent()
+        assertEquals(PhoneMarkResult.Marked(null, PhotoFollow.TAKEN), (t.state.value as PhoneMarkState.Done).result)
+        val u = timerWith({ MarkPhotoReason.PENDING })
+        u.start(0); runCurrent(); u.dismiss(); advanceTimeBy(12_000); runCurrent()
+        assertEquals(PhoneMarkState.Idle, u.state.value)
     }
 }

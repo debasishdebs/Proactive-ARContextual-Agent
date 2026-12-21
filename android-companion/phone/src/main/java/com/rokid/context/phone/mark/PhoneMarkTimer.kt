@@ -21,9 +21,12 @@ sealed interface PhoneMarkState {
     data class Done(val result: PhoneMarkResult, val purpose: String?) : PhoneMarkState
 }
 
+/** What became of the photo the glasses were asked for (only meaningful while [PhoneMarkResult.Marked.photoReason] is null): still waiting, taken, or no answer within the timeout. A refusal is a reason token instead. */
+enum class PhotoFollow { WAITING, TAKEN, NO_ANSWER }
+
 sealed interface PhoneMarkResult {
     /** The mark is saved. [photoReason] null = the glasses were asked for its photo; else the `MarkPhotoReason` token of why no photo was asked for. */
-    data class Marked(val photoReason: String?) : PhoneMarkResult
+    data class Marked(val photoReason: String?, val photo: PhotoFollow = PhotoFollow.WAITING) : PhoneMarkResult
     data object Failed : PhoneMarkResult
 }
 
@@ -38,8 +41,15 @@ class PhoneMarkTimer(
     private val wallClock: () -> Long,
     /** The photo decision at zero: null = ask the glasses; else a [MarkPhotoReason] token. [MarkPhotoReason.GLASSES_NOT_CONNECTED] = the link is down. */
     private val photoReason: suspend () -> String?,
-    /** Saves the mark at [atMs] (production: the one MarkRecorder). Throws when it could not. */
-    private val record: suspend (atMs: Long, photoReason: String?) -> Unit,
+    /**
+     * Saves the mark at [atMs] (production: the one MarkRecorder). Throws when it could not. [gate] is asked by the recorder once it HAS the recorder lock, immediately before it would ask the glasses for the photo:
+     * a non-null token (the screen went off while the save waited) means no request and the mark is saved with that reason.
+     */
+    private val record: suspend (atMs: Long, photoReason: String?, gate: () -> String?) -> Unit,
+    /** The state of the glasses photo of the mark made at [atMs]: [MarkPhotoReason.OK] taken, [MarkPhotoReason.PENDING] still waiting, else the refusal token; null = unknown. Null function = no follow-up. */
+    private val photoState: (suspend (atMs: Long) -> String?)? = null,
+    private val photoTimeoutMs: Long = PHOTO_TIMEOUT_MS,
+    private val photoPollMs: Long = 500L,
     private val backgroundGraceMs: Long = BACKGROUND_GRACE_MS,
     private val tickMs: Long = 1_000L,
 ) {
@@ -48,11 +58,15 @@ class PhoneMarkTimer(
     val state: StateFlow<PhoneMarkState> = _state
     private var job: Job? = null
     private var grace: Job? = null
+    private var follow: Job? = null
+    /** The screen went off (or the countdown was cancelled) after zero, while the save was still running: the photo request must not go out. */
+    @Volatile private var noPhotoNow = false
 
     /** Starts a countdown of [delaySeconds] (0 = now, still through the gates). False = refused: one is already running or waiting for a choice. */
     fun start(delaySeconds: Int, purpose: String? = null): Boolean = synchronized(lock) {
         if (_state.value !is PhoneMarkState.Idle && _state.value !is PhoneMarkState.Done) return false
         val n = delaySeconds.coerceIn(0, MAX_DELAY_SECONDS)
+        follow?.cancel(); noPhotoNow = false
         _state.value = if (n > 0) PhoneMarkState.Counting(n, purpose) else PhoneMarkState.Saving(purpose)
         job = scope.launch { run(n, purpose) }
         true
@@ -75,8 +89,30 @@ class PhoneMarkTimer(
     }
 
     private suspend fun save(atMs: Long, reason: String?, purpose: String?) {
-        val result = try { record(atMs, reason); PhoneMarkResult.Marked(reason) } catch (e: CancellationException) { throw e } catch (e: Exception) { PhoneMarkResult.Failed }
-        _state.value = PhoneMarkState.Done(result, purpose)
+        var late: String? = null
+        val result = try { record(atMs, reason) { (if (noPhotoNow) MarkPhotoReason.CANCELLED else null).also { late = it } }; PhoneMarkResult.Marked(reason ?: late) } catch (e: CancellationException) { throw e } catch (e: Exception) { PhoneMarkResult.Failed }
+        val done = PhoneMarkState.Done(result, purpose)
+        _state.value = done
+        if (result is PhoneMarkResult.Marked && result.photoReason == null) followPhoto(atMs, done)
+    }
+
+    /** The glasses were asked for the photo: show its final plain state (taken / the reason / no answer within [photoTimeoutMs]) unless the wearer moved on. */
+    private fun followPhoto(atMs: Long, shown: PhoneMarkState.Done) {
+        val state = photoState ?: return
+        follow = scope.launch {
+            var waited = 0L
+            while (true) {
+                val s = try { state(atMs) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                val next = when {
+                    s == MarkPhotoReason.OK -> PhoneMarkResult.Marked(null, PhotoFollow.TAKEN)
+                    s != null && s != MarkPhotoReason.PENDING -> PhoneMarkResult.Marked(s)
+                    waited >= photoTimeoutMs -> PhoneMarkResult.Marked(null, PhotoFollow.NO_ANSWER)
+                    else -> null
+                }
+                if (next != null) { _state.compareAndSet(shown, PhoneMarkState.Done(next, shown.purpose)); return@launch }
+                delay(photoPollMs); waited += photoPollMs
+            }
+        }
     }
 
     /** From [PhoneMarkState.LinkDown]: mark the moment with no photo, at the time of zero. Never asks the glasses for a photo later. */
@@ -86,6 +122,7 @@ class PhoneMarkTimer(
             _state.value = PhoneMarkState.Saving(s.purpose)
             s
         }
+        noPhotoNow = false
         job = scope.launch { save(s.atMs, MarkPhotoReason.GLASSES_NOT_CONNECTED, s.purpose) }
     }
 
@@ -93,7 +130,7 @@ class PhoneMarkTimer(
     fun cancel() { synchronized(lock) { if (_state.value is PhoneMarkState.Counting || _state.value is PhoneMarkState.LinkDown) { job?.cancel(); _state.value = PhoneMarkState.Idle } } }
 
     /** The wearer read the result. */
-    fun dismiss() { synchronized(lock) { if (_state.value is PhoneMarkState.Done) _state.value = PhoneMarkState.Idle } }
+    fun dismiss() { synchronized(lock) { if (_state.value is PhoneMarkState.Done) { follow?.cancel(); _state.value = PhoneMarkState.Idle } } }
 
     /** The app left the screen: an unfinished countdown is cancelled after the grace (a rotation is back well before it). */
     fun onBackground() {
@@ -106,12 +143,14 @@ class PhoneMarkTimer(
 
     fun onForeground() { synchronized(lock) { grace?.cancel(); grace = null } }
 
-    /** The screen turned off: no surprise mark later. */
-    fun onScreenOff() = cancel()
+    /** The screen turned off: no surprise mark later. Once the mark is already being saved (maybe waiting on the recorder lock) it is still saved, but its photo is not requested. */
+    fun onScreenOff() { synchronized(lock) { if (_state.value is PhoneMarkState.Saving) noPhotoNow = true }; cancel() }
 
     companion object {
         const val BACKGROUND_GRACE_MS = 2_000L
         const val MAX_DELAY_SECONDS = 10
+        /** How long Home waits for the glasses to report their photo before saying there was no answer. */
+        const val PHOTO_TIMEOUT_MS = 10_000L
         /** The choices of the Home control, seconds (0 = now). */
         val DELAYS = listOf(0, 3, 5)
     }
@@ -123,8 +162,16 @@ object PhoneMarkText {
     const val FAILED = "Couldn't mark this moment. Try again."
     const val LINK_DOWN = "The glasses are not connected. Mark this moment without a photo, or cancel?"
 
+    const val PHOTO_TAKEN = "Marked. Photo taken."
+    const val NO_ANSWER = "Marked. No answer from the glasses about the photo."
+    const val PAUSED = "Capture is paused: marked without a photo."
+
     fun done(r: PhoneMarkResult): String = when (r) {
-        is PhoneMarkResult.Marked -> r.photoReason?.let { "Marked, no photo: ${reasonWords(it)}." } ?: MARKED_ASKING
+        is PhoneMarkResult.Marked -> when (r.photoReason) {
+            null -> when (r.photo) { PhotoFollow.WAITING -> MARKED_ASKING; PhotoFollow.TAKEN -> PHOTO_TAKEN; PhotoFollow.NO_ANSWER -> NO_ANSWER }
+            MarkPhotoReason.PAUSE_ZONE, MarkPhotoReason.CAPTURE_PAUSED -> PAUSED
+            else -> "Marked, no photo: ${reasonWords(r.photoReason)}."
+        }
         PhoneMarkResult.Failed -> FAILED
     }
 
@@ -133,9 +180,17 @@ object PhoneMarkText {
         MarkPhotoReason.GLASSES_NOT_WORN -> "the glasses are not worn"
         MarkPhotoReason.CAMERA_BUSY -> "the camera is busy"
         MarkPhotoReason.PAUSE_ZONE -> "photos are not allowed in a pause zone"
+        MarkPhotoReason.CAPTURE_PAUSED -> "capture is paused"
         else -> com.rokid.context.phone.ui.activity.MarkRows.reasonWords(token)
     }
 
-    /** The gate order at zero: a pause zone first (the glasses would refuse it), then the link, support, call and wear decision of the one MarkRecorder. */
-    fun decide(zone: Boolean, recorderDecision: String?): String? = if (zone) MarkPhotoReason.PAUSE_ZONE else recorderDecision
+    /**
+     * The gate order at zero: a pause zone first (the glasses would refuse it), then any other pause the owner set (manual pause, quiet hours: the glasses' mark-photo path bypasses ordinary pauses for a
+     * physical tap, so the phone must not ask), then the link, support, call and wear decision of the one MarkRecorder.
+     */
+    fun decide(zone: Boolean, paused: Boolean, recorderDecision: String?): String? = when {
+        zone -> MarkPhotoReason.PAUSE_ZONE
+        paused -> MarkPhotoReason.CAPTURE_PAUSED
+        else -> recorderDecision
+    }
 }

@@ -381,7 +381,7 @@ class MainActivity : ComponentActivity() {
             val shown = view.overlay
             confirm.onConfirm(shown as? Overlay.Confirm)
             highlightYes = confirm.highlightYes
-            val r = InputRouter.route(input, shown, controller.settings.value.gestures, recording, gate = view.page != null)
+            val r = InputRouter.route(input, shown, controller.settings.value.gestureMap(), recording, gate = view.page != null)
             if (r != Routed.ExitGate) cancelGate()
             when (r) {
                 Routed.ExitGate -> onGateDoubleTap()

@@ -195,7 +195,7 @@ class MainActivityTest {
     /** v1.27: a gesture assigned to Mark takes a mark with no push-to-talk: the mic never starts. Risk: MARK still listens, or the mark is not sent. */
     @Test fun aTapAssignedToMarkTakesAMarkAndNeverOpensTheMic() {
         ActivityScenario.launch(MainActivity::class.java).use { s ->
-            bridge.phone(Channels.SETTINGS, Wire.encode(HudSettings(gestures = GestureDefaults.map + (Gesture.TAP to GestureAction.MARK))))
+            bridge.phone(Channels.SETTINGS, Wire.encode(HudSettings().withGestures(GestureDefaults.map + (Gesture.TAP to GestureAction.MARK))))
             phoneState()
             s.onActivity { tap(it) }
             waitUntil { sentOn(Channels.MARK) == 1 }

@@ -24,16 +24,16 @@ class MarkGestureRoutingTest {
         assertEquals(Routed.CancelListening, InputRouter.route(PadInput.DoubleTapped, null, defaults, recording = true))
     }
 
-    /** Risk: a MARK mapping does not reach the mark path (tap, double-tap, swipe). */
+    /** Risk: a MARK mapping does not reach the mark path (tap, swipe; Double-tap is fixed, see below). */
     @Test fun markOnEachGestureRoutesToMark() {
         assertEquals(Routed.Mapped(GestureAction.MARK), InputRouter.route(PadInput.Tapped, null, defaults + (Gesture.TAP to GestureAction.MARK)))
-        assertEquals(Routed.Mapped(GestureAction.MARK), InputRouter.route(PadInput.DoubleTapped, null, defaults + (Gesture.DOUBLE_TAP to GestureAction.MARK)))
         assertEquals(Routed.Mapped(GestureAction.MARK), InputRouter.route(fwd, null, defaults + (Gesture.SWIPE_FORWARD to GestureAction.MARK)))
     }
 
-    /** Risk: a remapped double-tap still arms the exit gate (the gate exists only for the default PAUSE_RESUME). */
-    @Test fun markOnDoubleTapHasNoExitGate() {
-        assertEquals(Routed.Mapped(GestureAction.MARK), InputRouter.route(PadInput.DoubleTapped, null, defaults + (Gesture.DOUBLE_TAP to GestureAction.MARK), gate = true))
+    /** Risk: a MARK on Double-tap (an old map) removes the exit gate. It is ignored: Double-tap stays Pause / resume and the gate stays armed. */
+    @Test fun markOnDoubleTapIsIgnoredAndTheExitGateStays() {
+        assertEquals(Routed.ExitGate, InputRouter.route(PadInput.DoubleTapped, null, defaults + (Gesture.DOUBLE_TAP to GestureAction.MARK), gate = true))
+        assertEquals(Routed.Mapped(GestureAction.PAUSE_RESUME), InputRouter.route(PadInput.DoubleTapped, null, defaults + (Gesture.DOUBLE_TAP to GestureAction.MARK)))
     }
 
     /** Risk: the while-listening rules change (tap sends, double-tap cancels, whatever the map says). */
