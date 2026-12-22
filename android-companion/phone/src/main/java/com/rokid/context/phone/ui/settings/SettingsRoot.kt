@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Event
@@ -113,6 +114,7 @@ fun SettingsRootScreen(state: SettingsRootUiState, live: Set<String>, onOpen: (S
             SettingRow(Icons.Outlined.Shield, PcColors.ChipSlate, "Model privacy", state.modelPrivacy, Routes.SETTINGS_MODEL_PRIVACY),
             SettingRow(Icons.Outlined.Lock, PcColors.ChipMint, com.rokid.context.phone.ui.settings.mydetails.MyDetailsModel.ROW_TITLE, com.rokid.context.phone.ui.settings.mydetails.MyDetailsModel.ROW_SUBTITLE, Routes.SETTINGS_MY_DETAILS),
             SettingRow(Icons.Outlined.Face, PcColors.ChipRose, "People", "Recognise people by name", Routes.SETTINGS_PEOPLE),
+            SettingRow(Icons.Outlined.Collections, PcColors.ChipViolet, com.rokid.context.phone.ui.settings.library.LibraryModel.ROW_TITLE, com.rokid.context.phone.ui.settings.library.LibraryModel.ROW_SUBTITLE, Routes.SETTINGS_LIBRARY),
         ) + if (developerMode) listOf(
             SettingRow(Icons.Outlined.Search, PcColors.ChipMint, "Place Guide", "Monument cards, seed an area", Routes.SETTINGS_PLACE_GUIDE),
             SettingRow(Icons.Outlined.AutoAwesome, PcColors.ChipViolet, "Suggestions (shadow)", "Off. Only logs what it would suggest", Routes.SETTINGS_SUGGESTIONS),

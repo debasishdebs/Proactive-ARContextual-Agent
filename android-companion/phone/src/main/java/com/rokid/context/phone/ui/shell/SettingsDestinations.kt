@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import com.rokid.context.phone.ui.settings.ai.AskPhotosUi
@@ -503,6 +504,20 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
         val control = remember { com.rokid.context.phone.ui.settings.mydetails.AndroidMyDetailsControl(app) }
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) control.importPack { app.contentResolver.openInputStream(uri) } }
         com.rokid.context.phone.ui.settings.mydetails.MyDetailsRoute(control, back) { picker.launch(arrayOf("application/zip")) }
+    }
+
+    composable(Routes.SETTINGS_LIBRARY) {
+        val app = LocalContext.current.applicationContext
+        val control = remember { com.rokid.context.phone.ui.settings.library.AndroidLibraryControl(app) }
+        var target by rememberSaveable { mutableStateOf("") }   // "<opaque id>|1" (looks like this) or "|0" (not this) while the picker is open
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+            val t = target.split('|'); target = ""
+            if (uris.isNotEmpty() && t.size == 2) control.addPhotos(t[0], t[1] == "1", uris.map { uri -> { app.contentResolver.openInputStream(uri) } })
+        }
+        com.rokid.context.phone.ui.settings.library.LibraryRoute(
+            control, back, openPeople = { nav.navigate(Routes.SETTINGS_PEOPLE) }, openVehicles = { nav.navigate(Routes.SETTINGS_MODEL_PRIVACY) }, openPlaceGuide = { nav.navigate(Routes.SETTINGS_PLACE_GUIDE) },
+            pickPhotos = { id, positive -> target = "$id|${if (positive) 1 else 0}"; picker.launch("image/*") },
+        )
     }
 
     composable(Routes.SETTINGS_PEOPLE) {

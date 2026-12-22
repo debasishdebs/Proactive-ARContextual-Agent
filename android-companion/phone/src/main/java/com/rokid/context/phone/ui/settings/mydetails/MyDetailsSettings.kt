@@ -47,7 +47,7 @@ object MyDetailsModel {
     const val IMPORT = "Import pack"
     const val WIPE = "Wipe my details"
     const val WIPE_TITLE = "Wipe all My details?"
-    const val WIPE_TEXT = "This deletes every vehicle, person, photo, device, place and number kept here. Your memories are not touched."
+    const val WIPE_TEXT = "This deletes every vehicle, person, photo, device, place and number kept here, and every object in Library > Objects with its photos. Your memories are not touched."
     const val LOADING = "Loading…"
     const val WIPED = "My details were wiped."
     const val FAILED = "That did not work. Try again."
