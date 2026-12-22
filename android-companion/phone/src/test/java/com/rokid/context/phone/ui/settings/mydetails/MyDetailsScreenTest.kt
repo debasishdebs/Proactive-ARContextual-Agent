@@ -70,6 +70,13 @@ class MyDetailsScreenTest {
         assertEquals(1, people); assertEquals(1, vehicles)
     }
 
+    @Test fun whileAWriteRunsThePeopleAndVehiclesRowsDoNotNavigate() {
+        var opened = 0
+        compose.setContent { PcTheme { MyDetailsScreen(MyDetailsUiState(counts = counts, loading = false, busy = true), {}, {}, {}, {}, { opened++ }, { opened++ }) } }
+        for (k in listOf("people", "vehicles")) { compose.onNodeWithTag("my_details_open_$k").assertDoesNotExist(); compose.onNodeWithTag("my_details_count_$k").performClick() }
+        assertEquals(0, opened)
+    }
+
     @Test fun theScreenShowsCountsPerKindAndNeverValues() {
         compose.setContent { PcTheme { MyDetailsScreen(MyDetailsUiState(counts = counts, loading = false), {}, {}, {}, {}) } }
         compose.onNodeWithTag("my_details_count_vehicles").assertTextContains("Vehicles: 1")

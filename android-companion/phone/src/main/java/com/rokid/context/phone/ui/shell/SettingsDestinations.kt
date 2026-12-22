@@ -480,7 +480,8 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
     }
     composable(Routes.SETTINGS_MODEL_PRIVACY) {
         val app = LocalContext.current.applicationContext
-        var vehicleRows by remember { mutableStateOf(reloadVehicles(app)) }
+        var vehicleRows by remember { mutableStateOf(emptyList<com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow>()) }
+        LaunchedEffect(Unit) { vehicleRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) } }   // the store lock can be held by an import: never read on the main thread
         val scan = rememberScanProgress(app)
         com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(
             remember { com.rokid.context.phone.ui.settings.modelprivacy.AndroidModelPrivacyControl(app) }, back,

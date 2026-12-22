@@ -173,7 +173,8 @@ fun MyDetailsScreen(state: MyDetailsUiState, back: () -> Unit, onImport: () -> U
                 if (state.loading) { NoticeText(MyDetailsModel.LOADING, tag = "my_details_loading"); return@SettingsCard }
                 DetailKind.entries.forEach { k ->
                     // only the kinds with a page of their own open it; the rest stay plain text
-                    val open = when (k) { DetailKind.PEOPLE -> onOpenPeople; DetailKind.VEHICLES -> onOpenVehicles; else -> null }
+                    // not while a write runs: leaving would dispose the screen and cancel it
+                    val open = if (state.busy) null else when (k) { DetailKind.PEOPLE -> onOpenPeople; DetailKind.VEHICLES -> onOpenVehicles; else -> null }
                     val dest = if (k == DetailKind.PEOPLE) "People settings" else "My vehicles"
                     Box(if (open != null) Modifier.fillMaxWidth().clickable(onClickLabel = "Open $dest", role = Role.Button, onClick = open).semantics { contentDescription = MyDetailsModel.line(k, state.counts) + ", opens $dest" }.testTag("my_details_open_${k.name.lowercase()}") else Modifier) {
                         NoticeText(MyDetailsModel.line(k, state.counts), tag = "my_details_count_${k.name.lowercase()}")
