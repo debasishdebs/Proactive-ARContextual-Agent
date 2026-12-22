@@ -56,6 +56,9 @@ class MarkOutbox(private val store: MarkStore, private val wallClock: () -> Long
         m
     }
 
+    /** Drops the queued mark [seq] (an undo of a mark that never left the glasses). True = it was queued. */
+    fun remove(seq: Long): Boolean = synchronized(lock) { entries.removeAll { it.seq == seq && it.undo == null }.also { if (it) persist() } }
+
     /** The marks to (re)send now: not older than 24 h by occurrence time, oldest first, at most [BURST]. Older ones are dropped. */
     fun pending(): List<MarkMessage> = synchronized(lock) {
         val floor = wallClock() - MAX_AGE_MS

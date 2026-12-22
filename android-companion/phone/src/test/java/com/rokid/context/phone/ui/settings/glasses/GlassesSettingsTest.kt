@@ -291,6 +291,21 @@ class GlassesSettingsTest {
         vm.cancelScope()
     }
 
+    /** v1.31: Undo last mark is a choice with its one-line help; nothing is assigned to it by default and the other choices keep their positions. */
+    @Test fun undoLastMarkIsAChoiceWithHelpAndNotTheDefault() {
+        var picked: Pair<Gesture, GestureAction>? = null
+        compose.setContent { PcTheme { GlassesSettingsScreen(GlassesSettingsUiState("Linked", HudSettings()), onBack = {}, onVerbosity = {}, onScale = {}, onPosition = {}, onGesture = { g, a -> picked = g to a }, onReauthorize = {}) } }
+        val page = compose.onNodeWithTag("glasses_settings")
+        page.performScrollToNode(hasTestTag("gesture_SWIPE_FORWARD_LONG"))
+        compose.onNodeWithTag("gesture_SWIPE_FORWARD_LONG").performClick()
+        compose.onNodeWithTag("gesture_SWIPE_FORWARD_LONG_${GestureAction.entries.indexOf(GestureAction.UNDO_MARK)}").performClick()
+        assertEquals(Gesture.SWIPE_FORWARD_LONG to GestureAction.UNDO_MARK, picked)
+        page.performScrollToNode(hasTestTag("help_UNDO_MARK")); compose.onNodeWithTag("help_UNDO_MARK").assertExists()
+        assertEquals("Undo last mark", GlassesLabels.ACTIONS.getValue(GestureAction.UNDO_MARK))
+        assertTrue(GestureAction.UNDO_MARK !in GestureRules.effective(HudSettings().gestureMap()).values)
+        assertEquals(0, GestureAction.entries.indexOf(GestureAction.ASK)); assertEquals(1, GestureAction.entries.indexOf(GestureAction.MARK))
+    }
+
     /** The screen: MARK is a choice, every action is explained, the Double-tap shows as fixed with its reason, Reset is wired. */
     @Test fun gestureCardListsMarkExplainsEachActionAndWarnsAboutTheExit() {
         var reset = 0; var picked: Pair<Gesture, GestureAction>? = null

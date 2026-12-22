@@ -1,0 +1,148 @@
+package com.rokid.context.glasses.mark
+
+import com.rokid.context.core.model.MarkMessage
+import com.rokid.context.core.model.MarkRef
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** v1.31 UNDO_MARK: the last mark taken on these glasses, within 5 minutes, through the same undo message as a double-tap during a listen. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class MarkTapUndoTest {
+    private class MemStore : MarkStore {
+        var text: String? = null
+        override fun read() = text
+        override fun write(text: String): Boolean { this.text = text; return true }
+    }
+    private class Runner(val gate: CompletableDeferred<Unit>? = null) : MarkPhotoRunner {
+        val discards = ArrayList<String>(); var cancelled = 0; var takes = 0
+        override suspend fun take(markRef: String): MarkPhotoOutcome {
+            takes++
+            try { gate?.await() } catch (e: kotlinx.coroutines.CancellationException) { cancelled++; throw e }
+            return MarkPhotoOutcome.Taken("f")
+        }
+        override fun discard(markRef: String) { discards += markRef }
+    }
+
+    private val sent = ArrayList<MarkMessage>()
+    private var linkUp = true
+    private var now = 1_000_000L
+    private val store = MemStore()
+
+    private fun TestScope.rig(runner: Runner? = null): Triple<MarkTap, MarkOutbox, MarkCue> {
+        val o = MarkOutbox(store, wallClock = { now }, newEpoch = { "ep" })
+        val cue = MarkCue(backgroundScope)
+        return Triple(MarkTap(o, cue, send = { m -> if (linkUp) { sent += m; true } else false }, enabled = { true }, wallClock = { now }, elapsed = { now }, bootCount = { 1 }, photo = runner, scope = backgroundScope), o, cue)
+    }
+    private fun undos() = sent.filter { it.undo != null }.map { it.undo }
+
+    @Test fun undoWithinTheWindowSendsTheSameUndoMessageAndTheCue() = runTest {
+        val (t, _, cue) = rig(); t.onMark(); runCurrent(); now += 299_000
+        t.onUndoLast(); runCurrent()
+        assertEquals(listOf<Long?>(1L), undos()); assertEquals(MarkCue.UNDONE, cue.text.value)
+    }
+
+    @Test fun afterTheWindowItIsNothingToUndoAndNothingChanges() = runTest {
+        val (t, o, cue) = rig(); t.onMark(); runCurrent(); now += 300_001; val before = o.size; val n = sent.size
+        t.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.NOTHING_TO_UNDO, cue.text.value); assertEquals(n, sent.size); assertEquals(before, o.size)
+    }
+
+    @Test fun nothingYetShowsTheCueAndSendsNothing() = runTest {
+        val (t, o, cue) = rig(); t.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.NOTHING_TO_UNDO, cue.text.value); assertTrue(sent.isEmpty()); assertEquals(0, o.size)
+        assertTrue(MarkCue.NOTHING_TO_UNDO.length <= 14, "the corner holds 14 characters")
+    }
+
+    /** Lesson: depth 5, one mark per press, never the same twice. */
+    @Test fun undoTwiceTakesThePreviousMarkThenNothing() = runTest {
+        val (t, _, cue) = rig(); t.onMark(); now += 1_000; t.onTap(false); runCurrent()
+        t.onUndoLast(); t.onUndoLast(); runCurrent()
+        assertEquals(listOf<Long?>(2L, 1L), undos())
+        t.onUndoLast(); runCurrent(); assertEquals(2, undos().size); assertEquals(MarkCue.NOTHING_TO_UNDO, cue.text.value)
+    }
+
+    @Test fun anOlderMarkOutsideTheWindowIsNotReachedByASecondPress() = runTest {
+        val (t, _, _) = rig(); t.onMark(); now += 200_000; t.onMark(); now += 150_000; runCurrent()
+        t.onUndoLast(); t.onUndoLast(); runCurrent()
+        assertEquals(listOf<Long?>(2L), undos(), "mark 1 is 350 s old")
+    }
+
+    @Test fun onlyTheLastFiveAreReachable() = runTest {
+        val (t, _, _) = rig(); repeat(7) { t.onMark(); now += 1_000 }; runCurrent()
+        repeat(8) { t.onUndoLast() }; runCurrent()
+        assertEquals(listOf<Long?>(7L, 6L, 5L, 4L, 3L), undos())
+    }
+
+    @Test fun aMarkUndoneByTheListenDoubleTapIsNotUndoneAgain() = runTest {
+        val (t, _, cue) = rig(); t.onTap(listen = true); runCurrent(); t.onUndo(); runCurrent()
+        t.onUndoLast(); runCurrent()
+        assertEquals(listOf<Long?>(1L), undos()); assertEquals(MarkCue.NOTHING_TO_UNDO, cue.text.value)
+    }
+
+    @Test fun undoingAListenMarkByGestureLeavesNothingForTheDoubleTap() = runTest {
+        val (t, _, _) = rig(); t.onTap(listen = true); runCurrent(); t.onUndoLast(); t.onUndo(); runCurrent()
+        assertEquals(listOf<Long?>(1L), undos())
+    }
+
+    /** Lesson: a mark that came from the phone (or a voice mark of another origin) never enters the list. */
+    @Test fun aPhoneMarkIsNeverUndone() = runTest {
+        val (t, _, cue) = rig(Runner())
+        t.onPhoneRequest(com.rokid.context.core.model.MarkPhotoRequest(ref = MarkRef.of("phone", 5)))
+        runCurrent(); t.onUndoLast()
+        assertTrue(sent.none { it.undo != null }); assertEquals(MarkCue.NOTHING_TO_UNDO, cue.text.value)
+    }
+
+    @Test fun anInFlightPhotoIsCancelledAndAnUndeliveredOneDiscarded() = runTest {
+        val r = Runner(gate = CompletableDeferred()); val (t, _, _) = rig(r); t.onMark(); runCurrent()
+        t.onUndoLast(); runCurrent()
+        assertEquals(1, r.cancelled); assertEquals(listOf("ep:1"), r.discards)
+    }
+
+    /** Lesson: link down, the mark never left: it is removed from the outbox, no undo and no ghost mark later. */
+    @Test fun withTheLinkDownTheQueuedMarkIsRemovedAndNeverDeliveredLater() = runTest {
+        linkUp = false; val (t, o, cue) = rig(); t.onMark(); runCurrent(); assertEquals(1, o.size)
+        t.onUndoLast(); runCurrent()
+        assertEquals(0, o.size); assertEquals(MarkCue.UNDONE, cue.text.value)
+        linkUp = true; t.flush(); runCurrent()
+        assertTrue(sent.isEmpty(), "no ghost mark and no stray undo")
+    }
+
+    @Test fun aMarkThatWasSentButNotAckedStillGetsAnUndoMessage() = runTest {
+        val (t, o, _) = rig(); t.onMark(); runCurrent(); linkUp = false
+        t.onUndoLast(); runCurrent(); linkUp = true; t.flush(); runCurrent()
+        assertEquals(listOf<Long?>(1L), undos(), "the phone has mark 1, so the undo is queued and delivered later")
+        assertEquals(2, o.size, "mark and undo both wait for the ack")
+    }
+
+    @Test fun aMarkSentAfterAFlushCountsAsDelivered() = runTest {
+        linkUp = false; val (t, _, _) = rig(); t.onMark(); runCurrent(); linkUp = true; t.flush(); runCurrent()
+        t.onUndoLast(); runCurrent()
+        assertEquals(listOf<Long?>(1L), undos())
+    }
+
+    /** Process restart: the list is memory only, so a fresh MarkTap has nothing to undo (safe: nothing is undone by mistake). */
+    @Test fun aRestartForgetsTheLastMark() = runTest {
+        val (t, _, _) = rig(); t.onMark(); runCurrent()
+        val (t2, _, cue2) = rig(); t2.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.NOTHING_TO_UNDO, cue2.text.value); assertEquals(1, sent.size)
+    }
+
+    @Test fun rapidRepeatedPressesUndoEachMarkOnceAndNeverMoreThanTaken() = runTest {
+        val (t, _, _) = rig(); t.onMark(); t.onMark(); runCurrent()
+        repeat(10) { t.onUndoLast() }; runCurrent()
+        assertEquals(listOf<Long?>(2L, 1L), undos())
+    }
+
+    @Test fun undoDoesNotUseUpPhotoSlots() = runTest {
+        val r = Runner(gate = CompletableDeferred()); val (t, _, _) = rig(r)
+        repeat(3) { t.onMark() }; runCurrent(); t.onUndoLast(); runCurrent()
+        t.onMark(); runCurrent()
+        assertEquals(1, r.cancelled); assertEquals(4, r.takes, "the undone job released its slot, the fourth mark got a camera")
+    }
+}

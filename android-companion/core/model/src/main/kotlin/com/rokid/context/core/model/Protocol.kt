@@ -237,10 +237,10 @@ enum class HudPosition { TOP_LEFT, TOP_CENTER, TOP_RIGHT, CENTER_LEFT, CENTER, C
  * What a gesture does. [MARK] (v1.27) takes a mark and its photo at once and never opens the microphone. A phone and glasses on different builds must still read each other's settings: a value this build
  * does not know (a newer action) decodes to [NONE] ([GestureActionSerializer]; `coerceInputValues` does not reach the values of a map), so the rest of the settings message is never dropped.
  * An OLDER build without [MARK] would reject the whole `pc_settings` that names it, so the wire's legacy `gestures` field never carries it (see [GestureDefaults.legacy]); the full map travels in
- * [HudSettings.gesturesV2] as plain strings that an old build ignores as an unknown key.
+ * [HudSettings.gesturesV2] as plain strings that an old build ignores as an unknown key. [UNDO_MARK] (v1.31) travels the same way: undoes the last mark taken on the glasses, within 5 minutes.
  */
 @Serializable(with = GestureActionSerializer::class)
-enum class GestureAction { ASK, MARK, PAUSE_RESUME, NEXT_PAGE, PREV_PAGE, DISMISS, NONE }
+enum class GestureAction { ASK, MARK, PAUSE_RESUME, NEXT_PAGE, PREV_PAGE, DISMISS, NONE, UNDO_MARK }
 
 /**
  * The gesture map on the wire: names as before. A key this build does not know (a newer gesture) is skipped and an action it does not know is [GestureAction.NONE], so a settings message
@@ -276,9 +276,9 @@ object GestureDefaults {
 
     private val LEGACY_GESTURES = setOf(Gesture.TAP, Gesture.DOUBLE_TAP, Gesture.SWIPE_FORWARD, Gesture.SWIPE_BACK)
 
-    /** The part of [map] a build from before v1.27 understands: its four gestures, with [GestureAction.MARK] (unknown to it) as [GestureAction.NONE]. */
+    /** The part of [map] a build from before v1.27 understands: its four gestures, with [GestureAction.MARK] and [GestureAction.UNDO_MARK] (unknown to it) as [GestureAction.NONE]. */
     fun legacy(map: Map<Gesture, GestureAction>): Map<Gesture, GestureAction> =
-        map.filterKeys { it in LEGACY_GESTURES }.mapValues { if (it.value == GestureAction.MARK) GestureAction.NONE else it.value }
+        map.filterKeys { it in LEGACY_GESTURES }.mapValues { if (it.value == GestureAction.MARK || it.value == GestureAction.UNDO_MARK) GestureAction.NONE else it.value }
 
     /** [HudSettings.gesturesV2] read leniently: a gesture or action name this build does not know is ignored (that gesture then keeps its default). */
     fun parse(raw: Map<String, String>): Map<Gesture, GestureAction> = buildMap {

@@ -104,6 +104,7 @@ object GlassesLabels {
     val ACTIONS = mapOf(
         GestureAction.ASK to "Ask", GestureAction.MARK to "Mark a moment", GestureAction.PAUSE_RESUME to "Pause / resume", GestureAction.NEXT_PAGE to "Next page",
         GestureAction.PREV_PAGE to "Previous page", GestureAction.DISMISS to "Dismiss", GestureAction.NONE to "Nothing",
+        GestureAction.UNDO_MARK to "Undo last mark",
     )
     /** What each action does, in plain words (shown under the gesture rows). */
     val ACTION_HELP = mapOf(
@@ -113,6 +114,7 @@ object GlassesLabels {
         GestureAction.NEXT_PAGE to "Next page / Previous page: move between the glasses pages.",
         GestureAction.DISMISS to "Dismiss: closes the card or answer on screen.",
         GestureAction.NONE to "Nothing: the gesture does nothing.",
+        GestureAction.UNDO_MARK to "Undo last mark: removes the last mark you took with the glasses, within 5 minutes.",
     )
     const val DOUBLE_TAP_FIXED = "Double-tap always stays Pause / resume: it is also how you leave a page (double-tap, then double-tap again to minimise), so it cannot be reassigned."
     val ICON_CORNERS = mapOf(
