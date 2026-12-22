@@ -35,11 +35,12 @@ class MarkTapUndoTest {
     private val store = MemStore()
 
     private var onSend: (() -> Unit)? = null
+    private var worker: (Runnable) -> Unit = { it.run() }
 
     private fun TestScope.rig(runner: Runner? = null): Triple<MarkTap, MarkOutbox, MarkCue> {
         val o = MarkOutbox(store, wallClock = { now }, newEpoch = { "ep" })
         val cue = MarkCue(backgroundScope)
-        return Triple(MarkTap(o, cue, send = { m -> if (linkUp) { onSend?.also { onSend = null }?.invoke(); sent += m; true } else false }, enabled = { true }, wallClock = { now }, elapsed = { now }, bootCount = { 1 }, photo = runner, scope = backgroundScope), o, cue)
+        return Triple(MarkTap(o, cue, send = { m -> if (linkUp) { onSend?.also { onSend = null }?.invoke(); sent += m; true } else false }, enabled = { true }, wallClock = { now }, elapsed = { now }, bootCount = { 1 }, photo = runner, scope = backgroundScope, worker = { worker(it) }), o, cue)
     }
     private fun undos() = sent.filter { it.undo != null }.map { it.undo }
 
@@ -180,5 +181,30 @@ class MarkTapUndoTest {
         store.fail = false; t.onUndoLast(); runCurrent()
         assertEquals(0, o.size); assertEquals(MarkCue.UNDONE, cue.text.value)
         linkUp = true; t.flush(); runCurrent(); assertTrue(sent.isEmpty())
+    }
+
+    /** Round 2 (1): the gesture handler never waits for or performs the undo; the work runs on the worker and the cue shows when it completes. */
+    @Test fun theGestureReturnsAtOnceAndTheWorkRunsOnTheWorker() = runTest {
+        val queued = ArrayList<Runnable>(); worker = { queued += it }
+        val (t, _, cue) = rig(); t.onMark(); runCurrent()
+        t.onUndoLast(); assertEquals(1, queued.size); assertTrue(undos().isEmpty()); assertTrue(cue.text.value != MarkCue.UNDONE)
+        queued.single().run(); runCurrent()
+        assertEquals(listOf<Long?>(1L), undos()); assertEquals(MarkCue.UNDONE, cue.text.value)
+    }
+
+    /** Round 2 (2): a failed remove must not throw the photo away first. */
+    @Test fun aFailedRemoveKeepsTheBufferedPhoto() = runTest {
+        linkUp = false; val r = Runner(); val (t, _, cue) = rig(r); t.onMark(); runCurrent()
+        store.fail = true; t.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.UNDO_FAILED, cue.text.value); assertTrue(r.discards.isEmpty())
+    }
+
+    /** Round 2 (2): the undo itself cannot be stored or sent: no "mark undone", the press stays retryable. */
+    @Test fun anUndoThatCannotBeStoredOrSentIsNotClaimed() = runTest {
+        val (t, _, cue) = rig(); t.onMark(); runCurrent()
+        linkUp = false; store.fail = true; t.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.UNDO_FAILED, cue.text.value)
+        store.fail = false; linkUp = true; t.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.UNDONE, cue.text.value); assertTrue(undos().contains(1L))
     }
 }

@@ -198,6 +198,8 @@ abstract class CanvasSlice3Dao : DerivedStaleDao() {
     /** The live photo that names this mark (`frame_meta.markRef`), the earliest when several do: one photo per mark. */
     @Query("SELECT m.frameId FROM frame_meta m JOIN frame f ON f.id = m.frameId WHERE m.markRef = :ref AND m.frameId NOT IN (SELECT frameId FROM forget_tombstone) ORDER BY f.ts, m.frameId LIMIT 1")
     protected abstract suspend fun photoOfMark(ref: String): String?
+    /** The live photo stored for mark [labelId] by its own key (`frame_meta.markRef`), whether or not the mark row exists: an undo of a mark that never arrived still finds a photo that did. */
+    open suspend fun storedPhotoOf(labelId: String): String? = photoOfMark(labelId.removePrefix("mk:"))
     @Query("SELECT ts FROM frame WHERE id = :frameId") protected abstract suspend fun frameTs(frameId: String): Long?
     @Query("UPDATE canvas_label SET frameId = :frameId, photo = 'ok' WHERE labelId IN (:ids) AND frameId IS NULL") protected abstract suspend fun linkLabelRows(ids: List<String>, frameId: String): Int
     @Query("UPDATE canvas_label SET photo = :reason WHERE labelId IN (:ids) AND photo = 'pending'") protected abstract suspend fun failLabelRows(ids: List<String>, reason: String): Int

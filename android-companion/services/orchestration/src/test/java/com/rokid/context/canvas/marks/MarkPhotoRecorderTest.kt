@@ -200,4 +200,13 @@ class MarkPhotoRecorderTest {
         assertTrue(rec.onMark(mark(2, photo = false, undo = 1), at(t0 + 800)))
         assertEquals(FrameIntake.Outcome.FENCED, lateOutcome); assertEquals(0, db.frameDao().count())
     }
+
+    /** Codex round 2: the JPEG is stored before its pc_mark; the undo for that seq arrives and the mark row never existed. The stored photo is forgotten by its own key and the fence is written. */
+    @Test fun anUndoForAMarkThatNeverArrivedStillForgetsItsAlreadyStoredPhoto() = runBlocking<Unit> {
+        commitPhoto("early", t0 + 1_400, "e:1")
+        assertNull(dao.label("mk:e:1"))
+        assertTrue(rec.onMark(mark(2, photo = false, undo = 1), at(t0 + 800)))
+        assertEquals(listOf("early"), forgotten); assertEquals(0, db.frameDao().count())
+        assertEquals(FrameIntake.Outcome.FENCED, commitPhoto("later", t0 + 2_000, "e:1"))
+    }
 }
