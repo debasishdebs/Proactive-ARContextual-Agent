@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -124,7 +125,7 @@ private fun LazyListScope.vehiclesTab(state: LibraryUiState, onOpenVehicles: () 
             if (state.vehicles.isEmpty()) NoticeText(LibraryModel.VEHICLES_EMPTY, tag = "library_vehicles_empty")
             state.vehicles.forEachIndexed { i, v ->
                 Row(Modifier.fillMaxWidth().clickable(onClick = onOpenVehicles).testTag("library_vehicle_$i"), verticalAlignment = Alignment.CenterVertically) {
-                    Text(v.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    if (v.label.isNotBlank()) Text(v.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
                     Text(v.kind, style = MaterialTheme.typography.bodyMedium)
                 }
             }

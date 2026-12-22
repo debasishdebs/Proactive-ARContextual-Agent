@@ -73,6 +73,7 @@ object LibraryModel {
     const val DELETE_TEXT = "The object and all its photos are removed from this phone."
     const val DELETE_CONFIRM = "Delete"
     const val PHOTO_GONE = "Photo cannot be shown"
+    const val PICKER_UNAVAILABLE = "No photo picker is available on this phone."
     const val FAILED = "Something went wrong. Try again."
 
     fun count(label: String, n: Int) = "$label: $n"

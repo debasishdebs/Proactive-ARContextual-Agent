@@ -11,8 +11,8 @@ enum class DetailKind { VEHICLES, PEOPLE, BLUETOOTH, PLACES, NUMBERS }
 /** A person in the store: [photos] is how many photos [MyDetailsStore.photo] has for them. */
 data class MyPerson(val id: String, val name: String, val photos: Int)
 
-data class DetailCounts(val vehicles: Int = 0, val people: Int = 0, val photos: Int = 0, val bluetooth: Int = 0, val places: Int = 0, val numbers: Int = 0) {
-    val total get() = vehicles + people + bluetooth + places + numbers
+data class DetailCounts(val vehicles: Int = 0, val people: Int = 0, val photos: Int = 0, val bluetooth: Int = 0, val places: Int = 0, val numbers: Int = 0, /** Library objects (ids under `objects/`): Wipe my details removes them, so they count. */ val objects: Int = 0) {
+    val total get() = vehicles + people + bluetooth + places + numbers + objects
 }
 
 /**
@@ -47,7 +47,7 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
 
     suspend fun counts(): DetailCounts {
         val ppl = people()
-        return DetailCounts(vehicles().size, ppl.size, ppl.sumOf { it.photos }, bluetooth().size, places().size, numbers().size)
+        return DetailCounts(vehicles().size, ppl.size, ppl.sumOf { it.photos }, bluetooth().size, places().size, numbers().size, store.names("objects/").map { it.removePrefix("objects/").substringBefore('/') }.distinct().size)
     }
 
     /**

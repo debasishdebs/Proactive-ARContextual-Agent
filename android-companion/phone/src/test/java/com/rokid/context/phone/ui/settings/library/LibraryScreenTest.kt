@@ -226,6 +226,18 @@ class LibraryScreenTest {
         assertEquals("Added 1 photo.", LibraryModel.photosReport(1, emptyList()))
     }
 
+    // Review (c) and (g).
+    @Test fun aBlankedVehicleLabelShowsOnlyTheKind() {
+        state = LibraryUiState(loading = false, vehicles = listOf(LibraryVehicle("", "car"))); show(1)
+        compose.onAllNodesWithText("car").assertCountEquals(1)
+    }
+
+    @Test fun wipeMyDetailsIsEnabledWhenOnlyObjectsExist() {
+        compose.setContent { PcTheme { com.rokid.context.phone.ui.settings.mydetails.MyDetailsScreen(com.rokid.context.phone.ui.settings.mydetails.MyDetailsUiState(counts = com.rokid.context.work.mydetails.DetailCounts(objects = 2), loading = false), {}, {}, {}, {}) } }
+        compose.onNodeWithTag("my_details_settings").performScrollToNode(hasTestTag("my_details_wipe"))
+        compose.onNodeWithTag("my_details_wipe").assertIsEnabled()
+    }
+
     @Test fun libraryIsALiveSettingsRowThatOpensItsRoute() {
         assertEquals("settings/library", Routes.SETTINGS_LIBRARY); assertTrue(Routes.SETTINGS_LIBRARY in Routes.LIVE_SETTINGS)
         var opened: String? = null

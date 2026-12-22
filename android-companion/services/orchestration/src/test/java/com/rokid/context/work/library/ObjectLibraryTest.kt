@@ -184,6 +184,16 @@ class ObjectLibraryTest {
         assertNotNull(lib.photo(again, true, 0))   // still there: the failure was reported, not hidden
     }
 
+    // Review (f): a photo whose header cannot be read just now is unknown: the record is kept and the failure reported.
+    @Test fun deletingWhileAHeaderIsUnreadableKeepsTheRecordAndCanBeRetried() = runBlocking {
+        val id = add("Pan", "Appliance"); lib.addPhoto(id, true, photo())
+        store.transient = 1
+        assertEquals(ObjectRefusal.NOT_REMOVED, refused(lib.delete(id)))
+        assertTrue(ObjectLibrary.metaName(id) in store.mem.names("objects/"))
+        store.transient = 0
+        assertTrue(lib.delete(id) is ObjectOutcome.Done); assertTrue(store.mem.names("").isEmpty())
+    }
+
     @Test fun aFailedWriteStoresNothing() = runBlocking {
         store.mem.putsBeforeFailure = 0
         assertEquals(ObjectRefusal.NOT_STORED, refused(lib.add("Drum", "Toy", "")))

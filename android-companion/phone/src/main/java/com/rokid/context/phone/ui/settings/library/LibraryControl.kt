@@ -9,7 +9,7 @@ import com.rokid.context.work.library.ObjectOutcome
 import com.rokid.context.work.library.ObjectRefusal
 import com.rokid.context.work.mydetails.KeystoreSecureStore
 import com.rokid.context.work.mydetails.RosterRead
-import com.rokid.context.work.mydetails.roster
+import com.rokid.context.work.mydetails.rosterReadOnly
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +33,8 @@ interface LibraryControl {
     fun addPhotos(id: String, positive: Boolean, open: List<() -> InputStream?>)
     fun removePhoto(id: String, positive: Boolean, n: Int)
     fun dismissMessage()
+    /** The system photo picker could not be opened: say so in words. */
+    fun pickerUnavailable()
     /** The screen has opened the new object's detail. */
     fun createdShown()
     /** The stored thumbnail bytes, or null. */
@@ -53,8 +55,8 @@ class AndroidLibraryControl(private val app: Context, private val library: Objec
 
     /** Re-reads every list; [message] (when not null) replaces the shown one. A part that cannot be read keeps what the screen showed for it. Cancellation is never swallowed. */
     private suspend fun reload(message: String? = null, isError: Boolean = false, created: String? = null) {
-        val roster = try { FaceVaults.get().roster() } catch (e: CancellationException) { throw e } catch (_: Exception) { RosterRead.Unreadable }
-        val vehicles = try { OwnedVehiclesStore(app).all().map { LibraryVehicle(it.label, it.type) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        val roster = try { FaceVaults.get().rosterReadOnly() } catch (e: CancellationException) { throw e } catch (_: Exception) { RosterRead.Unreadable }
+        val vehicles = try { OwnedVehiclesStore(app).labelsAndKinds().map { LibraryVehicle(it.first, it.second) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         val places = try { PlaceGraph.pins(app).pins().map { it.name } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         val objects = try { library.list() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         flow.update { s ->
@@ -100,6 +102,8 @@ class AndroidLibraryControl(private val app: Context, private val library: Objec
     }
 
     override fun removePhoto(id: String, positive: Boolean, n: Int) = operation { (library.removePhoto(id, positive, n) as? ObjectOutcome.Refused)?.let { LibraryModel.refusal(it.why) to true } ?: (null to false) }
+
+    override fun pickerUnavailable() { flow.update { it.copy(message = LibraryModel.PICKER_UNAVAILABLE, messageIsError = true) } }
 
     override fun dismissMessage() { flow.update { it.copy(message = null) } }
 

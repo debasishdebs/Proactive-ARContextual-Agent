@@ -35,6 +35,7 @@ sealed class ObjectOutcome<out T> {
  *
  * Every read is tri-state: a read that FAILED is never "absent", so a failure never leads to a delete or an overwrite; a duplicate or cap check that cannot be completed refuses. All mutators take one process-wide
  * lock and never call each other; the caps are checked inside it.
+ * Accepted limits: an add or import that overlaps Wipe my details or Delete all (which hold their own locks) can leave one entry behind; a header that changed between the listing and a read is not re-listed.
  */
 class ObjectLibrary(
     private val store: SecureStore,
@@ -141,9 +142,11 @@ class ObjectLibrary(
      * so a failure leaves a listed object that can simply be removed again.
      */
     suspend fun delete(id: String): ObjectOutcome<Unit> = lock.withLock {
-        val e = (scan() ?: return ObjectOutcome.Refused(ObjectRefusal.UNREADABLE_STORE)).entries[id] ?: return ObjectOutcome.Done(Unit)
+        val s = scan() ?: return ObjectOutcome.Refused(ObjectRefusal.UNREADABLE_STORE)
+        val e = s.entries[id] ?: return if (s.inconclusive > 0) ObjectOutcome.Refused(ObjectRefusal.NOT_REMOVED) else ObjectOutcome.Done(Unit)
         var failure = false
         for (n in e.names.filter { it != metaName(id) }) try { store.delete(n) } catch (c: CancellationException) { throw c } catch (_: Exception) { failure = true }
+        if (s.inconclusive > 0) failure = true   // a photo whose header cannot be read just now is unknown: the record stays so a retry can find it all
         if (!failure) try { store.delete(metaName(id)) } catch (c: CancellationException) { throw c } catch (_: Exception) { failure = true }
         if (failure) ObjectOutcome.Refused(ObjectRefusal.NOT_REMOVED) else ObjectOutcome.Done(Unit)
     }

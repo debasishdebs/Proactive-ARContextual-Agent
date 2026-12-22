@@ -19,6 +19,14 @@ class OwnedVehiclesStore(private val context: Context, private val details: MyDe
         return runBlocking { details.vehicles() }.mapNotNull { valid(OwnedVehicle(it.label, it.kind, it.plate)) }
     }
 
+    /**
+     * For the Library: a pure read (no legacy migration, nothing written) of label and kind only, never the number. A label that holds the number (ignoring case, spaces and dashes) is blanked so the number cannot show through it.
+     */
+    suspend fun labelsAndKinds(): List<Pair<String, String>> = details.vehicles().mapNotNull { valid(OwnedVehicle(it.label, it.kind, it.plate)) }.map { v ->
+        val plate = v.registration.filter { it.isLetterOrDigit() }.uppercase()
+        (if (plate.isNotEmpty() && v.label.filter { it.isLetterOrDigit() }.uppercase().contains(plate)) "" else v.label) to v.type
+    }
+
     fun set(vehicles: List<OwnedVehicle>) { migrate(); write(vehicles) }
 
     private fun write(vehicles: List<OwnedVehicle>): Boolean = runBlocking { details.setVehicles(vehicles.mapNotNull(::valid).take(MAX).map { MyVehicle(it.label, it.type, it.registration) }) }

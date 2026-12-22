@@ -481,13 +481,16 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
     }
     composable(Routes.SETTINGS_MODEL_PRIVACY) {
         val app = LocalContext.current.applicationContext
-        var vehicleRows by remember { mutableStateOf(reloadVehicles(app)) }
+        var vehicleRows by remember { mutableStateOf(emptyList<com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow>()) }
+        val vehicleScope = androidx.compose.runtime.rememberCoroutineScope()
+        // the vehicles are read off the main thread (the store read blocks): the card fills in a moment after the screen opens
+        androidx.compose.runtime.LaunchedEffect(Unit) { vehicleRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) } }
         val scan = rememberScanProgress(app)
         com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(
             remember { com.rokid.context.phone.ui.settings.modelprivacy.AndroidModelPrivacyControl(app) }, back,
             onDeviceModels = remember { com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app) },
-            vehicles = vehicleRows, onAddVehicle = { l, k, pl -> val ok = com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(com.rokid.context.work.frames.detect.OwnedVehicle(l, k, pl)); if (ok) vehicleRows = reloadVehicles(app); ok },
-            onRemoveVehicle = { i -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i); vehicleRows = reloadVehicles(app) },
+            vehicles = vehicleRows, onAddVehicle = { l, k, pl -> val ok = com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(com.rokid.context.work.frames.detect.OwnedVehicle(l, k, pl)); if (ok) vehicleScope.launch { vehicleRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) } }; ok },
+            onRemoveVehicle = { i -> vehicleScope.launch { vehicleRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i); reloadVehicles(app) } } },
             scan = scan,
             onOnDeviceModels = { on ->
                 com.rokid.context.orchestration.forget.OnDeviceModels.setEnabled(app, on)
@@ -516,7 +519,7 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
         }
         com.rokid.context.phone.ui.settings.library.LibraryRoute(
             control, back, openPeople = { nav.navigate(Routes.SETTINGS_PEOPLE) }, openVehicles = { nav.navigate(Routes.SETTINGS_MODEL_PRIVACY) }, openPlaceGuide = { nav.navigate(Routes.SETTINGS_PLACE_GUIDE) },
-            pickPhotos = { id, positive -> target = "$id|${if (positive) 1 else 0}"; picker.launch("image/*") },
+            pickPhotos = { id, positive -> target = "$id|${if (positive) 1 else 0}"; try { picker.launch("image/*") } catch (_: android.content.ActivityNotFoundException) { target = ""; control.pickerUnavailable() } },
         )
     }
 
