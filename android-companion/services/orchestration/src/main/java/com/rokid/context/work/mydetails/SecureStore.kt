@@ -51,11 +51,22 @@ sealed class StoreRead {
 }
 
 /** The AES key behind a [SecureStore]. Production: an Android Keystore key that cannot be exported; tests: an in-memory key (Robolectric has no real Keystore). */
-interface KeyProvider { fun key(): SecretKey }
+interface KeyProvider {
+    fun key(): SecretKey
+    /** The key if it exists, WITHOUT creating one (null when it does not). The default cannot tell. */
+    fun existingKey(): SecretKey? = key()
+}
+
+/** Reads with the existing key only: a missing key fails the read (which classifies as unreadable, never as corrupt) instead of being replaced by a new one. For screens that only look. */
+class ReadOnlyKeys(private val inner: KeyProvider) : KeyProvider {
+    override fun key(): SecretKey = inner.existingKey() ?: throw IOException("no key")
+}
 
 object AndroidKeystoreKeys : KeyProvider {
     const val ALIAS = "my_details_v1"
     private const val PROVIDER = "AndroidKeyStore"
+
+    @Synchronized override fun existingKey(): SecretKey? = (KeyStore.getInstance(PROVIDER).apply { load(null) }.getKey(ALIAS, null) as? SecretKey)
 
     @Synchronized override fun key(): SecretKey {
         val ks = KeyStore.getInstance(PROVIDER).apply { load(null) }

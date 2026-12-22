@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import com.rokid.context.phone.ui.settings.ai.AskPhotosUi
@@ -481,22 +482,22 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
     composable(Routes.SETTINGS_MODEL_PRIVACY) {
         val app = LocalContext.current.applicationContext
         var vehicleRows by remember { mutableStateOf(emptyList<com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow>()) }
-        var vehiclesLoaded by remember { mutableStateOf(false) }
-        val vehicleGen = remember { intArrayOf(0) }     // bumped by every add/remove: a load that started before one is stale and dropped
-        LaunchedEffect(Unit) {      // the store lock can be held by an import: never read on the main thread
-            val started = vehicleGen[0]
-            try {
-                val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) }
-                if (vehicleGen[0] == started) vehicleRows = rows
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { /* unreadable store: show the empty list, Add still works */ }
-            finally { vehiclesLoaded = true }     // never left disabled, however the load ended
+        val vehicleScope = androidx.compose.runtime.rememberCoroutineScope()
+        // the vehicles are read and changed off the main thread, one change at a time (the store blocks): the card fills in a moment after the screen opens
+        val vehicleChanges = remember {
+            com.rokid.context.phone.ui.settings.modelprivacy.VehicleChanges(
+                vehicleScope, kotlinx.coroutines.Dispatchers.IO, { reloadVehicles(app) }, { v -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(v) },
+                { i -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i) }, { vehicleRows }, { vehicleRows = it },
+            )
         }
+        var vehiclesLoaded by remember { mutableStateOf(false) }   // Add stays disabled until the first read ended, however it ended
+        androidx.compose.runtime.LaunchedEffect(Unit) { vehicleChanges.load { vehiclesLoaded = true } }
         val scan = rememberScanProgress(app)
         com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(
             remember { com.rokid.context.phone.ui.settings.modelprivacy.AndroidModelPrivacyControl(app) }, back,
             onDeviceModels = remember { com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app) },
-            vehicles = vehicleRows, onAddVehicle = { l, k, pl -> val ok = com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(com.rokid.context.work.frames.detect.OwnedVehicle(l, k, pl)); if (ok) { vehicleGen[0]++; vehicleRows = reloadVehicles(app) }; ok },
-            onRemoveVehicle = { i -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i); vehicleGen[0]++; vehicleRows = reloadVehicles(app) },
+            vehicles = vehicleRows, onAddVehicle = vehicleChanges::add,
+            onRemoveVehicle = vehicleChanges::remove,
             vehiclesLoaded = vehiclesLoaded,
             scan = scan,
             onOnDeviceModels = { on ->
@@ -514,6 +515,20 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
         val control = remember { com.rokid.context.phone.ui.settings.mydetails.AndroidMyDetailsControl(app) }
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) control.importPack { app.contentResolver.openInputStream(uri) } }
         com.rokid.context.phone.ui.settings.mydetails.MyDetailsRoute(control, back, { picker.launch(arrayOf("application/zip")) }, openPeople = { nav.navigate(Routes.SETTINGS_PEOPLE) }, openVehicles = { nav.navigate(Routes.SETTINGS_MODEL_PRIVACY) })
+    }
+
+    composable(Routes.SETTINGS_LIBRARY) {
+        val app = LocalContext.current.applicationContext
+        val control = remember { com.rokid.context.phone.ui.settings.library.AndroidLibraryControl(app) }
+        var target by rememberSaveable { mutableStateOf("") }   // "<opaque id>|1" (looks like this) or "|0" (not this) while the picker is open
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+            val t = target.split('|'); target = ""
+            if (uris.isNotEmpty() && t.size == 2) control.addPhotos(t[0], t[1] == "1", uris.map { uri -> { app.contentResolver.openInputStream(uri) } })
+        }
+        com.rokid.context.phone.ui.settings.library.LibraryRoute(
+            control, back, openPeople = { nav.navigate(Routes.SETTINGS_PEOPLE) }, openVehicles = { nav.navigate(Routes.SETTINGS_MODEL_PRIVACY) }, openPlaceGuide = { nav.navigate(Routes.SETTINGS_PLACE_GUIDE) },
+            pickPhotos = { id, positive -> target = "$id|${if (positive) 1 else 0}"; try { picker.launch("image/*") } catch (_: android.content.ActivityNotFoundException) { target = ""; control.pickerUnavailable() } },
+        )
     }
 
     composable(Routes.SETTINGS_PEOPLE) {

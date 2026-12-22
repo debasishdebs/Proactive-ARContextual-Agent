@@ -1,5 +1,7 @@
 package com.rokid.context.work.mydetails
 
+import com.rokid.context.work.library.ObjectLibrary
+
 import android.content.Context
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -11,8 +13,8 @@ enum class DetailKind { VEHICLES, PEOPLE, BLUETOOTH, PLACES, NUMBERS }
 /** A person in the store: [photos] is how many photos [MyDetailsStore.photo] has for them. */
 data class MyPerson(val id: String, val name: String, val photos: Int)
 
-data class DetailCounts(val vehicles: Int = 0, val people: Int = 0, val photos: Int = 0, val bluetooth: Int = 0, val places: Int = 0, val numbers: Int = 0) {
-    val total get() = vehicles + people + bluetooth + places + numbers
+data class DetailCounts(val vehicles: Int = 0, val people: Int = 0, val photos: Int = 0, val bluetooth: Int = 0, val places: Int = 0, val numbers: Int = 0, /** Library objects (ids under `objects/`): Wipe my details removes them, so they count. */ val objects: Int = 0) {
+    val total get() = vehicles + people + bluetooth + places + numbers + objects
 }
 
 /**
@@ -47,7 +49,7 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
 
     suspend fun counts(): DetailCounts {
         val ppl = people()
-        return DetailCounts(vehicles().size, ppl.size, ppl.sumOf { it.photos }, bluetooth().size, places().size, numbers().size)
+        return DetailCounts(vehicles().size, ppl.size, ppl.sumOf { it.photos }, bluetooth().size, places().size, numbers().size, store.names("objects/").map { it.removePrefix("objects/").substringBefore('/') }.distinct().size)
     }
 
     /**
@@ -103,8 +105,13 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
     /** Deletes everything in the store, the generation pointer and any enrolled faces included (Delete all). */
     suspend fun wipe() = lock.withLock { store.wipe() }
 
-    /** "Wipe my details": the pack's entries only. Enrolled faces (`faces/`) are kept: they have their own Remove in Settings > People, which also deletes the notes that name them. */
-    suspend fun wipeDetails() = lock.withLock { deleteAll(store.names("").filter { !it.startsWith("faces/") && !it.startsWith("faceindex/") }) }
+    /** "Wipe my details": the pack's entries and the Library's objects (`objects/`, owner-supplied details too). Enrolled faces (`faces/`) are kept: they have their own Remove in Settings > People, which also deletes the notes that name them. */
+    suspend fun wipeDetails() = lock.withLock {
+        val listed = store.names("").filter { !it.startsWith("faces/") && !it.startsWith("faceindex/") }
+        // Library objects are also removed by every file name they can have: a photo whose header is unreadable is not in the listing
+        val objectFiles = listed.filter { it.startsWith(ObjectLibrary.PREFIX) }.map { it.removePrefix(ObjectLibrary.PREFIX).substringBefore('/') }.distinct().flatMap { ObjectLibrary.allNames(it) }
+        deleteAll((listed + objectFiles).distinct())
+    }
 
     private suspend fun gen(): Int = store.get(CURRENT)?.let { String(it).toIntOrNull() } ?: 0
 

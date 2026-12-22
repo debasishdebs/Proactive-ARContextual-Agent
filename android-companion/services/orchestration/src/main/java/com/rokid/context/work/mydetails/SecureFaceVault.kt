@@ -17,6 +17,9 @@ sealed class RosterRead { /** [unknown]: ids that have template or thumbnail ent
 /** The roster of any vault with its certainty (only the encrypted vault can be unreadable). */
 suspend fun FaceVault.roster(): RosterRead = if (this is SecureFaceVault) peopleChecked() else people().let { if (it.isEmpty()) RosterRead.Empty else RosterRead.Roster(it) }
 
+/** [roster] without any sweep or repair: for screens that only list. */
+suspend fun FaceVault.rosterReadOnly(): RosterRead = if (this is SecureFaceVault) peopleReadOnly() else roster()
+
 /**
  * The face vault kept in the encrypted [SecureStore] (v1.4.1): per person `faces/<id>/meta` (JSON name and, optionally, relation), `faces/<id>/templates` (a small binary float table) and, optionally, `faces/<id>/thumb` (JPEG). Everything is sealed
  * at rest by the store. A missing, corrupt or tampered entry drops that person from [people] and never throws. [save] writes the templates LAST and clears them FIRST, so a failed save never leaves a visible half person.
@@ -41,7 +44,12 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
      * The roster with its certainty, from ONE classified pass over `faces/`: [RosterRead.Empty] when the listing succeeded and no readable person is there and nothing failed transiently; [RosterRead.Unreadable] when the listing
      * or a person's entries failed in a way that may pass (the Keystore, the disk). A corrupt or half-saved person is definitely not a person: it never blocks Empty and is deleted best-effort. Entries outside `faces/` never count.
      */
-    suspend fun peopleChecked(): RosterRead {
+    suspend fun peopleChecked(): RosterRead = read(sweep = true)
+
+    /** The same classified read but strictly read-only: it never sweeps or repairs anything (for screens that only look). Tri-state kept. */
+    suspend fun peopleReadOnly(): RosterRead = read(sweep = false)
+
+    private suspend fun read(sweep: Boolean): RosterRead {
         val hit = cached
         if (hit != null && clock() - cachedAt < (if (hit === RosterRead.Unreadable) UNREADABLE_MS else CACHE_MS)) return hit
         val v = version.get()
@@ -72,11 +80,12 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
         // a save or a removal that overlapped this read can leave a person half there for a moment: never conclude "nobody" (or sweep) from such a read
         if (headerIgnored && read.isEmpty()) return remember(RosterRead.Unreadable)
         val overlapped = saving.get() > 0 || version.get() != v
+        if (!sweep && read.isEmpty() && notPeople.isNotEmpty()) return RosterRead.Unreadable   // a look-only read cannot tell a half-saved person from nobody: never "empty" then
         if (read.isEmpty() && overlapped) return RosterRead.Unreadable
         if (notPeople.isNotEmpty() && overlapped) return RosterRead.Unreadable
         if (!clean && metaless.isNotEmpty() && read.isEmpty()) return remember(RosterRead.Unreadable)
         val result = remember(if (read.isEmpty()) RosterRead.Empty else RosterRead.Roster(read, if (clean) emptySet() else metaless.toSet()))
-        if (clean && notPeople.isNotEmpty() && saving.get() == 0 && version.get() == v) for (id in notPeople) runCatching { removeEntries(id) }     // a save writes the templates LAST: never sweep while one runs
+        if (sweep && clean && notPeople.isNotEmpty() && saving.get() == 0 && version.get() == v) for (id in notPeople) runCatching { removeEntries(id) }     // a save writes the templates LAST: never sweep while one runs
         return result
     }
 

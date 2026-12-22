@@ -19,6 +19,9 @@ class OwnedVehiclesStore(private val context: Context, private val details: MyDe
         return runBlocking { details.vehicles() }.mapNotNull { valid(OwnedVehicle(it.label, it.kind, it.plate)) }
     }
 
+    /** For the Library: a pure read (no legacy migration, nothing written) of the KINDS only, in list order. Neither the label nor the number leaves this class. */
+    suspend fun kinds(): List<String> = details.vehicles().mapNotNull { valid(OwnedVehicle(it.label, it.kind, it.plate)) }.map { it.type }
+
     fun set(vehicles: List<OwnedVehicle>) { migrate(); write(vehicles) }
 
     private fun write(vehicles: List<OwnedVehicle>): Boolean = runBlocking { details.setVehicles(vehicles.mapNotNull(::valid).take(MAX).map { MyVehicle(it.label, it.type, it.registration) }) }
