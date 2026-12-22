@@ -65,6 +65,9 @@ class MarkOutbox(private val store: MarkStore, private val wallClock: () -> Long
         true
     }
 
+    /** Drops [m] from memory only (its write failed, so the disk never had it): used to take back an undo that could not be stored. */
+    fun forget(m: MarkMessage) = synchronized(lock) { entries.remove(m); Unit }
+
     /** The marks to (re)send now: not older than 24 h by occurrence time, oldest first, at most [BURST]. Older ones are dropped. */
     fun pending(): List<MarkMessage> = synchronized(lock) {
         val floor = wallClock() - MAX_AGE_MS

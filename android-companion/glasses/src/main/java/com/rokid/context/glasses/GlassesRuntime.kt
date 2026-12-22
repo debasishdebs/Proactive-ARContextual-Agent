@@ -203,8 +203,10 @@ class GlassesRuntime private constructor(private val app: Context) {
     }
     val markCue = com.rokid.context.glasses.mark.MarkCue(scope)
     /** One thread for the undo gesture's work: it may wait for a flush, so never the UI thread. */
-    private val markUndoWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "mark-undo").apply { isDaemon = true } }
+    internal val markUndoWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "mark-undo").apply { isDaemon = true } }
+    private var markTapMade = false
     val markTap: com.rokid.context.glasses.mark.MarkTap by lazy {
+        markTapMade = true
         com.rokid.context.glasses.mark.MarkTap(
             markOutbox, markCue, send = { m -> controller?.sendMark(m) ?: false }, enabled = { true },
             wallClock = System::currentTimeMillis, elapsed = android.os.SystemClock::elapsedRealtime,
@@ -507,7 +509,7 @@ class GlassesRuntime private constructor(private val app: Context) {
 
         /** Drops the singleton and stops its jobs (so the next test's PauseStore owns its file alone). */
         internal fun resetForTests() = synchronized(this) {
-            instance?.let { it.ptt.cancel(); it.scope.cancel(); it.ioScope.cancel(); it.minimisedIcon.hide(); it.popup.hide() }
+            instance?.let { if (it.markTapMade) it.markTap.stop(); it.markUndoWorker.shutdownNow(); it.ptt.cancel(); it.scope.cancel(); it.ioScope.cancel(); it.minimisedIcon.hide(); it.popup.hide() }
             instance = null
         }
     }

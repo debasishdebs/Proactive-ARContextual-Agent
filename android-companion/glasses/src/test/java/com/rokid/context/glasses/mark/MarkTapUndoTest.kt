@@ -15,18 +15,18 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class MarkTapUndoTest {
     private class MemStore : MarkStore {
-        var text: String? = null; var fail = false
+        var text: String? = null; var fail = false; var writes = 0; var failAt = -1
         override fun read() = text
-        override fun write(text: String): Boolean { if (fail) return false; this.text = text; return true }
+        override fun write(text: String): Boolean { if (fail || writes++ == failAt) return false; this.text = text; return true }
     }
     private class Runner(val gate: CompletableDeferred<Unit>? = null) : MarkPhotoRunner {
-        val discards = ArrayList<String>(); var cancelled = 0; var takes = 0
+        val discards = ArrayList<String>(); var cancelled = 0; var takes = 0; var boomDiscard = false
         override suspend fun take(markRef: String): MarkPhotoOutcome {
             takes++
             try { gate?.await() } catch (e: kotlinx.coroutines.CancellationException) { cancelled++; throw e }
             return MarkPhotoOutcome.Taken("f")
         }
-        override fun discard(markRef: String) { discards += markRef }
+        override fun discard(markRef: String) { if (boomDiscard) throw IllegalStateException("disk"); discards += markRef }
     }
 
     private val sent = ArrayList<MarkMessage>()
@@ -111,9 +111,9 @@ class MarkTapUndoTest {
     @Test fun withTheLinkDownTheQueuedMarkIsRemovedAndNeverDeliveredLater() = runTest {
         linkUp = false; val (t, o, cue) = rig(); t.onMark(); runCurrent(); assertEquals(1, o.size)
         t.onUndoLast(); runCurrent()
-        assertEquals(0, o.size); assertEquals(MarkCue.UNDONE, cue.text.value)
+        assertEquals(1, o.size, "only the undo intent is queued"); assertEquals(MarkCue.UNDONE, cue.text.value)
         linkUp = true; t.flush(); runCurrent()
-        assertTrue(sent.isEmpty(), "no ghost mark and no stray undo")
+        assertTrue(sent.none { it.undo == null }, "no ghost mark"); assertEquals(listOf<Long?>(1L), undos())
     }
 
     @Test fun aMarkThatWasSentButNotAckedStillGetsAnUndoMessage() = runTest {
@@ -179,8 +179,8 @@ class MarkTapUndoTest {
         store.fail = true; t.onUndoLast(); runCurrent()
         assertEquals(MarkCue.UNDO_FAILED, cue.text.value); assertEquals(1, o.size)
         store.fail = false; t.onUndoLast(); runCurrent()
-        assertEquals(0, o.size); assertEquals(MarkCue.UNDONE, cue.text.value)
-        linkUp = true; t.flush(); runCurrent(); assertTrue(sent.isEmpty())
+        assertEquals(1, o.size, "the undo intent only"); assertEquals(MarkCue.UNDONE, cue.text.value)
+        linkUp = true; t.flush(); runCurrent(); assertTrue(sent.none { it.undo == null })
     }
 
     /** Round 2 (1): the gesture handler never waits for or performs the undo; the work runs on the worker and the cue shows when it completes. */
@@ -206,5 +206,70 @@ class MarkTapUndoTest {
         assertEquals(MarkCue.UNDO_FAILED, cue.text.value)
         store.fail = false; linkUp = true; t.onUndoLast(); runCurrent()
         assertEquals(MarkCue.UNDONE, cue.text.value); assertTrue(undos().contains(1L))
+    }
+
+    /** Round 3 (1): the target is chosen on the gesture thread. Two presses then a new mark C before the worker runs: B then A, never C. */
+    @Test fun twoPressesThenANewMarkUndoBThenANeverC() = runTest {
+        val queued = ArrayList<Runnable>(); worker = { queued += it }
+        val (t, _, _) = rig(); t.onMark(); t.onMark(); runCurrent()
+        t.onUndoLast(); t.onUndoLast(); t.onMark(); runCurrent()
+        queued.forEach { it.run() }; runCurrent()
+        assertEquals(listOf<Long?>(2L, 1L), undos())
+    }
+
+    /** Round 3 (1): a listen-cancel and an undo gesture of the same mark send ONE undo, in either order. */
+    @Test fun aListenCancelAndAGestureUndoTheSameMarkOnce() = runTest {
+        val (t, _, _) = rig(); t.onTap(listen = true); runCurrent()
+        t.onUndo(); t.onUndoLast(); runCurrent()
+        assertEquals(listOf<Long?>(1L), undos())
+    }
+
+    @Test fun aGestureUndoThenAListenCancelOfTheSameMarkSendsOneUndo() = runTest {
+        val (t, _, _) = rig(); t.onTap(listen = true); runCurrent()
+        t.onUndoLast(); t.onUndo(); runCurrent()
+        assertEquals(listOf<Long?>(1L), undos())
+    }
+
+    /** Round 3 (2): a press during take(), before its send is done, finds nothing: a half-made mark is never a target. */
+    @Test fun anUndoDuringTheTakeBeforeItsSendFindsNothing() = runTest {
+        val (t, _, cue) = rig(); onSend = { t.onUndoLast() }
+        t.onMark(); runCurrent()
+        assertTrue(undos().isEmpty()); assertEquals(MarkCue.NOTHING_TO_UNDO, cue.text.value)
+        t.onUndoLast(); runCurrent(); assertEquals(listOf<Long?>(1L), undos(), "once complete it is undoable")
+    }
+
+    /** Round 3 (3): the intent is stored but removing the unsent mark fails: both stay consistent, the mark then the undo reach the phone, the cue says undone. */
+    @Test fun aFailedRemoveAfterTheIntentStillSendsTheUndoAfterTheMark() = runTest {
+        linkUp = false; val (t, _, cue) = rig(); t.onMark(); runCurrent()
+        store.writes = 0; store.failAt = 1
+        t.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.UNDONE, cue.text.value)
+        linkUp = true; t.flush(); runCurrent()
+        assertEquals(listOf<Long?>(null, 1L), sent.map { it.undo })
+    }
+
+    /** Round 3 (4): the photo discard throws: the task does not die silently, the cue says so and the press can be repeated. */
+    @Test fun aThrowingPhotoDiscardShowsFailedAndARetryWorks() = runTest {
+        val r = Runner(); val (t, _, cue) = rig(r); t.onMark(); runCurrent()
+        r.boomDiscard = true; t.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.UNDO_FAILED, cue.text.value)
+        r.boomDiscard = false; t.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.UNDONE, cue.text.value); assertEquals(listOf("ep:1"), r.discards)
+    }
+
+    /** Round 3 (4): after a reset a queued task does nothing. */
+    @Test fun aQueuedTaskAfterStopDoesNothing() = runTest {
+        val queued = ArrayList<Runnable>(); worker = { queued += it }
+        val (t, _, cue) = rig(); t.onMark(); runCurrent(); t.onUndoLast(); t.stop()
+        queued.single().run(); runCurrent()
+        assertTrue(undos().isEmpty()); assertTrue(cue.text.value != MarkCue.UNDONE)
+    }
+
+    /** Round 3 (4): a worker that refuses the task (shut down) leaves the mark undoable and says so. */
+    @Test fun aRefusingWorkerPutsTheMarkBack() = runTest {
+        worker = { throw java.util.concurrent.RejectedExecutionException() }
+        val (t, _, cue) = rig(); t.onMark(); runCurrent(); t.onUndoLast()
+        assertEquals(MarkCue.UNDO_FAILED, cue.text.value)
+        worker = { it.run() }; t.onUndoLast(); runCurrent(); assertEquals(listOf<Long?>(1L), undos())
     }
 }
