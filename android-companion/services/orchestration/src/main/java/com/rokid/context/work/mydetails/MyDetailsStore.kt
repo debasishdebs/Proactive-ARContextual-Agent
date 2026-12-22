@@ -1,5 +1,7 @@
 package com.rokid.context.work.mydetails
 
+import com.rokid.context.work.library.ObjectLibrary
+
 import android.content.Context
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -104,7 +106,12 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
     suspend fun wipe() = lock.withLock { store.wipe() }
 
     /** "Wipe my details": the pack's entries and the Library's objects (`objects/`, owner-supplied details too). Enrolled faces (`faces/`) are kept: they have their own Remove in Settings > People, which also deletes the notes that name them. */
-    suspend fun wipeDetails() = lock.withLock { deleteAll(store.names("").filter { !it.startsWith("faces/") && !it.startsWith("faceindex/") }) }
+    suspend fun wipeDetails() = lock.withLock {
+        val listed = store.names("").filter { !it.startsWith("faces/") && !it.startsWith("faceindex/") }
+        // Library objects are also removed by every file name they can have: a photo whose header is unreadable is not in the listing
+        val objectFiles = listed.filter { it.startsWith(ObjectLibrary.PREFIX) }.map { it.removePrefix(ObjectLibrary.PREFIX).substringBefore('/') }.distinct().flatMap { ObjectLibrary.allNames(it) }
+        deleteAll((listed + objectFiles).distinct())
+    }
 
     private suspend fun gen(): Int = store.get(CURRENT)?.let { String(it).toIntOrNull() } ?: 0
 

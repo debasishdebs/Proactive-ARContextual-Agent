@@ -6,7 +6,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -103,8 +102,10 @@ private fun LazyListScope.peopleTab(state: LibraryUiState, onOpenPeople: () -> U
                     if (state.people.isEmpty()) NoticeText(LibraryModel.PEOPLE_EMPTY, tag = "library_people_empty")
                     state.people.forEachIndexed { i, p ->
                         Row(Modifier.fillMaxWidth().clickable(onClick = onOpenPeople).testTag("library_person_$i"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            val image = remember(p.thumbnail) { p.thumbnail?.let { b -> runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() } }
-                            if (image != null) Image(image, contentDescription = null, modifier = Modifier.size(48.dp))
+                            val image by produceState<ImageBitmap?>(null, p.thumbnail) {   // decoded off the main thread, one row at a time
+                                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { p.thumbnail?.let { b -> runCatching { BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() } }
+                            }
+                            image?.let { Image(it, contentDescription = null, modifier = Modifier.size(48.dp)) }
                             Text(p.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                             p.relation?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("library_person_relation_$i")) }
                         }
@@ -125,8 +126,7 @@ private fun LazyListScope.vehiclesTab(state: LibraryUiState, onOpenVehicles: () 
             if (state.vehicles.isEmpty()) NoticeText(LibraryModel.VEHICLES_EMPTY, tag = "library_vehicles_empty")
             state.vehicles.forEachIndexed { i, v ->
                 Row(Modifier.fillMaxWidth().clickable(onClick = onOpenVehicles).testTag("library_vehicle_$i"), verticalAlignment = Alignment.CenterVertically) {
-                    if (v.label.isNotBlank()) Text(v.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
-                    Text(v.kind, style = MaterialTheme.typography.bodyMedium)
+                    Text(LibraryModel.vehicleName(v.kind, i + 1), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 }
             }
             NoticeText(LibraryModel.VEHICLES_NOTE, tag = "library_vehicles_note")

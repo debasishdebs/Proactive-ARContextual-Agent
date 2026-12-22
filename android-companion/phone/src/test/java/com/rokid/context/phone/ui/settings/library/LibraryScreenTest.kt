@@ -98,17 +98,17 @@ class LibraryScreenTest {
         compose.onNodeWithTag("library_person_0").assertExists()
     }
 
-    @Test fun theVehiclesTabListsLabelAndKindNeverAPlate() {
-        state = LibraryUiState(loading = false, vehicles = listOf(LibraryVehicle("Family car", "car"), LibraryVehicle("Scooter", "motorcycle"))); show(1)
+    @Test fun theVehiclesTabListsKindsWithANumberAndNeverAnyOfTheOwnersText() {
+        state = LibraryUiState(loading = false, vehicles = listOf(LibraryVehicle("car"), LibraryVehicle("motorcycle"))); show(1)
         compose.onNodeWithTag("library_vehicles_count").assertTextContains("Vehicles: 2")
         compose.onNodeWithTag("library_vehicle_0").assertExists(); compose.onNodeWithTag("library_vehicle_1").assertExists()
-        compose.onAllNodesWithText("Family car").assertCountEquals(1); compose.onAllNodesWithText("motorcycle").assertCountEquals(1)
+        compose.onAllNodesWithText("Car 1").assertCountEquals(1); compose.onAllNodesWithText("Bike 2").assertCountEquals(1)
         tap("library_vehicle_1"); tap("library_add_vehicle"); tap("library_manage_vehicles"); tap("library_vehicle_0")
         assertEquals(listOf("vehicles", "vehicles", "vehicles", "vehicles"), calls)
     }
 
     @Test fun noPlateReachesTheVehiclesTabInTheTypesOrTheSources() {
-        assertEquals(setOf("label", "kind"), LibraryVehicle::class.java.declaredFields.map { it.name }.filterNot { it.startsWith("$") }.toSet())
+        assertEquals(setOf("kind"), LibraryVehicle::class.java.declaredFields.map { it.name }.filterNot { it.startsWith("$") }.toSet())
         val dir = java.io.File("src/main/java/com/rokid/context/phone/ui/settings/library").takeIf { it.isDirectory } ?: java.io.File("phone/src/main/java/com/rokid/context/phone/ui/settings/library")
         val text = dir.listFiles { f -> f.extension == "kt" }!!.joinToString("\n") { it.readText() }
         assertTrue("sources found", "LibraryVehicle" in text)
@@ -226,12 +226,7 @@ class LibraryScreenTest {
         assertEquals("Added 1 photo.", LibraryModel.photosReport(1, emptyList()))
     }
 
-    // Review (c) and (g).
-    @Test fun aBlankedVehicleLabelShowsOnlyTheKind() {
-        state = LibraryUiState(loading = false, vehicles = listOf(LibraryVehicle("", "car"))); show(1)
-        compose.onAllNodesWithText("car").assertCountEquals(1)
-    }
-
+    // Review (g).
     @Test fun wipeMyDetailsIsEnabledWhenOnlyObjectsExist() {
         compose.setContent { PcTheme { com.rokid.context.phone.ui.settings.mydetails.MyDetailsScreen(com.rokid.context.phone.ui.settings.mydetails.MyDetailsUiState(counts = com.rokid.context.work.mydetails.DetailCounts(objects = 2), loading = false), {}, {}, {}, {}) } }
         compose.onNodeWithTag("my_details_settings").performScrollToNode(hasTestTag("my_details_wipe"))

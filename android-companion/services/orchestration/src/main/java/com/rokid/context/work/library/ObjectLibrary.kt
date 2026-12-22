@@ -122,7 +122,7 @@ class ObjectLibrary(
             when (meta(id)) { is Meta.Ok -> Unit; Meta.Bad -> return ObjectOutcome.Refused(ObjectRefusal.MISSING); Meta.Unreadable -> return ObjectOutcome.Refused(ObjectRefusal.UNREADABLE_STORE) }
             val side = if (positive) e.pos else e.neg
             if (side.size >= MAX_PHOTOS_PER_SIDE || e.pos.size + e.neg.size >= MAX_PHOTOS) return ObjectOutcome.Refused(ObjectRefusal.TOO_MANY_PHOTOS)
-            val n = (side.maxOrNull() ?: -1) + 1
+            val n = (0 until MAX_PHOTO_NUMBER).first { it !in side }   // the lowest free number: numbers stay below MAX_PHOTO_NUMBER, so every photo name can be derived from the id
             try { store.put(photoName(id, positive, n), jpeg) } catch (e2: CancellationException) { throw e2 } catch (_: Exception) { return ObjectOutcome.Refused(ObjectRefusal.NOT_STORED) }
             ObjectOutcome.Done(n)
         }
@@ -138,15 +138,14 @@ class ObjectLibrary(
     }
 
     /**
-     * Removes an object and all its photos (also an unreadable record). The photos go first, each on its own (one that cannot be deleted stops nothing); the record goes last and only when every photo is gone,
-     * so a failure leaves a listed object that can simply be removed again.
+     * Removes an object and all its photos (also an unreadable record), BY FILE NAME: the listed names plus every name a photo can have ([allNames]), so a photo whose header is corrupt or unreadable is removed too. The photos
+     * go first, each on its own (one that cannot be deleted stops nothing); the record goes last and only when every photo is gone, so a failure leaves a listed object that can simply be removed again.
      */
     suspend fun delete(id: String): ObjectOutcome<Unit> = lock.withLock {
+        if (!ID.matches(id)) return ObjectOutcome.Refused(ObjectRefusal.MISSING)
         val s = scan() ?: return ObjectOutcome.Refused(ObjectRefusal.UNREADABLE_STORE)
-        val e = s.entries[id] ?: return if (s.inconclusive > 0) ObjectOutcome.Refused(ObjectRefusal.NOT_REMOVED) else ObjectOutcome.Done(Unit)
         var failure = false
-        for (n in e.names.filter { it != metaName(id) }) try { store.delete(n) } catch (c: CancellationException) { throw c } catch (_: Exception) { failure = true }
-        if (s.inconclusive > 0) failure = true   // a photo whose header cannot be read just now is unknown: the record stays so a retry can find it all
+        for (n in ((s.entries[id]?.names ?: emptyList<String>()) + allNames(id)).distinct().filter { it != metaName(id) }) try { store.delete(n) } catch (c: CancellationException) { throw c } catch (_: Exception) { failure = true }
         if (!failure) try { store.delete(metaName(id)) } catch (c: CancellationException) { throw c } catch (_: Exception) { failure = true }
         if (failure) ObjectOutcome.Refused(ObjectRefusal.NOT_REMOVED) else ObjectOutcome.Done(Unit)
     }
@@ -183,6 +182,8 @@ class ObjectLibrary(
         const val MAX_OBJECTS = 100
         const val MAX_PHOTOS_PER_SIDE = 8
         const val MAX_PHOTOS = 16
+        /** Photo numbers are 0 until this on each side. */
+        const val MAX_PHOTO_NUMBER = 16
         const val MAX_NAME = 40
         const val MAX_CATEGORY = 30
         const val MAX_NOTES = 200
@@ -191,6 +192,8 @@ class ObjectLibrary(
         private val lock = Mutex()
 
         fun metaName(id: String) = "$PREFIX$id/$META"
+        /** Every file name an object can have: its record and each possible photo, whatever their headers say. Deleting by these needs no header read. */
+        fun allNames(id: String): List<String> = listOf(metaName(id)) + (0 until MAX_PHOTO_NUMBER).flatMap { listOf(photoName(id, true, it), photoName(id, false, it)) }
         fun photoName(id: String, positive: Boolean, n: Int) = "$PREFIX$id/${if (positive) POS else NEG}$n"
 
         private fun clean(raw: String, max: Int, allowNewline: Boolean = false): String? {

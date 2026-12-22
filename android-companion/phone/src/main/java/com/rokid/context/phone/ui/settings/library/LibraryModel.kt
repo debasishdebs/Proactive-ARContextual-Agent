@@ -6,8 +6,8 @@ import com.rokid.context.work.library.ObjectRefusal
 /** An enrolled person as the People tab lists them: name, the relation if set and the small thumbnail. Read-only; the face data itself never reaches this screen. */
 class LibraryPerson(val name: String, val relation: String?, val thumbnail: ByteArray?)
 
-/** A vehicle as the Vehicles tab lists it. DELIBERATELY only a label and a kind: the vehicle's number is personal data and is never shown (not even partly) outside the screen that manages it. */
-data class LibraryVehicle(val label: String, val kind: String)
+/** A vehicle as the Vehicles tab lists it: ONLY its kind. The owner's free-text label and the vehicle's number are personal data and never reach this screen; rows read "Car 1", "Bike 2". */
+data class LibraryVehicle(val kind: String)
 
 /** What the Library shows. Names, categories, notes and photos are the owner's own words and pictures: never logged, never part of saved state. */
 data class LibraryUiState(
@@ -76,6 +76,8 @@ object LibraryModel {
     const val PICKER_UNAVAILABLE = "No photo picker is available on this phone."
     const val FAILED = "Something went wrong. Try again."
 
+    /** "Car 1" / "Bike 2": the kind and the row's running number. */
+    fun vehicleName(kind: String, number: Int) = "${if (kind == "motorcycle") "Bike" else "Car"} $number"
     fun count(label: String, n: Int) = "$label: $n"
     fun objectLine(o: LibraryObject) = "${o.category} · ${o.positive} like this · ${o.negative} not this"
 

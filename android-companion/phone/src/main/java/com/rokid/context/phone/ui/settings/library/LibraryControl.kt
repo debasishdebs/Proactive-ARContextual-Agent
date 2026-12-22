@@ -1,7 +1,6 @@
 package com.rokid.context.phone.ui.settings.library
 
 import android.content.Context
-import com.rokid.context.work.frames.detect.FaceVaults
 import com.rokid.context.work.frames.detect.OwnedVehiclesStore
 import com.rokid.context.work.frames.place.PlaceGraph
 import com.rokid.context.work.library.ObjectLibrary
@@ -9,7 +8,9 @@ import com.rokid.context.work.library.ObjectOutcome
 import com.rokid.context.work.library.ObjectRefusal
 import com.rokid.context.work.mydetails.KeystoreSecureStore
 import com.rokid.context.work.mydetails.RosterRead
-import com.rokid.context.work.mydetails.rosterReadOnly
+import com.rokid.context.work.mydetails.AndroidKeystoreKeys
+import com.rokid.context.work.mydetails.ReadOnlyKeys
+import com.rokid.context.work.mydetails.SecureFaceVault
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +42,12 @@ interface LibraryControl {
     suspend fun photo(id: String, positive: Boolean, n: Int): ByteArray?
 }
 
-class AndroidLibraryControl(private val app: Context, private val library: ObjectLibrary = ObjectLibrary(KeystoreSecureStore(app.applicationContext))) : LibraryControl {
+class AndroidLibraryControl(
+    private val app: Context,
+    private val library: ObjectLibrary = ObjectLibrary(KeystoreSecureStore(app.applicationContext)),
+    /** The people roster for a look only: its own vault over a store that never creates a key (a missing key reads as Unreadable, never as nobody) and never sweeps. */
+    private val roster: suspend () -> RosterRead = { SecureFaceVault(KeystoreSecureStore(app.applicationContext, ReadOnlyKeys(AndroidKeystoreKeys))).peopleReadOnly() },
+) : LibraryControl {
     private val flow = MutableStateFlow(LibraryUiState())
     override val state: StateFlow<LibraryUiState> = flow.asStateFlow()
     /** Running operations: the screen is busy while any runs; each clears its own count in finally. */
@@ -55,8 +61,8 @@ class AndroidLibraryControl(private val app: Context, private val library: Objec
 
     /** Re-reads every list; [message] (when not null) replaces the shown one. A part that cannot be read keeps what the screen showed for it. Cancellation is never swallowed. */
     private suspend fun reload(message: String? = null, isError: Boolean = false, created: String? = null) {
-        val roster = try { FaceVaults.get().rosterReadOnly() } catch (e: CancellationException) { throw e } catch (_: Exception) { RosterRead.Unreadable }
-        val vehicles = try { OwnedVehiclesStore(app).labelsAndKinds().map { LibraryVehicle(it.first, it.second) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        val roster = try { roster() } catch (e: CancellationException) { throw e } catch (_: Exception) { RosterRead.Unreadable }
+        val vehicles = try { OwnedVehiclesStore(app).kinds().map { LibraryVehicle(it) } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         val places = try { PlaceGraph.pins(app).pins().map { it.name } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         val objects = try { library.list() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         flow.update { s ->

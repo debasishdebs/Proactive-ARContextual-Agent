@@ -483,14 +483,20 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
         val app = LocalContext.current.applicationContext
         var vehicleRows by remember { mutableStateOf(emptyList<com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow>()) }
         val vehicleScope = androidx.compose.runtime.rememberCoroutineScope()
-        // the vehicles are read off the main thread (the store read blocks): the card fills in a moment after the screen opens
-        androidx.compose.runtime.LaunchedEffect(Unit) { vehicleRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) } }
+        // the vehicles are read and changed off the main thread, one change at a time (the store blocks): the card fills in a moment after the screen opens
+        val vehicleChanges = remember {
+            com.rokid.context.phone.ui.settings.modelprivacy.VehicleChanges(
+                vehicleScope, kotlinx.coroutines.Dispatchers.IO, { reloadVehicles(app) }, { v -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(v) },
+                { i -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i) }, { vehicleRows }, { vehicleRows = it },
+            )
+        }
+        androidx.compose.runtime.LaunchedEffect(Unit) { vehicleChanges.load() }
         val scan = rememberScanProgress(app)
         com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(
             remember { com.rokid.context.phone.ui.settings.modelprivacy.AndroidModelPrivacyControl(app) }, back,
             onDeviceModels = remember { com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app) },
-            vehicles = vehicleRows, onAddVehicle = { l, k, pl -> val ok = com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(com.rokid.context.work.frames.detect.OwnedVehicle(l, k, pl)); if (ok) vehicleScope.launch { vehicleRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) } }; ok },
-            onRemoveVehicle = { i -> vehicleScope.launch { vehicleRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i); reloadVehicles(app) } } },
+            vehicles = vehicleRows, onAddVehicle = vehicleChanges::add,
+            onRemoveVehicle = vehicleChanges::remove,
             scan = scan,
             onOnDeviceModels = { on ->
                 com.rokid.context.orchestration.forget.OnDeviceModels.setEnabled(app, on)

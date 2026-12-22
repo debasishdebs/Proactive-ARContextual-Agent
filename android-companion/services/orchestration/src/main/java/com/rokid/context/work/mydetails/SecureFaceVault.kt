@@ -80,6 +80,7 @@ class SecureFaceVault(private val store: SecureStore, private val clock: () -> L
         // a save or a removal that overlapped this read can leave a person half there for a moment: never conclude "nobody" (or sweep) from such a read
         if (headerIgnored && read.isEmpty()) return remember(RosterRead.Unreadable)
         val overlapped = saving.get() > 0 || version.get() != v
+        if (!sweep && read.isEmpty() && notPeople.isNotEmpty()) return RosterRead.Unreadable   // a look-only read cannot tell a half-saved person from nobody: never "empty" then
         if (read.isEmpty() && overlapped) return RosterRead.Unreadable
         if (notPeople.isNotEmpty() && overlapped) return RosterRead.Unreadable
         if (!clean && metaless.isNotEmpty() && read.isEmpty()) return remember(RosterRead.Unreadable)

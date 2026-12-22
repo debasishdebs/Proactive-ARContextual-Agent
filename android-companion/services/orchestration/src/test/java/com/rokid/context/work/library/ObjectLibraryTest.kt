@@ -84,8 +84,8 @@ class ObjectLibraryTest {
         repeat(8) { assertTrue(lib.addPhoto(id, false, photo(it)) is ObjectOutcome.Done) }
         assertEquals(ObjectRefusal.TOO_MANY_PHOTOS, refused(lib.addPhoto(id, false, photo())))
         assertEquals(16, store.mem.names("objects/$id/pos-").size + store.mem.names("objects/$id/neg-").size)
-        lib.removePhoto(id, true, 3); assertTrue(lib.addPhoto(id, true, photo()) is ObjectOutcome.Done)   // room again after a removal; numbers are not reused
-        assertEquals(8, lib.list()!!.objects.first { it.id == id }.positive); assertTrue(8 in lib.list()!!.objects.first { it.id == id }.positiveNumbers)
+        lib.removePhoto(id, true, 3); assertTrue(lib.addPhoto(id, true, photo()) is ObjectOutcome.Done)   // room again after a removal; the lowest free number is used
+        assertEquals(8, lib.list()!!.objects.first { it.id == id }.positive); assertTrue(3 in lib.list()!!.objects.first { it.id == id }.positiveNumbers)
         for (i in 1 until ObjectLibrary.MAX_OBJECTS) add("Thing $i")
         assertEquals(ObjectLibrary.MAX_OBJECTS, lib.list()!!.objects.size)
         assertEquals(ObjectRefusal.TOO_MANY_OBJECTS, refused(lib.add("One more", "Tool", "")))
@@ -184,14 +184,22 @@ class ObjectLibraryTest {
         assertNotNull(lib.photo(again, true, 0))   // still there: the failure was reported, not hidden
     }
 
-    // Review (f): a photo whose header cannot be read just now is unknown: the record is kept and the failure reported.
-    @Test fun deletingWhileAHeaderIsUnreadableKeepsTheRecordAndCanBeRetried() = runBlocking {
+    // Review round 2 (3): a photo whose header is unreadable is not in the listing: delete goes by every possible file name, so it is removed with the object.
+    @Test fun deletingRemovesPhotosWhoseHeaderIsUnreadable() = runBlocking {
         val id = add("Pan", "Appliance"); lib.addPhoto(id, true, photo())
         store.transient = 1
-        assertEquals(ObjectRefusal.NOT_REMOVED, refused(lib.delete(id)))
-        assertTrue(ObjectLibrary.metaName(id) in store.mem.names("objects/"))
-        store.transient = 0
         assertTrue(lib.delete(id) is ObjectOutcome.Done); assertTrue(store.mem.names("").isEmpty())
+    }
+
+    @Test fun deletingARealCorruptPhotoFileRemovesItWithTheObject() = runBlocking {
+        val keystore = KeystoreSecureStore(ctx, InMemoryKeys()); val real = ObjectLibrary(keystore, normalise = { it })
+        val id = (real.add("Pan", "Appliance", "") as ObjectOutcome.Done).value; real.addPhoto(id, true, photo())
+        val dir = File(ctx.filesDir, KeystoreSecureStore.DIR)
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(ObjectLibrary.photoName(id, true, 0).toByteArray()).joinToString("") { "%02x".format(it) }
+        File(dir, sha).writeBytes(ByteArray(80) { 7 })   // header and body destroyed: the name is unknown to the listing
+        assertEquals(1, real.list()!!.hidden)
+        assertTrue(real.delete(id) is ObjectOutcome.Done)
+        assertEquals(0, dir.listFiles()!!.size)
     }
 
     @Test fun aFailedWriteStoresNothing() = runBlocking {
