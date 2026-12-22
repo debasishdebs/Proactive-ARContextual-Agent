@@ -219,12 +219,13 @@ fun GlassesSettingsScreen(
             SettingsCard {
                 Text("Glasses gestures", style = MaterialTheme.typography.titleMedium)
                 val actions = GestureAction.entries
-                val disabled = if (state.askUnavailable != null) setOf(actions.indexOf(GestureAction.ASK)) else emptySet()
                 val map = s.gestureMap()
                 GlassesLabels.GESTURES.forEach { (g, label) ->
                     val current = GestureRules.effective(map).getValue(g)
                     if (g == Gesture.DOUBLE_TAP) { Text("$label: ${GlassesLabels.ACTIONS.getValue(GestureAction.PAUSE_RESUME)} (fixed)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("gesture_DOUBLE_TAP")); return@forEach }
-                    ChoiceRow(label, actions.map { GlassesLabels.ACTIONS.getValue(it) }, actions.indexOf(current), { onGesture(g, actions[it]) }, tag = "gesture_${g.name}", disabled = disabled, disabledReason = state.askUnavailable)
+                    val offered = actions.filter { GestureDefaults.allowed(g, it) } // Undo last mark: swipes only (see GestureDefaults.allowed)
+                    val off = if (state.askUnavailable != null) setOf(offered.indexOf(GestureAction.ASK)) else emptySet()
+                    ChoiceRow(label, offered.map { GlassesLabels.ACTIONS.getValue(it) }, offered.indexOf(current), { onGesture(g, offered[it]) }, tag = "gesture_${g.name}", disabled = off, disabledReason = state.askUnavailable)
                 }
                 state.askUnavailable?.let { NoticeText("Ask by voice from the glasses: $it — see Phone camera & mic", tag = "ask_unavailable") }
                 if (GestureRules.noAsk(map)) NoticeText(GestureRules.NO_ASK, error = true, tag = "no_ask_warning")

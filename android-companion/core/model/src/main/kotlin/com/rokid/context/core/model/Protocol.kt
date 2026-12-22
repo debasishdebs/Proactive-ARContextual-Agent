@@ -288,9 +288,21 @@ object GestureDefaults {
         }
     }
 
-    /** Double-tap is the exit gesture as well as pause / resume: it is never reassigned, whatever a (old, hand-edited or buggy) map says, so the wearer cannot be trapped on a page. */
-    fun fixed(map: Map<Gesture, GestureAction>): Map<Gesture, GestureAction> =
-        if (map[Gesture.DOUBLE_TAP].let { it == null || it == GestureAction.PAUSE_RESUME }) map else map + (Gesture.DOUBLE_TAP to GestureAction.PAUSE_RESUME)
+    /** [GestureAction.UNDO_MARK] only on the swipes: an s96 glasses build drops it as unknown and, with the legacy field NONE, falls back to Ask on Tap (a mark, a photo and the microphone). */
+    fun allowed(g: Gesture, a: GestureAction): Boolean = a != GestureAction.UNDO_MARK || g in SWIPES
+
+    private val SWIPES = setOf(Gesture.SWIPE_FORWARD, Gesture.SWIPE_BACK, Gesture.SWIPE_FORWARD_LONG, Gesture.SWIPE_BACK_LONG)
+
+    /**
+     * Double-tap is the exit gesture as well as pause / resume: it is never reassigned, whatever a (old, hand-edited or buggy) map says, so the wearer cannot be trapped on a page.
+     * An action not [allowed] on its gesture is coerced to that gesture's default (dropped when it has none), on encode and on decode alike.
+     */
+    fun fixed(map: Map<Gesture, GestureAction>): Map<Gesture, GestureAction> {
+        val ok = map.filter { allowed(it.key, it.value) }
+        val coerced = Gesture.entries.filter { it in map && it !in ok }.mapNotNull { g -> this.map[g]?.let { g to it } }.toMap()
+        val m = ok + coerced
+        return if (m[Gesture.DOUBLE_TAP].let { it == null || it == GestureAction.PAUSE_RESUME }) m else m + (Gesture.DOUBLE_TAP to GestureAction.PAUSE_RESUME)
+    }
 }
 
 /** Local-time window in minutes after midnight; wraps past midnight when start > end; start == end = none. */

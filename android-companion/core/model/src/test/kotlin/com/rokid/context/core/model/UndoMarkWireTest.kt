@@ -42,4 +42,18 @@ class UndoMarkWireTest {
         assertEquals(HudSettings(), HudSettings().withGestures(GestureDefaults.map))
         assertEquals(listOf("ASK", "MARK", "PAUSE_RESUME", "NEXT_PAGE", "PREV_PAGE", "DISMISS", "NONE", "UNDO_MARK"), GestureAction.entries.map { it.name })
     }
+
+    /** Codex P1: an s96 glasses build would turn Tap = Undo into Ask (mark, photo, microphone), so Tap and Double-tap never carry it: coerced on encode, ignored on decode. */
+    @Test fun undoMarkIsSwipesOnly() {
+        assertTrue(Gesture.entries.all { GestureDefaults.allowed(it, GestureAction.UNDO_MARK) == (it.name.startsWith("SWIPE")) })
+        assertTrue(Gesture.entries.all { GestureDefaults.allowed(it, GestureAction.MARK) })
+        val s = HudSettings().withGestures(GestureDefaults.map + (Gesture.TAP to GestureAction.UNDO_MARK) + (Gesture.DOUBLE_TAP to GestureAction.UNDO_MARK) + (Gesture.SWIPE_BACK to GestureAction.UNDO_MARK))
+        val wire = Wire.encode(s)
+        assertTrue(!wire.contains("\"TAP\":\"UNDO_MARK\"") && !wire.contains("\"DOUBLE_TAP\":\"UNDO_MARK\""), wire)
+        assertEquals(GestureAction.ASK, s.gestureMap()[Gesture.TAP])
+        assertEquals(GestureAction.UNDO_MARK, s.gestureMap()[Gesture.SWIPE_BACK])
+        val got = assertIs<Decoded.Ok<HudSettings>>(Wire.decode<HudSettings>("""{"v":1,"gesturesV2":{"TAP":"UNDO_MARK","SWIPE_BACK":"UNDO_MARK"}}""")).value.gestureMap()
+        assertEquals(GestureAction.ASK, got[Gesture.TAP], "the glasses keep Tap's default")
+        assertEquals(GestureAction.UNDO_MARK, got[Gesture.SWIPE_BACK])
+    }
 }

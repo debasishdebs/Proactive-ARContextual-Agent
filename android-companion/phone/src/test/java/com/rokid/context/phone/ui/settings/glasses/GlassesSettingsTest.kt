@@ -291,6 +291,19 @@ class GlassesSettingsTest {
         vm.cancelScope()
     }
 
+    /** Codex P1: Tap offers no Undo last mark (an s96 glasses build would turn it into Ask); the swipes do. */
+    @Test fun undoLastMarkIsOfferedOnSwipesOnly() {
+        compose.setContent { PcTheme { GlassesSettingsScreen(GlassesSettingsUiState("Linked", HudSettings()), onBack = {}, onVerbosity = {}, onScale = {}, onPosition = {}, onGesture = { _, _ -> }, onReauthorize = {}) } }
+        val page = compose.onNodeWithTag("glasses_settings")
+        val undo = GestureAction.entries.indexOf(GestureAction.UNDO_MARK)
+        for (g in listOf(Gesture.SWIPE_FORWARD, Gesture.SWIPE_BACK, Gesture.SWIPE_FORWARD_LONG, Gesture.SWIPE_BACK_LONG)) {
+            page.performScrollToNode(hasTestTag("gesture_${g.name}")); compose.onNodeWithTag("gesture_${g.name}").performClick()
+            compose.onNodeWithTag("gesture_${g.name}_$undo").assertExists()
+        }
+        page.performScrollToNode(hasTestTag("gesture_TAP")); compose.onNodeWithTag("gesture_TAP").performClick()
+        compose.onNodeWithTag("gesture_TAP_$undo").assertDoesNotExist()
+    }
+
     /** v1.31: Undo last mark is a choice with its one-line help; nothing is assigned to it by default and the other choices keep their positions. */
     @Test fun undoLastMarkIsAChoiceWithHelpAndNotTheDefault() {
         var picked: Pair<Gesture, GestureAction>? = null
