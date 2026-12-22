@@ -448,6 +448,9 @@ data class HudSettings(
     /** The wearer's gesture map: [gesturesV2] when it is present (new phone), else the legacy [gestures] (old phone). Double-tap is always Pause / resume ([GestureDefaults.fixed]). */
     fun gestureMap(): Map<Gesture, GestureAction> = GestureDefaults.fixed(if (gesturesV2.isEmpty()) gestures else GestureDefaults.parse(gesturesV2))
 
+    /** The same settings with both gesture fields rebuilt from [gestureMap] ([GestureDefaults.fixed]): repairs a stored or received map that [GestureDefaults.allowed] forbids. Idempotent. */
+    fun withValidGestures(): HudSettings = withGestures(gestureMap())
+
     /** Writes [map] both ways: the legacy field an old build can read, and the full map in [gesturesV2] (omitted when it is just the defaults). */
     fun withGestures(map: Map<Gesture, GestureAction>): HudSettings {
         val full = GestureDefaults.fixed(map)

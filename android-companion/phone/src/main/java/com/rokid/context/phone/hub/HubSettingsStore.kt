@@ -12,7 +12,7 @@ class HubSettingsStore(private val prefs: SharedPreferences, private val legacyM
     /** Smart is the default for new installs and for settings stored before keyframe capture (no `captureMode` key). */
     fun read(): HudSettings = (prefs.getString(KEY, null)?.let { raw ->
         (Wire.decode<HudSettings>(raw) as? Decoded.Ok)?.value?.let { if ("\"captureMode\"" in raw) it else it.copy(captureMode = CaptureMode.SMART) }
-    } ?: HudSettings(verbosity = verbosityFor(legacyMode()), captureMode = CaptureMode.SMART)).let(::validQuiet).let(::clearHoldsOnce)
+    } ?: HudSettings(verbosity = verbosityFor(legacyMode()), captureMode = CaptureMode.SMART)).let(::validQuiet).let { it.withValidGestures() }.let(::clearHoldsOnce) // a stored Tap = Undo is repaired on load
 
     /**
      * s82 privacy fix (Codex 12 Dec): until the phone-side Forget fence ships, no upload hold may stay stored. Once per install both [HudSettings.uploadBacklogRestSec] and
@@ -26,7 +26,7 @@ class HubSettingsStore(private val prefs: SharedPreferences, private val legacyM
         return clean
     }
 
-    fun write(s: HudSettings) { prefs.edit().putString(KEY, Wire.encode(validQuiet(s).copy(pauses = emptyList()))).apply() }
+    fun write(s: HudSettings) { prefs.edit().putString(KEY, Wire.encode(validQuiet(s).withValidGestures().copy(pauses = emptyList()))).apply() }
 
     companion object {
         /** The prefs file HubGraph opens for this store. */

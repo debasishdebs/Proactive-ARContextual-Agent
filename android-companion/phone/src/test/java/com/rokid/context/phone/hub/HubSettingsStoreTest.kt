@@ -28,6 +28,18 @@ class HubSettingsStoreTest {
         assertEquals(QuietHours(0, 1_439), store.read().quietHours)
     }
 
+    /** Codex P1: a stored Tap = Undo is repaired on load, so what pushSettings reads and sends (V2 and legacy) says Ask for Tap; a stored long-swipe Mark is untouched. */
+    @Test fun storedTapUndoMarkIsRepairedAndLongSwipeMarkKept() {
+        prefs.edit().putString("hud_settings", """{"v":1,"captureMode":"SMART","gesturesV2":{"TAP":"UNDO_MARK","SWIPE_BACK_LONG":"MARK","SWIPE_BACK":"UNDO_MARK"}}""").commit()
+        val s = HubSettingsStore(prefs) { "hud" }.read()
+        val wire = Wire.encode(s)
+        assertEquals(com.rokid.context.core.model.GestureAction.ASK, s.gestureMap()[com.rokid.context.core.model.Gesture.TAP])
+        assertEquals(com.rokid.context.core.model.GestureAction.ASK, s.gestures[com.rokid.context.core.model.Gesture.TAP])
+        assertEquals(com.rokid.context.core.model.GestureAction.MARK, s.gestureMap()[com.rokid.context.core.model.Gesture.SWIPE_BACK_LONG])
+        assertEquals(com.rokid.context.core.model.GestureAction.UNDO_MARK, s.gestureMap()[com.rokid.context.core.model.Gesture.SWIPE_BACK])
+        assertEquals(false, wire.contains("\"TAP\":\"UNDO_MARK\""))
+    }
+
     /** Existing installs upgrade to Smart (no stored captureMode); an explicit Fixed choice survives. */
     @Test fun upgradedInstallsDefaultToSmartAndFixedSticks() {
         prefs.edit().clear().commit()

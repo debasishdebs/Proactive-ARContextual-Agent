@@ -583,7 +583,7 @@ class Hub(
         val pushed = StateFrameBuilder.settingsFor(
             settings.read(), active, _state.value.offset, voice.askBlockedReason.value, resumed = resumed, zoneId = ZoneId.systemDefault().id,
         // LGC4P: the Developer-mode switch at push time, never the stored value (a restart would otherwise re-send false and switch recording off).
-        ).let { it.copy(
+        ).withValidGestures().let { it.copy( // the one place the gesture maps go on the wire: never a map GestureDefaults.allowed forbids
             diagRecord = devMode.value,
             zoneApproach = zoneApproach(), // pause zones: computed at push time, never the stored value
             zoneEnforce = zoneEnforce(),
