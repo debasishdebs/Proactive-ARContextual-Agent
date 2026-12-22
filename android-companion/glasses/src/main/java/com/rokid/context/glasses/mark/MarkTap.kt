@@ -27,6 +27,8 @@ class MarkCue(private val scope: CoroutineScope, private val durationMs: Long = 
         const val DURATION_MS = 600L; const val MARKED = "✓"; const val UNDONE = "mark undone"
         /** The UNDO_MARK gesture found no mark of these glasses within the window (12 characters: the corner holds 14). */
         const val NOTHING_TO_UNDO = "none to undo"
+        /** The undo could not be stored (11 characters); nothing changed and a second press retries. */
+        const val UNDO_FAILED = "undo failed"
         /** v0.9.6 slice C: the photo of the mark was taken (one short confirm, after the check). */
         const val PHOTO_OK = "photo ✓"
         /** The error line stays long enough to read (one line, once per mark). */
@@ -73,7 +75,9 @@ class MarkTap(
     /** The last [UNDO_DEPTH] marks taken here as (seq, elapsed time), oldest first, for [onUndoLast]. */
     private val recent = java.util.ArrayDeque<Taken>()
     /** [sent] = a send accepted it (the phone may have it); false = it never left the glasses. */
-    private class Taken(val seq: Long, val at: Long, var sent: Boolean = false)
+    private class Taken(val seq: Long, val at: Long, val epoch: String?, val photo: Boolean, var sent: Boolean = false)
+    /** Every send of a mark and every undo decision hold this, so a flush on the bridge thread cannot send a mark that an undo is just removing from the outbox. */
+    private val sendLock = Any()
     private val photoEnabled get() = photo != null && scope != null
     /** Photo jobs holding a slot (a wearer mark and a phone request share it). A slot is reserved atomically BEFORE the job exists and released when the job completes, however it ends, so two entry points can never both see "one free". */
     private val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
@@ -99,7 +103,7 @@ class MarkTap(
         if (!enabled()) return null
         val m = try { outbox.record(wallClock(), elapsed(), bootCount(), listen, photo = photoEnabled) } catch (e: Exception) { return null }
         if (track) current = m.seq
-        synchronized(recent) { recent.addLast(Taken(m.seq, elapsed())); while (recent.size > UNDO_DEPTH) recent.removeFirst() }
+        synchronized(recent) { recent.addLast(Taken(m.seq, elapsed(), m.epoch, m.photo)); while (recent.size > UNDO_DEPTH) recent.removeFirst() }
         cue.show(MarkCue.MARKED)
         trySend(m)
         if (photoEnabled) startPhoto(m)
@@ -110,30 +114,39 @@ class MarkTap(
     fun onUndo() {
         val seq = current ?: return
         current = null
-        undo(seq, synchronized(recent) { recent.firstOrNull { it.seq == seq }?.sent ?: true })
+        undo(synchronized(recent) { recent.firstOrNull { it.seq == seq } } ?: Taken(seq, 0, null, photo = false, sent = true))
     }
 
     /**
      * The UNDO_MARK gesture (v1.31): undoes the most recent mark TAKEN ON THESE GLASSES (a tap or the MARK gesture; never a phone or voice mark, which never enter [recent]) within [UNDO_WINDOW_MS],
      * with the same effect as [onUndo]. A press pops one mark, so a second press undoes the previous one if it is still inside the window and not already undone. Nothing to undo = a short cue, no change.
+     * Wire note: a NEW phone with OLD glasses maps this gesture to NONE in the legacy field, so an old build falls back to its default for it (a Tap then does Ask); phone and glasses must be updated together.
      * The list is memory only: a process restart forgets it (nothing is undone by mistake; the Marks list on the phone still can).
      */
-    fun onUndoLast() {
+    fun onUndoLast() = synchronized(sendLock) { // the pick and the undo are one step: a flush cannot mark it sent in between
         val taken = synchronized(recent) {
             val last = recent.lastOrNull()
             if (last == null || elapsed() - last.at > UNDO_WINDOW_MS) null else { recent.removeLast(); last }
         }
-        if (taken == null) { cue.show(MarkCue.NOTHING_TO_UNDO); return }
+        if (taken == null) { cue.show(MarkCue.NOTHING_TO_UNDO); return@synchronized }
         if (current == taken.seq) current = null
-        undo(taken.seq, taken.sent)
+        undo(taken)
     }
 
-    private fun undo(seq: Long, sent: Boolean) {
-        synchronized(recent) { recent.removeAll { it.seq == seq } }
-        cancelPhoto(seq)
+    private fun undo(t: Taken) = synchronized(sendLock) {
+        synchronized(recent) { recent.removeAll { it.seq == t.seq } }
+        cancelPhoto(t) // by the epoch kept here: an ACK of the mark does not lose the buffered photo
         // never delivered (the link was down since it was taken): drop it from the outbox instead, so no ghost mark reaches the phone later
-        if (!sent && outbox.remove(seq)) { cue.show(MarkCue.UNDONE); return }
-        val m = try { outbox.record(wallClock(), elapsed(), bootCount(), listen = false, undo = seq) } catch (e: Exception) { return }
+        if (!t.sent && outbox.all().any { it.seq == t.seq && it.undo == null }) {
+            if (!outbox.remove(t.seq)) { // the store refused the write: not undone, a second press retries
+                synchronized(recent) { recent.addLast(t) }
+                cue.show(MarkCue.UNDO_FAILED, MarkCue.ERROR_MS)
+                return@synchronized
+            }
+            if (!t.photo) { cue.show(MarkCue.UNDONE); return@synchronized }
+            // a photo upload is separate from pc_mark and may have reached the phone: the undo below tells it the seq
+        }
+        val m = try { outbox.record(wallClock(), elapsed(), bootCount(), listen = false, undo = t.seq) } catch (e: Exception) { return@synchronized }
         cue.show(MarkCue.UNDONE)
         trySend(m)
     }
@@ -142,7 +155,7 @@ class MarkTap(
     fun onListenFinished() { current = null }
 
     /** Session open or hello: re-send what the phone has not acked (at most one burst), whatever its age up to 24 h. */
-    fun flush() { for (m in outbox.pending()) if (!trySend(m)) break }
+    fun flush() { synchronized(sendLock) { for (m in outbox.pending()) if (!trySend(m)) break } }
 
     /** Admitted refs -> when (glasses wall clock). Only admitted refs are stored; kept [CONSUMED_MS], at most [MAX_CONSUMED] (expired first, then the oldest). A replay of an evicted ref is still limited by [arrivals]. */
     private val consumed = LinkedHashMap<String, Long>()
@@ -220,17 +233,17 @@ class MarkTap(
     }
 
     /** The mark was undone: no photo for it, running or buffered. */
-    private fun cancelPhoto(seq: Long) {
-        jobs.remove(seq)?.cancel()
+    private fun cancelPhoto(t: Taken) {
+        jobs.remove(t.seq)?.cancel()
         val runner = photo ?: return
-        val epoch = outbox.all().firstOrNull { it.seq == seq }?.epoch ?: return
-        runner.discard(MarkRef.of(epoch, seq))
+        val epoch = t.epoch ?: outbox.all().firstOrNull { it.seq == t.seq }?.epoch ?: return
+        runner.discard(MarkRef.of(epoch, t.seq))
     }
 
-    private fun trySend(m: MarkMessage): Boolean {
+    private fun trySend(m: MarkMessage): Boolean = synchronized(sendLock) {
         val ok = try { send(m) } catch (e: Exception) { false }
         if (ok && m.undo == null) synchronized(recent) { recent.firstOrNull { it.seq == m.seq }?.sent = true }
-        return ok
+        ok
     }
 
     companion object { const val UNDO_WINDOW_MS = 300_000L; const val UNDO_DEPTH = 5; private const val MAX_IN_FLIGHT = 3; private const val CONSUMED_MS = 600_000L; private const val MAX_CONSUMED = 64 }

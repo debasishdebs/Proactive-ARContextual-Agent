@@ -15,9 +15,9 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class MarkTapUndoTest {
     private class MemStore : MarkStore {
-        var text: String? = null
+        var text: String? = null; var fail = false
         override fun read() = text
-        override fun write(text: String): Boolean { this.text = text; return true }
+        override fun write(text: String): Boolean { if (fail) return false; this.text = text; return true }
     }
     private class Runner(val gate: CompletableDeferred<Unit>? = null) : MarkPhotoRunner {
         val discards = ArrayList<String>(); var cancelled = 0; var takes = 0
@@ -34,10 +34,12 @@ class MarkTapUndoTest {
     private var now = 1_000_000L
     private val store = MemStore()
 
+    private var onSend: (() -> Unit)? = null
+
     private fun TestScope.rig(runner: Runner? = null): Triple<MarkTap, MarkOutbox, MarkCue> {
         val o = MarkOutbox(store, wallClock = { now }, newEpoch = { "ep" })
         val cue = MarkCue(backgroundScope)
-        return Triple(MarkTap(o, cue, send = { m -> if (linkUp) { sent += m; true } else false }, enabled = { true }, wallClock = { now }, elapsed = { now }, bootCount = { 1 }, photo = runner, scope = backgroundScope), o, cue)
+        return Triple(MarkTap(o, cue, send = { m -> if (linkUp) { onSend?.also { onSend = null }?.invoke(); sent += m; true } else false }, enabled = { true }, wallClock = { now }, elapsed = { now }, bootCount = { 1 }, photo = runner, scope = backgroundScope), o, cue)
     }
     private fun undos() = sent.filter { it.undo != null }.map { it.undo }
 
@@ -144,5 +146,39 @@ class MarkTapUndoTest {
         repeat(3) { t.onMark() }; runCurrent(); t.onUndoLast(); runCurrent()
         t.onMark(); runCurrent()
         assertEquals(1, r.cancelled); assertEquals(4, r.takes, "the undone job released its slot, the fourth mark got a camera")
+    }
+
+    /** Review P2 (2): the bridge thread flushes an offline mark while Undo removes it. Failure injection: Undo starts inside the flush's send; it must wait, then see the mark as sent and queue the undo. */
+    @Test fun anUndoRacingAFlushStillTellsThePhone() = runTest {
+        linkUp = false; val (t, _, _) = rig(); t.onMark(); runCurrent(); linkUp = true
+        var th: Thread? = null
+        onSend = { th = Thread { t.onUndoLast() }.also { it.start() }; Thread.sleep(150) }
+        t.flush(); th!!.join(); runCurrent()
+        assertEquals(1, sent.count { it.undo == null }); assertEquals(listOf<Long?>(1L), undos(), "no ack-without-undo ghost")
+    }
+
+    /** Review P2 (3): the phone ACKs the mark while its photo is still buffered; Undo must still discard the JPEG. */
+    @Test fun anAckedMarkWithABufferedPhotoIsStillDiscarded() = runTest {
+        val r = Runner(); val (t, o, _) = rig(r); t.onMark(); runCurrent()
+        o.onAck(com.rokid.context.core.model.MarkAck(epoch = "ep", seqs = listOf(1L))); assertEquals(0, o.size)
+        t.onUndoLast(); runCurrent()
+        assertEquals(listOf("ep:1"), r.discards); assertEquals(listOf<Long?>(1L), undos())
+    }
+
+    /** Review P2 (4): pc_mark refused but the photo upload may have succeeded: the mark is dropped, the undo with its seq is still queued and delivered. */
+    @Test fun anUnsentMarkWithAPhotoStillQueuesTheUndoForTheSeq() = runTest {
+        linkUp = false; val r = Runner(); val (t, o, _) = rig(r); t.onMark(); runCurrent()
+        t.onUndoLast(); runCurrent(); linkUp = true; t.flush(); runCurrent()
+        assertEquals(listOf<Long?>(1L), undos()); assertTrue(sent.none { it.undo == null }, "the mark itself never reaches the phone"); assertEquals(listOf("ep:1"), r.discards)
+    }
+
+    /** Review P2 (5): the preference commit fails: not removed, no success claim, nothing lost, and a second press retries. */
+    @Test fun aFailedCommitIsNotClaimedAsUndoneAndASecondPressRetries() = runTest {
+        linkUp = false; val (t, o, cue) = rig(); t.onMark(); runCurrent()
+        store.fail = true; t.onUndoLast(); runCurrent()
+        assertEquals(MarkCue.UNDO_FAILED, cue.text.value); assertEquals(1, o.size)
+        store.fail = false; t.onUndoLast(); runCurrent()
+        assertEquals(0, o.size); assertEquals(MarkCue.UNDONE, cue.text.value)
+        linkUp = true; t.flush(); runCurrent(); assertTrue(sent.isEmpty())
     }
 }
