@@ -1,6 +1,9 @@
 package com.rokid.context.phone.ui.settings.mydetails
 
 import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -12,6 +15,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rokid.context.phone.ui.settings.NoticeText
 import com.rokid.context.phone.ui.settings.PrimaryAction
@@ -145,14 +151,14 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
 
 /** The route wires the system file picker through [pickPack] (the destination owns the launcher; this file never touches a Context). */
 @Composable
-fun MyDetailsRoute(control: MyDetailsControl, back: () -> Unit, pickPack: () -> Unit) {
+fun MyDetailsRoute(control: MyDetailsControl, back: () -> Unit, pickPack: () -> Unit, openPeople: () -> Unit = {}, openVehicles: () -> Unit = {}) {
     val state by control.state.collectAsStateWithLifecycle()
     DisposableEffect(control) { onDispose { (control as? AndroidMyDetailsControl)?.close() } }
-    MyDetailsScreen(state, back, pickPack, control::remove, control::wipe)
+    MyDetailsScreen(state, back, pickPack, control::remove, control::wipe, openPeople, openVehicles)
 }
 
 @Composable
-fun MyDetailsScreen(state: MyDetailsUiState, back: () -> Unit, onImport: () -> Unit, onRemove: (DetailKind) -> Unit, onWipe: () -> Unit) {
+fun MyDetailsScreen(state: MyDetailsUiState, back: () -> Unit, onImport: () -> Unit, onRemove: (DetailKind) -> Unit, onWipe: () -> Unit, onOpenPeople: (() -> Unit)? = null, onOpenVehicles: (() -> Unit)? = null) {
     var confirmWipe by remember { mutableStateOf(false) }
     SettingsPage(MyDetailsModel.TITLE, back, tag = "my_details_settings") {
         item {
@@ -166,7 +172,12 @@ fun MyDetailsScreen(state: MyDetailsUiState, back: () -> Unit, onImport: () -> U
             SettingsCard {
                 if (state.loading) { NoticeText(MyDetailsModel.LOADING, tag = "my_details_loading"); return@SettingsCard }
                 DetailKind.entries.forEach { k ->
-                    NoticeText(MyDetailsModel.line(k, state.counts), tag = "my_details_count_${k.name.lowercase()}")
+                    // only the kinds with a page of their own open it; the rest stay plain text
+                    val open = when (k) { DetailKind.PEOPLE -> onOpenPeople; DetailKind.VEHICLES -> onOpenVehicles; else -> null }
+                    val dest = if (k == DetailKind.PEOPLE) "People settings" else "My vehicles"
+                    Box(if (open != null) Modifier.fillMaxWidth().clickable(onClickLabel = "Open $dest", role = Role.Button, onClick = open).semantics { contentDescription = MyDetailsModel.line(k, state.counts) + ", opens $dest" }.testTag("my_details_open_${k.name.lowercase()}") else Modifier) {
+                        NoticeText(MyDetailsModel.line(k, state.counts), tag = "my_details_count_${k.name.lowercase()}")
+                    }
                     SecondaryAction(MyDetailsModel.removeLabel(k), { onRemove(k) }, tag = "my_details_remove_${k.name.lowercase()}", enabled = MyDetailsModel.count(k, state.counts) > 0 && !state.busy)
                 }
             }

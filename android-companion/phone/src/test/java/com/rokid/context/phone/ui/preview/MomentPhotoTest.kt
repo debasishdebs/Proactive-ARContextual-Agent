@@ -153,8 +153,8 @@ class MomentPhotoTest {
     @Test fun theStripShowsOneThumbnailPerFaceNamedFirstWithTheRightCaptions() {
         show(withUnnamed); waitStrip(3)
         compose.onAllNodesWithTag("person_thumb").assertCountEquals(3)
-        listOf("Asha", "Possibly Ravi", "Add name").forEachIndexed { i, t -> compose.onAllNodesWithTag("person_thumb")[i].assertTextContains(t) }
-        compose.onAllNodesWithTag("person_add_badge", useUnmergedTree = true).assertCountEquals(1)
+        listOf("Asha", "Possibly Ravi", "Unnamed").forEachIndexed { i, t -> compose.onAllNodesWithTag("person_thumb")[i].assertTextContains(t) }
+        compose.onAllNodesWithTag("person_add_badge", useUnmergedTree = true).assertCountEquals(0)     // no naming action in this build: no "+" and no "Add name"
     }
 
     @Test fun theEyeHidesAndShowsTheStripWithTheBoxes() {

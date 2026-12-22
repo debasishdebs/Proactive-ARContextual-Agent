@@ -18,7 +18,14 @@ class PeopleStripTest {
     @Test fun captionsFollowTheKind() {
         assertEquals("Ravi", PeopleStrip.caption(box(0f, BoxKind.CONFIDENT, "Ravi")))
         assertEquals("Possibly Ravi", PeopleStrip.caption(box(0f, BoxKind.POSSIBLE, "Possibly Ravi")))
-        assertEquals("Add name", PeopleStrip.caption(box(0f, BoxKind.UNNAMED, "")))
+        assertEquals("Unnamed", PeopleStrip.caption(box(0f, BoxKind.UNNAMED, "")))
+        assertEquals("Add name", PeopleStrip.caption(box(0f, BoxKind.UNNAMED, ""), actionsAvailable = true))
+        assertEquals("Ravi", PeopleStrip.caption(box(0f, BoxKind.CONFIDENT, "Ravi"), actionsAvailable = true))
+    }
+
+    @Test fun thePlusBadgeShowsOnlyOnAnUnnamedFaceWhenAnActionIsWired() {
+        val unnamed = box(0f, BoxKind.UNNAMED, ""); val named = box(0f, BoxKind.CONFIDENT, "Ravi")
+        assertEquals(listOf(false, false, true, false), listOf(PeopleStrip.showsBadge(unnamed, false), PeopleStrip.showsBadge(named, false), PeopleStrip.showsBadge(unnamed, true), PeopleStrip.showsBadge(named, true)))
     }
 
     @Test fun theCropIsASquareAroundTheFaceWithAMarginOnEverySide() {

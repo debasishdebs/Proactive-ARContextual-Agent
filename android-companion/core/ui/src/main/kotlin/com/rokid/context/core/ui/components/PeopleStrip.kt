@@ -39,6 +39,7 @@ object PeopleStrip {
     /** The thumbnails around a face box: its larger side plus this fraction on every side. */
     const val MARGIN = 0.25f
     const val ADD_NAME = "Add name"
+    const val UNNAMED = "Unnamed"
 
     /** The faces of [boxes] for the strip (vehicles are not people): named ones first, then unnamed, each group from left to right by the box's x. */
     fun faces(boxes: List<LabelledBox>): List<LabelledBox> {
@@ -46,8 +47,11 @@ object PeopleStrip {
         return faces.filter { it.kind != BoxKind.UNNAMED }.sortedBy { it.box.x } + faces.filter { it.kind == BoxKind.UNNAMED }.sortedBy { it.box.x }
     }
 
-    /** What is written under a thumbnail: the note's own label (the name, or "Possibly Name") for a named face, "Add name" for an unnamed one. */
-    fun caption(b: LabelledBox): String = if (b.kind == BoxKind.UNNAMED) ADD_NAME else b.label
+    /** What is written under a thumbnail: the note's own label (the name, or "Possibly Name") for a named face, "Add name" for an unnamed one when a naming action is wired ([actionsAvailable]), else "Unnamed". */
+    fun caption(b: LabelledBox, actionsAvailable: Boolean = false): String = if (b.kind == BoxKind.UNNAMED) (if (actionsAvailable) ADD_NAME else UNNAMED) else b.label
+
+    /** The "+" badge invites a tap that names the face, so it shows only when that action is wired. */
+    fun showsBadge(b: LabelledBox, actionsAvailable: Boolean): Boolean = actionsAvailable && b.kind == BoxKind.UNNAMED
 
     /** The square crop of a [imgW] x [imgH] photo around [box]: centred on the face, its larger side plus [margin] each way, never larger than the photo's short side, shifted (not squashed) to stay inside. Null for an empty photo or box. */
     fun crop(box: BoxFraction, imgW: Int, imgH: Int, margin: Float = MARGIN): FaceCropRect? {
@@ -60,11 +64,10 @@ object PeopleStrip {
 }
 
 /**
- * The "People" strip under or over the photo: one round thumbnail per face, cut from the already decoded [photo] on the fly (nothing is decoded again or kept), named faces with their name, unnamed ones with "Add name" and a
- * "+" badge. A tap on a thumbnail reports the same [BoxTap] as a tap on its box; the thumbnail of [highlightKey] gets a ring.
+ * The "People" strip under or over the photo: one round thumbnail per face, cut from the already decoded [photo] on the fly (nothing is decoded again or kept), named faces with their name, unnamed ones "Unnamed" (with "Add name" and a "+" badge once [actionsAvailable], i.e. a naming action is wired). A tap on a thumbnail reports the same [BoxTap] as a tap on its box; the thumbnail of [highlightKey] gets a ring.
  */
 @Composable
-fun PeopleStripRow(photo: ImageBitmap, boxes: List<LabelledBox>, onTap: ((BoxTap) -> Unit)?, highlightKey: String?, modifier: Modifier = Modifier) {
+fun PeopleStripRow(photo: ImageBitmap, boxes: List<LabelledBox>, onTap: ((BoxTap) -> Unit)?, highlightKey: String?, modifier: Modifier = Modifier, actionsAvailable: Boolean = false) {
     val faces = PeopleStrip.faces(boxes)
     if (faces.isEmpty()) return
     LazyRow(modifier.testTag("people_strip"), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -80,12 +83,12 @@ fun PeopleStripRow(photo: ImageBitmap, boxes: List<LabelledBox>, onTap: ((BoxTap
                     Canvas(Modifier.size(52.dp).clip(CircleShape).background(Color.DarkGray).border(if (ring) 2.dp else 0.dp, if (ring) Color.White else Color.Transparent, CircleShape)) {
                         if (crop != null) drawImage(photo, IntOffset(crop.left, crop.top), IntSize(crop.size, crop.size), dstSize = IntSize(size.width.toInt(), size.height.toInt()))
                     }
-                    if (f.kind == BoxKind.UNNAMED) Text(
+                    if (PeopleStrip.showsBadge(f, actionsAvailable)) Text(
                         "+", color = Color.Black, fontSize = 12.sp, textAlign = TextAlign.Center,
                         modifier = Modifier.align(Alignment.BottomEnd).size(18.dp).background(Color.White, CircleShape).testTag("person_add_badge"),
                     )
                 }
-                Text(PeopleStrip.caption(f), color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp).testTag("person_thumb_label"))
+                Text(PeopleStrip.caption(f, actionsAvailable), color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp).testTag("person_thumb_label"))
             }
         }
     }

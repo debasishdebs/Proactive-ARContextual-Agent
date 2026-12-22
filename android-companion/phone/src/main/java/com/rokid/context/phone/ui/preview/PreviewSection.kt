@@ -173,7 +173,9 @@ private fun ImageContent(s: PreviewSection.ImageSection, host: PreviewHost) {
         if (pager.currentPage < s.frameIds.lastIndex) pager.animateScrollToPage(pager.currentPage + 1) else playing = false
     }
     val current = s.frameIds[pager.currentPage.coerceIn(0, s.frameIds.lastIndex)]
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("preview_image")) {
+    val gutter = Modifier.padding(horizontal = 16.dp)
+    Column(Modifier.padding(vertical = 4.dp).testTag("preview_image")) {
+        // The pager runs to the screen edges and each page carries the 16 dp gutter itself, so a swipe that starts in the gutter (a thumb at the edge) still pages.
         HorizontalPager(pager, key = { s.frameIds[it] }, modifier = Modifier.fillMaxWidth().testTag("frame_pager")) { page ->
             val id = s.frameIds[page]
             val shown by produceState<Shown>(Shown.Loading, id) {
@@ -181,30 +183,30 @@ private fun ImageContent(s: PreviewSection.ImageSection, host: PreviewHost) {
             }
             val boxes by produceState(emptyList<com.rokid.context.core.ui.components.LabelledBox>(), id) { host.frameBoxes(id).collect { value = it } }
             when (val x = shown) {
-                is Shown.Ok -> MomentPhoto(x.path, boxes, showBoxes, { showBoxes = it }, Modifier.fillMaxWidth().height(260.dp))
-                Shown.Expired -> Text(MemoryDetailModel.PHOTO_EXPIRED, style = MaterialTheme.typography.labelLarge, color = PcColors.InkSoft, modifier = Modifier.padding(top = 8.dp).testTag("photo_expired"))
+                is Shown.Ok -> Box(gutter) { MomentPhoto(x.path, boxes, showBoxes, { showBoxes = it }, Modifier.fillMaxWidth().height(260.dp)) }
+                Shown.Expired -> Text(MemoryDetailModel.PHOTO_EXPIRED, style = MaterialTheme.typography.labelLarge, color = PcColors.InkSoft, modifier = gutter.padding(top = 8.dp).testTag("photo_expired"))
                 Shown.Loading -> Unit
             }
         }
         if (s.frameIds.size > 1) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(gutter, verticalAlignment = Alignment.CenterVertically) {
                 Text("${pager.currentPage + 1} / ${s.frameIds.size}" + s.labels.getOrNull(pager.currentPage)?.let { " · $it" }.orEmpty(), style = MaterialTheme.typography.labelMedium, color = PcColors.InkSoft, modifier = Modifier.weight(1f))
                 IconButton(onClick = { playing = !playing }) { Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, contentDescription = if (playing) "Pause" else "Play", tint = PcColors.InkSoft) }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(gutter, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (s.openDay) TextButton(onClick = { host.open(PreviewRef.of(RefKind.FRAME, current)) }, modifier = Modifier.testTag("open_day")) { Text("Open this day's photos", color = PcColors.MintDeep) }
             if (s.canForgetPhoto) TextButton(onClick = { host.forgetPhoto(current) }, enabled = !host.detail.forgetting, modifier = Modifier.testTag("forget_photo")) { Text("Forget photo", color = PcColors.MintDeep) }
         }
         host.addToPhotoTest?.let { add ->
             var asking by rememberSaveable { mutableStateOf(false) }
-            TextButton(onClick = { asking = true }, modifier = Modifier.testTag("add_to_photo_test")) { Text("Add to photo test", color = PcColors.MintDeep) }
+            TextButton(onClick = { asking = true }, modifier = gutter.testTag("add_to_photo_test")) { Text("Add to photo test", color = PcColors.MintDeep) }
             if (asking) AddToPhotoTestDialog(onDismiss = { asking = false }, onAdd = { q, small -> asking = false; add(q, current, small) })
         }
         if (com.rokid.context.phone.DebugOnlyGates.copyFrameIdVisible(BuildConfig.DEBUG)) {
             // Debug builds: copy the id to label photos for the photo 256-vs-768 test (ids are not shown or logged anywhere).
             val clipboard = LocalClipboardManager.current
-            TextButton(onClick = { clipboard.setText(AnnotatedString(current)) }, modifier = Modifier.testTag("copy_frame_id")) { Text("Copy frame id", color = PcColors.MintDeep) }
+            TextButton(onClick = { clipboard.setText(AnnotatedString(current)) }, modifier = gutter.testTag("copy_frame_id")) { Text("Copy frame id", color = PcColors.MintDeep) }
         }
     }
 }

@@ -502,7 +502,7 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
         val app = LocalContext.current.applicationContext
         val control = remember { com.rokid.context.phone.ui.settings.mydetails.AndroidMyDetailsControl(app) }
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) control.importPack { app.contentResolver.openInputStream(uri) } }
-        com.rokid.context.phone.ui.settings.mydetails.MyDetailsRoute(control, back) { picker.launch(arrayOf("application/zip")) }
+        com.rokid.context.phone.ui.settings.mydetails.MyDetailsRoute(control, back, { picker.launch(arrayOf("application/zip")) }, openPeople = { nav.navigate(Routes.SETTINGS_PEOPLE) }, openVehicles = { nav.navigate(Routes.SETTINGS_MODEL_PRIVACY) })
     }
 
     composable(Routes.SETTINGS_PEOPLE) {

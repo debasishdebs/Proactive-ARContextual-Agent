@@ -4,7 +4,10 @@ import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
@@ -52,6 +55,19 @@ class MyDetailsScreenTest {
             assertTrue("$r: $w", w.length > 30 && w.endsWith("Nothing was imported."))
         }
         assertEquals("every refusal reads differently", Refusal.entries.size, Refusal.entries.map { MyDetailsModel.refusal(it) }.toSet().size)
+    }
+
+    @Test fun theVehiclesAndPeopleRowsOpenTheirPagesAndTheOtherRowsAreNotClickable() {
+        var people = 0; var vehicles = 0
+        compose.setContent { PcTheme { MyDetailsScreen(MyDetailsUiState(counts = counts, loading = false), {}, {}, {}, {}, { people++ }, { vehicles++ }) } }
+        compose.onNodeWithTag("my_details_open_people").performClick()
+        assertEquals(1, people); assertEquals(0, vehicles)
+        compose.onNodeWithTag("my_details_open_vehicles").performClick()
+        assertEquals(1, vehicles)
+        compose.onNodeWithContentDescription("People: 2 (3 photos), opens People settings").assertHasClickAction()
+        compose.onNodeWithContentDescription("Vehicles: 1, opens My vehicles").assertHasClickAction()
+        for (k in listOf("bluetooth", "places", "numbers")) { compose.onNodeWithTag("my_details_open_$k").assertDoesNotExist(); compose.onNodeWithTag("my_details_count_$k").assertHasNoClickAction(); compose.onNodeWithTag("my_details_count_$k").performClick() }
+        assertEquals(1, people); assertEquals(1, vehicles)
     }
 
     @Test fun theScreenShowsCountsPerKindAndNeverValues() {
