@@ -189,7 +189,7 @@ class MarkRecorder(
         // seen by the re-read below (and forgotten) and a photo that commits after it is refused. Reading the link before the fence would leave the photo of a mark undone in between.
         dao.putMeta(FrameIntake.MARK_UNDONE_PREFIX + target, wallClock().toString())
         testAfterUndoFence?.invoke()
-        val frame = dao.label(target)?.frameId
+        val frame = dao.label(target)?.frameId ?: dao.storedPhotoOf(target) // the photo can be stored before its mark (or without it): look it up by its own key too
         var photo: com.rokid.context.orchestration.forget.ForgetActions.MarkPhotoOutcome? = null
         val owedKey = CLEANUP_OWED_PREFIX + target
         if (frame != null) {
