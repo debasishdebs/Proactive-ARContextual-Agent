@@ -103,7 +103,7 @@ class MyDetailsStore(context: Context, private val store: SecureStore = Keystore
     /** Deletes everything in the store, the generation pointer and any enrolled faces included (Delete all). */
     suspend fun wipe() = lock.withLock { store.wipe() }
 
-    /** "Wipe my details": the pack's entries only. Enrolled faces (`faces/`) are kept: they have their own Remove in Settings > People, which also deletes the notes that name them. */
+    /** "Wipe my details": the pack's entries and the Library's objects (`objects/`, owner-supplied details too). Enrolled faces (`faces/`) are kept: they have their own Remove in Settings > People, which also deletes the notes that name them. */
     suspend fun wipeDetails() = lock.withLock { deleteAll(store.names("").filter { !it.startsWith("faces/") && !it.startsWith("faceindex/") }) }
 
     private suspend fun gen(): Int = store.get(CURRENT)?.let { String(it).toIntOrNull() } ?: 0
