@@ -485,9 +485,11 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
         val vehicleGen = remember { intArrayOf(0) }     // bumped by every add/remove: a load that started before one is stale and dropped
         LaunchedEffect(Unit) {      // the store lock can be held by an import: never read on the main thread
             val started = vehicleGen[0]
-            val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) }
-            if (vehicleGen[0] == started) vehicleRows = rows
-            vehiclesLoaded = true
+            try {
+                val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) }
+                if (vehicleGen[0] == started) vehicleRows = rows
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { /* unreadable store: show the empty list, Add still works */ }
+            finally { vehiclesLoaded = true }     // never left disabled, however the load ended
         }
         val scan = rememberScanProgress(app)
         com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(

@@ -132,8 +132,11 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
                 }
             }
             val c = countsOrNull(); flow.update { it.copy(busy = false, message = msg.first, messageIsError = msg.second, counts = c ?: it.counts, loading = false) }
-        }
+        }.clearBusyWhenDone()
     }
+
+    /** Busy never outlives its job: a cancelled or failed write (even one cancelled before it started) clears the flag here. */
+    private fun kotlinx.coroutines.Job.clearBusyWhenDone() { invokeOnCompletion { flow.update { it.copy(busy = false) } } }
 
     /** At most one byte more than the limit: enough to know it is too big without holding a huge file. */
     private fun readBounded(i: InputStream): ByteArray {
@@ -148,7 +151,7 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
             var ok = false
             try { ok = try { details.clear(kind); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false } }
             finally { val c = countsOrNull(); flow.update { it.copy(busy = false, message = if (ok) null else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = c ?: it.counts) } }
-        }
+        }.clearBusyWhenDone()
     }
 
     override fun wipe() {
@@ -157,7 +160,7 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
             var ok = false
             try { ok = try { details.wipeDetails(); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false } }
             finally { val c = countsOrNull(); flow.update { it.copy(busy = false, message = if (ok) MyDetailsModel.WIPED else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = c ?: it.counts) } }
-        }
+        }.clearBusyWhenDone()
     }
 
     init { refresh() }
