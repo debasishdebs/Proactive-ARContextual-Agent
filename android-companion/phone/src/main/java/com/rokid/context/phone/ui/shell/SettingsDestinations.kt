@@ -481,13 +481,21 @@ fun NavGraphBuilder.settingsDestinations(deps: PhoneDeps, nav: NavHostController
     composable(Routes.SETTINGS_MODEL_PRIVACY) {
         val app = LocalContext.current.applicationContext
         var vehicleRows by remember { mutableStateOf(emptyList<com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow>()) }
-        LaunchedEffect(Unit) { vehicleRows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) } }   // the store lock can be held by an import: never read on the main thread
+        var vehiclesLoaded by remember { mutableStateOf(false) }
+        val vehicleGen = remember { intArrayOf(0) }     // bumped by every add/remove: a load that started before one is stale and dropped
+        LaunchedEffect(Unit) {      // the store lock can be held by an import: never read on the main thread
+            val started = vehicleGen[0]
+            val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { reloadVehicles(app) }
+            if (vehicleGen[0] == started) vehicleRows = rows
+            vehiclesLoaded = true
+        }
         val scan = rememberScanProgress(app)
         com.rokid.context.phone.ui.settings.modelprivacy.ModelPrivacyRoute(
             remember { com.rokid.context.phone.ui.settings.modelprivacy.AndroidModelPrivacyControl(app) }, back,
             onDeviceModels = remember { com.rokid.context.orchestration.forget.OnDeviceModels.enabled(app) },
-            vehicles = vehicleRows, onAddVehicle = { l, k, pl -> val ok = com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(com.rokid.context.work.frames.detect.OwnedVehicle(l, k, pl)); if (ok) vehicleRows = reloadVehicles(app); ok },
-            onRemoveVehicle = { i -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i); vehicleRows = reloadVehicles(app) },
+            vehicles = vehicleRows, onAddVehicle = { l, k, pl -> val ok = com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).add(com.rokid.context.work.frames.detect.OwnedVehicle(l, k, pl)); if (ok) { vehicleGen[0]++; vehicleRows = reloadVehicles(app) }; ok },
+            onRemoveVehicle = { i -> com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).remove(i); vehicleGen[0]++; vehicleRows = reloadVehicles(app) },
+            vehiclesLoaded = vehiclesLoaded,
             scan = scan,
             onOnDeviceModels = { on ->
                 com.rokid.context.orchestration.forget.OnDeviceModels.setEnabled(app, on)
@@ -558,6 +566,7 @@ private fun rememberIsChangingConfigurations(): () -> Boolean {
     return { activity?.isChangingConfigurations == true }
 }
 
+/** Reads the owned vehicles (an off-main call). A legacy store is migrated on first read, so that read may touch the store twice; that is intended and left as is. */
 private fun reloadVehicles(app: android.content.Context): List<com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow> =
     com.rokid.context.work.frames.detect.OwnedVehiclesStore(app).all().map { com.rokid.context.phone.ui.settings.modelprivacy.VehicleRow(it.label, it.type, it.registration) }
 

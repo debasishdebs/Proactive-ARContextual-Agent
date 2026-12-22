@@ -109,13 +109,13 @@ class AndroidModelPrivacyControl(
 fun ModelPrivacyRoute(
     control: ModelPrivacyControl, back: () -> Unit, onDeviceModels: Boolean = false, onOnDeviceModels: (Boolean) -> Unit = {},
     vehicles: List<VehicleRow> = emptyList(), onAddVehicle: (String, String, String) -> Boolean = { _, _, _ -> false }, onRemoveVehicle: (Int) -> Unit = {},
-    scan: com.rokid.context.work.frames.detect.DetectionProgress? = null,
+    scan: com.rokid.context.work.frames.detect.DetectionProgress? = null, vehiclesLoaded: Boolean = true,
 ) {
     val state by control.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { control.refresh() }
     androidx.compose.runtime.DisposableEffect(control) { onDispose { (control as? AndroidModelPrivacyControl)?.close() } }
     var on by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(onDeviceModels) }
-    ModelPrivacyScreen(state, back, control::setMode, vehicles, onAddVehicle, onRemoveVehicle, scan, on) { v -> on = v; onOnDeviceModels(v) }
+    ModelPrivacyScreen(state, back, control::setMode, vehicles, onAddVehicle, onRemoveVehicle, scan, onDeviceModels = on, onOnDeviceModels = { v -> on = v; onOnDeviceModels(v) }, vehiclesLoaded = vehiclesLoaded)
 }
 
 @Composable
@@ -125,6 +125,8 @@ fun ModelPrivacyScreen(
     vehicles: List<VehicleRow> = emptyList(), onAddVehicle: (label: String, kind: String, plate: String) -> Boolean = { _, _, _ -> false }, onRemoveVehicle: (Int) -> Unit = {},
     /** v1.12: how far the detectors have got over the photo library (cars and plates, text). */
     scan: com.rokid.context.work.frames.detect.DetectionProgress? = null,
+    /** False until the vehicle list has been read (off the main thread): Add stays disabled so it cannot race the first load. */
+    vehiclesLoaded: Boolean = true,
     onDeviceModels: Boolean = false, onOnDeviceModels: (Boolean) -> Unit = {},
 ) {
     SettingsPage(ModelPrivacyModel.TITLE, back, tag = "model_privacy_settings") {
@@ -149,7 +151,7 @@ fun ModelPrivacyScreen(
                 com.rokid.context.phone.ui.settings.SwitchRow(ModelPrivacyModel.ON_DEVICE_TITLE, ModelPrivacyModel.ON_DEVICE_NOTE, onDeviceModels, onOnDeviceModels, tag = "on_device_models_switch")
             }
         }
-        item { MyVehiclesCard(vehicles, onAddVehicle, onRemoveVehicle, scan) }
+        item { MyVehiclesCard(vehicles, onAddVehicle, onRemoveVehicle, scan, vehiclesLoaded) }
     }
 }
 
@@ -158,7 +160,7 @@ data class VehicleRow(val label: String, val kind: String, val plate: String)
 
 /** v1.3.1 "My vehicles": the plates the on-device vision checks against. A scooter or bike is a "motorcycle". Stays on this phone and is never part of a backup. */
 @Composable
-fun MyVehiclesCard(vehicles: List<VehicleRow>, onAdd: (String, String, String) -> Boolean, onRemove: (Int) -> Unit, scan: com.rokid.context.work.frames.detect.DetectionProgress? = null) {
+fun MyVehiclesCard(vehicles: List<VehicleRow>, onAdd: (String, String, String) -> Boolean, onRemove: (Int) -> Unit, scan: com.rokid.context.work.frames.detect.DetectionProgress? = null, loaded: Boolean = true) {
     var label by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
     var plate by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
     var kind by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -174,6 +176,6 @@ fun MyVehiclesCard(vehicles: List<VehicleRow>, onAdd: (String, String, String) -
         com.rokid.context.phone.ui.settings.TextFieldRow("Name", label, { label = it; error = false }, tag = "my_vehicle_name", placeholder = "Tata Nexon")
         ChoiceRow("Kind", listOf("Car", "Scooter or bike"), kind, { kind = it }, tag = "my_vehicle_kind")
         com.rokid.context.phone.ui.settings.TextFieldRow("Number plate", plate, { plate = it; error = false }, tag = "my_vehicle_plate", placeholder = "23 BH 4235 A", isError = error, supporting = if (error) ModelPrivacyModel.VEHICLE_INVALID else null)
-        com.rokid.context.phone.ui.settings.PrimaryAction("Add vehicle", { if (onAdd(label, if (kind == 1) "motorcycle" else "car", plate)) { label = ""; plate = ""; error = false } else error = true }, tag = "my_vehicle_add")
+        com.rokid.context.phone.ui.settings.PrimaryAction("Add vehicle", { if (onAdd(label, if (kind == 1) "motorcycle" else "car", plate)) { label = ""; plate = ""; error = false } else error = true }, tag = "my_vehicle_add", enabled = loaded)
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -113,6 +114,12 @@ class ModelPrivacyScreenTest {
     }
 
     /** v1.3.1 "My vehicles": the card lists registered vehicles, refuses an invalid entry with a message, and reports an accepted add and a remove. */
+    @Test fun addVehicleStaysDisabledUntilTheListHasLoaded() {
+        compose.setContent { PcTheme { ModelPrivacyScreen(ModelPrivacyUiState(), {}, {}, vehiclesLoaded = false) } }
+        compose.onNodeWithTag("model_privacy_settings").performScrollToNode(androidx.compose.ui.test.hasTestTag("my_vehicle_add"))
+        compose.onNodeWithTag("my_vehicle_add").assertIsNotEnabled()
+    }
+
     @Test fun myVehiclesListsAddsAndRemoves() {
         var added: Triple<String, String, String>? = null; var removed = -1; var accept = false
         compose.setContent { PcTheme { ModelPrivacyScreen(ModelPrivacyUiState(), {}, {}, vehicles = listOf(VehicleRow("Tata Nexon", "car", "23BH4235A")), onAddVehicle = { l, k, p -> added = Triple(l, k, p); accept }, onRemoveVehicle = { removed = it }) } }

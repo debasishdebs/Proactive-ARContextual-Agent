@@ -120,8 +120,8 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
     override fun refresh() { scope.launch { try { details.retryCleanup() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }; val c = countsOrNull(); flow.update { it.copy(counts = c ?: it.counts, loading = false) } } }
 
     override fun importPack(open: () -> InputStream?) {
+        flow.update { it.copy(busy = true, message = null) }     // set on the caller's thread, before the coroutine starts: a tap right after cannot beat it
         scope.launch {
-            flow.update { it.copy(busy = true, message = null) }
             val bytes = try { open()?.use(::readBounded) } catch (_: Exception) { null }
             val msg: Pair<String, Boolean> = when {
                 bytes == null -> MyDetailsModel.NOTHING_TO_IMPORT to true
@@ -142,9 +142,23 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
         return out.toByteArray()
     }
 
-    override fun remove(kind: DetailKind) { scope.launch { val ok = try { details.clear(kind); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }; val c = countsOrNull(); flow.update { it.copy(message = if (ok) null else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = c ?: it.counts) } } }
+    override fun remove(kind: DetailKind) {
+        flow.update { it.copy(busy = true) }
+        scope.launch {
+            var ok = false
+            try { ok = try { details.clear(kind); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false } }
+            finally { val c = countsOrNull(); flow.update { it.copy(busy = false, message = if (ok) null else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = c ?: it.counts) } }
+        }
+    }
 
-    override fun wipe() { scope.launch { val ok = try { details.wipeDetails(); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }; val c = countsOrNull(); flow.update { it.copy(message = if (ok) MyDetailsModel.WIPED else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = c ?: it.counts) } } }
+    override fun wipe() {
+        flow.update { it.copy(busy = true) }
+        scope.launch {
+            var ok = false
+            try { ok = try { details.wipeDetails(); true } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false } }
+            finally { val c = countsOrNull(); flow.update { it.copy(busy = false, message = if (ok) MyDetailsModel.WIPED else MyDetailsModel.NOT_REMOVED, messageIsError = !ok, counts = c ?: it.counts) } }
+        }
+    }
 
     init { refresh() }
 }
@@ -154,7 +168,8 @@ class AndroidMyDetailsControl(app: Context, private val details: MyDetailsStore 
 fun MyDetailsRoute(control: MyDetailsControl, back: () -> Unit, pickPack: () -> Unit, openPeople: () -> Unit = {}, openVehicles: () -> Unit = {}) {
     val state by control.state.collectAsStateWithLifecycle()
     DisposableEffect(control) { onDispose { (control as? AndroidMyDetailsControl)?.close() } }
-    MyDetailsScreen(state, back, pickPack, control::remove, control::wipe, openPeople, openVehicles)
+    // the click re-checks the live flag: the screen's own copy may be a frame behind
+    MyDetailsScreen(state, back, pickPack, control::remove, control::wipe, { if (!control.state.value.busy) openPeople() }, { if (!control.state.value.busy) openVehicles() })
 }
 
 @Composable
